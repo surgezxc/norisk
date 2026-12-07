@@ -1,0 +1,97 @@
+{
+  "currency": "RUB",
+  "snapshot_1": {
+    "file": "snapshot_1.csv",
+    "as_of": "2026-12-01T00:00:00Z",
+    "accounts_total": 5,
+    "scored_count": 4,
+    "no_score_count": 1,
+    "accounts": {
+      "acc_101": {
+        "score_status": "scored",
+        "risk_score": 75,
+        "expected_loss_minor": 375000,
+        "loss_bucket": "mid",
+        "balance_minor": 0
+      },
+      "acc_102": {
+        "score_status": "scored",
+        "risk_score": 70,
+        "expected_loss_minor": 105000,
+        "loss_bucket": "mid",
+        "balance_minor": 100000
+      },
+      "acc_103": {
+        "score_status": "scored",
+        "risk_score": 28,
+        "expected_loss_minor": 84000,
+        "loss_bucket": null,
+        "balance_minor": null
+      },
+      "acc_104": {
+        "score_status": "no_score",
+        "risk_score": null,
+        "expected_loss_minor": null,
+        "loss_bucket": null,
+        "balance_minor": 0
+      },
+      "acc_105": {
+        "score_status": "scored",
+        "risk_score": 74,
+        "expected_loss_minor": 338000,
+        "loss_bucket": "mid",
+        "balance_minor": 0
+      }
+    }
+  },
+  "snapshot_2": {
+    "file": "snapshot_2.csv",
+    "as_of": "2026-12-08T00:00:00Z",
+    "assignments_before_import": {
+      "acc_101": { "cohort": "work", "contact_status": "contacted" },
+      "acc_102": { "cohort": "control", "contact_status": "none" },
+      "acc_105": { "cohort": "work", "contact_status": "skipped" }
+    },
+    "expected_events": [
+      { "service_id": "srv_1001", "account_id": "acc_101", "event_type": "renewed", "cohort": "work", "contact_status": "contacted", "amount_minor": 500000 },
+      { "service_id": "srv_1002", "account_id": "acc_102", "event_type": "churned", "cohort": "control", "contact_status": "none", "amount_minor": 200000 },
+      { "service_id": "srv_1005a", "account_id": "acc_105", "event_type": "renewed", "cohort": "work", "contact_status": "skipped", "amount_minor": 400000 },
+      { "service_id": "srv_1005b", "account_id": "acc_105", "event_type": "churned", "cohort": "work", "contact_status": "skipped", "amount_minor": 100000 }
+    ],
+    "report_30d": {
+      "small_sample_warning": true,
+      "work_itt": {
+        "customers_resolved": 2,
+        "renewed": 1,
+        "churned": 0,
+        "mixed": 1,
+        "renewed_revenue_minor": 900000
+      },
+      "work_breakdown": {
+        "contacted": { "customers_resolved": 1, "renewed": 1, "churned": 0, "mixed": 0, "renewed_revenue_minor": 500000 },
+        "skipped":   { "customers_resolved": 1, "renewed": 0, "churned": 0, "mixed": 1, "renewed_revenue_minor": 400000 },
+        "none":      { "customers_resolved": 0, "renewed": 0, "churned": 0, "mixed": 0, "renewed_revenue_minor": 0 }
+      },
+      "control": {
+        "customers_resolved": 1,
+        "renewed": 0,
+        "churned": 1,
+        "mixed": 0,
+        "renewed_revenue_minor": 0
+      }
+    }
+  },
+  "drop_guardrail_g6": {
+    "base_file": "snapshot_drop_base.csv",
+    "next_file": "snapshot_drop_30pct.csv",
+    "missing_active_count": 3,
+    "missing_active_ratio": 0.30,
+    "expected_run_status_without_confirm": "awaiting_confirm",
+    "expected_churned_written_without_confirm": 0
+  },
+  "invalid_csv": {
+    "file": "snapshot_invalid.csv",
+    "expected_run_status": "rejected",
+    "must_not_contain_pii_in_errors": ["secret-pii@example.test", "other-pii@example.test"]
+  }
+}
