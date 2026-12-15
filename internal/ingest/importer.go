@@ -1,0 +1,834 @@
+package ingest
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"norisk/internal/domain"
+	"norisk/internal/storage"
+)
+
+var (
+	// ErrOutOfOrderSnapshot is returned when a snapshot's as_of is earlier than the latest completed score_run.
+	ErrOutOfOrderSnapshot = errors.New("snapshot as_of is earlier than latest completed import")
+)
+
+const (
+	defaultWindowDays        = 30
+	dropGuardrailMinActive   = 5
+	dropGuardrailMaxDropPct  = 20
+)
+
+// Options configures snapshot ingestion, cohort split, and observation window.
+type Options struct {
+	ControlPercent int
+	MinLossMinor   int64
+	VIPLossMinor   int64
+	WindowDays     int
+	Currency       string
+}
+
+// ImportRequest describes an incoming CSV snapshot import.
+type ImportRequest struct {
+	Reader      io.Reader
+	Source      string
+	AsOf        time.Time
+	PriceUnit   domain.PriceUnit
+	SessionID   string
+	ConfirmDrop bool
+}
+
+// ConfirmRequest confirms a previously paused (>20% drop) snapshot via one-time token.
+type ConfirmRequest struct {
+	PendingToken string
+	SessionID    string
+}
+
+// ImportResult summarizes the outcome of a snapshot import run.
+type ImportResult struct {
+	RunID              int64
+	Status             string
+	AsOf               time.Time
+	AccountsTotal      int
+	ScoredCount        int
+	NoScoreCount       int
+	RenewedEvents      int
+	ChurnedEvents      int
+	AssignedWork       int
+	AssignedControl    int
+	AssignedVIP        int
+	PendingToken       string
+	PrevActiveCount    int
+	MissingActiveCount int
+	MissingRatio       float64
+	ValidationErrors   []domain.FieldError
+}
+
+// Importer executes atomic snapshot validation, guardrail checks, diffing, scoring, and cohort assignment.
+type Importer struct {
+	db          *sql.DB
+	opts        Options
+	pending     *PendingStore
+	ownsPending bool
+	now         func() time.Time
+}
+
+// NewImporter creates a snapshot Importer backed by db and pending store.
+func NewImporter(db *sql.DB, opts Options, pending *PendingStore) *Importer {
+	if opts.WindowDays <= 0 {
+		opts.WindowDays = defaultWindowDays
+	}
+	if opts.Currency == "" {
+		opts.Currency = domain.DefaultCurrency
+	}
+	ownsPending := false
+	if pending == nil {
+		pending = NewPendingStore(DefaultPendingTTL)
+		ownsPending = true
+	}
+	return &Importer{
+		db:          db,
+		opts:        opts,
+		pending:     pending,
+		ownsPending: ownsPending,
+		now:         func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// Close releases resources owned by Importer (such as an internally created PendingStore).
+func (imp *Importer) Close() {
+	if imp != nil && imp.ownsPending && imp.pending != nil {
+		imp.pending.Close()
+	}
+}
+
+// WithClock overrides system clock for created_at/updated_at timestamps (for tests).
+func (imp *Importer) WithClock(now func() time.Time) *Importer {
+	if now != nil {
+		imp.now = now
+	}
+	return imp
+}
+
+// PendingStore returns the in-memory store for awaiting_confirm snapshots.
+func (imp *Importer) PendingStore() *PendingStore {
+	return imp.pending
+}
+
+// ImportCSV parses, validates, and atomically ingests a CSV snapshot.
+func (imp *Importer) ImportCSV(ctx context.Context, req ImportRequest) (ImportResult, error) {
+	source := req.Source
+	if source == "" {
+		source = domain.RunSourceCSV
+	}
+	asOf := req.AsOf
+	if asOf.IsZero() {
+		asOf = imp.now().UTC()
+	} else {
+		asOf = asOf.UTC()
+	}
+	priceUnit := req.PriceUnit
+	if priceUnit == "" {
+		priceUnit = domain.PriceUnitRub
+	}
+
+	snap, err := domain.ParseCSV(req.Reader, domain.CSVParseOptions{
+		PriceUnit: priceUnit,
+		Currency:  imp.opts.Currency,
+	})
+	if err != nil {
+		var valErr *domain.ValidationError
+		if errors.As(err, &valErr) {
+			runID, recErr := imp.recordRejectedRun(ctx, source, asOf, len(valErr.Errors))
+			if recErr != nil {
+				return ImportResult{}, fmt.Errorf("record rejected run: %w", recErr)
+			}
+			return ImportResult{
+				RunID:            runID,
+				Status:           domain.RunStatusRejected,
+				AsOf:             asOf,
+				ValidationErrors: valErr.Errors,
+			}, valErr
+		}
+		return ImportResult{}, err
+	}
+
+	return imp.importSnapshot(ctx, snap, source, asOf, req.SessionID, req.ConfirmDrop, nil)
+}
+
+// ConfirmPending consumes a one-time pending_token bound to sessionID and commits the paused snapshot.
+func (imp *Importer) ConfirmPending(ctx context.Context, req ConfirmRequest) (ImportResult, error) {
+	entry, err := imp.pending.Consume(req.PendingToken, req.SessionID)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	baseRunID := entry.BaseScoreRunID
+	return imp.importSnapshot(ctx, entry.Snapshot, entry.Source, entry.AsOf, req.SessionID, true, &baseRunID)
+}
+
+type existingServiceRow struct {
+	ID         int64
+	AccountID  int64
+	ExternalID string
+	PriceMinor int64
+	Status     string
+	ExpiresAt  time.Time
+}
+
+type activeAssignmentRow struct {
+	ID            int64
+	AccountID     int64
+	Cohort        string
+	WindowStartAt time.Time
+	WindowEndAt   time.Time
+}
+
+func (imp *Importer) recordRejectedRun(ctx context.Context, source string, asOf time.Time, errCount int) (int64, error) {
+	nowStr := domain.FormatUTC(imp.now())
+	asOfStr := domain.FormatUTC(asOf)
+	note := fmt.Sprintf("validation_failed: %d errors", errCount)
+
+	res, err := imp.db.ExecContext(ctx, `
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+		VALUES (?, ?, ?, 0, 0, 0, ?, ?)
+	`, source, asOfStr, domain.RunStatusRejected, note, nowStr)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (imp *Importer) importSnapshot(
+	ctx context.Context,
+	snap *domain.ParsedSnapshot,
+	source string,
+	asOf time.Time,
+	sessionID string,
+	confirmDrop bool,
+	expectedBaseRunID *int64,
+) (ImportResult, error) {
+	tx, err := storage.BeginImmediate(ctx, imp.db)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("begin import tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	asOfUTC := asOf.UTC().Truncate(time.Second)
+	asOfStr := domain.FormatUTC(asOfUTC)
+	nowStr := domain.FormatUTC(imp.now())
+
+	// 0. Check database freshness (for ConfirmPending) and monotonic snapshot ordering (as_of >= latest completed as_of).
+	var latestCompletedRunID int64
+	var maxAsOf sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(id), 0), MAX(as_of)
+		FROM score_runs
+		WHERE status = 'completed'
+	`).Scan(&latestCompletedRunID, &maxAsOf); err != nil {
+		return ImportResult{}, fmt.Errorf("query latest completed score_run: %w", err)
+	}
+	if expectedBaseRunID != nil && *expectedBaseRunID != latestCompletedRunID {
+		return ImportResult{}, ErrPendingStale
+	}
+	if maxAsOf.Valid && maxAsOf.String != "" {
+		latestAsOf, parseErr := domain.ParseUTC(maxAsOf.String)
+		if parseErr != nil {
+			return ImportResult{}, fmt.Errorf("parse latest completed as_of: %w", parseErr)
+		}
+		if asOfUTC.Before(latestAsOf.UTC().Truncate(time.Second)) {
+			return ImportResult{}, ErrOutOfOrderSnapshot
+		}
+	}
+
+	// 0.5. Filter out accounts previously erased under 152-FZ (salted SHA-256 tombstone check) BEFORE diff and UPSERT.
+	salt, err := storage.GetPIIHashSaltTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	erasedHashes, err := loadErasedExternalIDHashesTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	filteredAccounts := make([]domain.ParsedAccount, 0, len(snap.Accounts))
+	filteredServicesByID := make(map[string]domain.ParsedService, len(snap.ServicesByID))
+	for _, acc := range snap.Accounts {
+		if len(erasedHashes) > 0 {
+			if _, erased := erasedHashes[storage.HashExternalID(salt, acc.ExternalID)]; erased {
+				continue
+			}
+		}
+		filteredAccounts = append(filteredAccounts, acc)
+		for _, svc := range acc.Services {
+			filteredServicesByID[svc.ExternalID] = svc
+		}
+	}
+
+	// 1. Load existing services (for non-erased accounts) to check the >20% drop guardrail and perform diff.
+	prevServices, err := loadExistingServicesTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	prevActiveCount := 0
+	missingActiveCount := 0
+	for _, ps := range prevServices {
+		if !domain.IsScorableServiceStatus(ps.Status) {
+			continue
+		}
+		prevActiveCount++
+		if _, found := filteredServicesByID[ps.ExternalID]; !found {
+			missingActiveCount++
+		}
+	}
+
+	// 2. Drop guardrail (FR-004): >20% missing active/suspended services when prev_active >= 5.
+	if !confirmDrop && prevActiveCount >= dropGuardrailMinActive && missingActiveCount*100 > prevActiveCount*dropGuardrailMaxDropPct {
+		note := fmt.Sprintf("missing_active=%d/%d", missingActiveCount, prevActiveCount)
+		runRes, insErr := tx.ExecContext(ctx, `
+			INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+			VALUES (?, ?, ?, 0, 0, 0, ?, ?)
+		`, source, asOfStr, domain.RunStatusAwaitingConfirm, note, nowStr)
+		if insErr != nil {
+			return ImportResult{}, fmt.Errorf("insert awaiting_confirm run: %w", insErr)
+		}
+		runID, idErr := runRes.LastInsertId()
+		if idErr != nil {
+			return ImportResult{}, idErr
+		}
+
+		if commitErr := tx.Commit(); commitErr != nil {
+			return ImportResult{}, fmt.Errorf("commit awaiting_confirm tx: %w", commitErr)
+		}
+		tx = nil
+
+		// Buffer pending snapshot in RAM strictly AFTER DB commit succeeds.
+		token, putErr := imp.pending.Put(sessionID, PendingImport{
+			Snapshot:           snap,
+			Source:             source,
+			AsOf:               asOfUTC,
+			BaseScoreRunID:     latestCompletedRunID,
+			PrevActiveCount:    prevActiveCount,
+			MissingActiveCount: missingActiveCount,
+		})
+		if putErr != nil {
+			return ImportResult{}, fmt.Errorf("store pending snapshot: %w", putErr)
+		}
+
+		return ImportResult{
+			RunID:              runID,
+			Status:             domain.RunStatusAwaitingConfirm,
+			AsOf:               asOfUTC,
+			PendingToken:       token,
+			PrevActiveCount:    prevActiveCount,
+			MissingActiveCount: missingActiveCount,
+			MissingRatio:       float64(missingActiveCount) / float64(prevActiveCount),
+		}, nil
+	}
+
+	// 3. Create score_runs record inside the same transaction so FK references stay valid.
+	runNote := ""
+	if confirmDrop && missingActiveCount > 0 {
+		runNote = fmt.Sprintf("confirmed_drop=%d/%d", missingActiveCount, prevActiveCount)
+	}
+	runRes, err := tx.ExecContext(ctx, `
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+		VALUES (?, ?, ?, 0, 0, 0, ?, ?)
+	`, source, asOfStr, domain.RunStatusCompleted, runNote, nowStr)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("insert score_run: %w", err)
+	}
+	runID, err := runRes.LastInsertId()
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	// 4. Close expired observation windows BEFORE diff.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE work_assignments
+		SET is_active = 0
+		WHERE is_active = 1 AND window_end_at < ?
+	`, asOfStr); err != nil {
+		return ImportResult{}, fmt.Errorf("close expired work_assignments: %w", err)
+	}
+
+	// 5. Load remaining active assignments and latest contact status per assignment.
+	activeAssignments, err := loadActiveAssignmentsTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	contactStatusByAssignment, err := loadLatestContactStatusTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	// 6. Diff existing active/suspended services against incoming snapshot BEFORE UPSERT.
+	renewedEvents := 0
+	churnedEvents := 0
+	missingAccounts := make(map[int64]struct{})
+
+	for _, prev := range prevServices {
+		if !domain.IsScorableServiceStatus(prev.Status) {
+			continue
+		}
+
+		inc, found := filteredServicesByID[prev.ExternalID]
+
+		var eventType string
+		var amountMinor int64
+		var newExpiresAt sql.NullString
+
+		if !found {
+			eventType = domain.EventTypeChurned
+			amountMinor = prev.PriceMinor
+			newExpiresAt = sql.NullString{Valid: false}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE services SET status = ?, last_run_id = ? WHERE id = ?
+			`, domain.ServiceStatusDeleted, runID, prev.ID); err != nil {
+				return ImportResult{}, fmt.Errorf("mark missing service deleted: %w", err)
+			}
+			missingAccounts[prev.AccountID] = struct{}{}
+		} else if inc.Status == domain.ServiceStatusCancelled || inc.Status == domain.ServiceStatusDeleted {
+			eventType = domain.EventTypeChurned
+			amountMinor = prev.PriceMinor
+			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
+		} else if inc.ExpiresAt.UTC().Truncate(time.Second).After(prev.ExpiresAt.UTC().Truncate(time.Second)) {
+			eventType = domain.EventTypeRenewed
+			amountMinor = inc.PriceMinor
+			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
+		} else {
+			continue
+		}
+
+		var assignmentID sql.NullInt64
+		cohort := domain.CohortUnassigned
+		contactStatus := domain.ContactStatusNone
+
+		if asgn, ok := activeAssignments[prev.AccountID]; ok && !asOfUTC.Before(asgn.WindowStartAt) && !asOfUTC.After(asgn.WindowEndAt) {
+			assignmentID = sql.NullInt64{Int64: asgn.ID, Valid: true}
+			cohort = asgn.Cohort
+			if cohort != domain.CohortControl {
+				if cs, exists := contactStatusByAssignment[asgn.ID]; exists {
+					contactStatus = cs
+				}
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO service_events (
+				service_id, account_id, score_run_id, assignment_id,
+				event_type, cohort, contact_status, amount_minor,
+				prev_expires_at, new_expires_at, detected_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			prev.ID,
+			prev.AccountID,
+			runID,
+			assignmentID,
+			eventType,
+			cohort,
+			contactStatus,
+			amountMinor,
+			domain.FormatUTC(prev.ExpiresAt),
+			newExpiresAt,
+			asOfStr,
+		); err != nil {
+			return ImportResult{}, fmt.Errorf("insert service_event: %w", err)
+		}
+
+		if eventType == domain.EventTypeRenewed {
+			renewedEvents++
+		} else {
+			churnedEvents++
+		}
+	}
+
+	// 7. Score accounts and UPSERT non-erased accounts & services.
+	accountsTotal := len(filteredAccounts)
+	scoredCount := 0
+	noScoreCount := 0
+
+	candidates := make([]domain.SplitCandidate, 0, len(filteredAccounts))
+	incomingAccountDBIDs := make(map[int64]struct{}, len(filteredAccounts))
+
+	for _, acc := range filteredAccounts {
+		scored := domain.ScoreAccount(acc, acc.Services, asOfUTC)
+		if scored.ScoreStatus == domain.ScoreStatusScored {
+			scoredCount++
+		} else {
+			noScoreCount++
+		}
+
+		currency := acc.Currency
+		if currency == "" {
+			currency = imp.opts.Currency
+		}
+
+		var displayName sql.NullString
+		if acc.DisplayName != nil {
+			displayName = sql.NullString{String: *acc.DisplayName, Valid: true}
+		}
+		var email sql.NullString
+		if acc.Email != nil {
+			email = sql.NullString{String: *acc.Email, Valid: true}
+		}
+		var balance sql.NullInt64
+		if acc.BalanceMinor != nil {
+			balance = sql.NullInt64{Int64: *acc.BalanceMinor, Valid: true}
+		}
+		var riskScore sql.NullInt64
+		if scored.RiskScore != nil {
+			riskScore = sql.NullInt64{Int64: int64(*scored.RiskScore), Valid: true}
+		}
+		var expectedLoss sql.NullInt64
+		if scored.ExpectedLossMinor != nil {
+			expectedLoss = sql.NullInt64{Int64: *scored.ExpectedLossMinor, Valid: true}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO accounts (
+				external_id, display_name, email, balance_minor, currency,
+				score_status, risk_score, expected_loss_minor, risk_reason,
+				last_run_id, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(external_id) DO UPDATE SET
+				display_name        = excluded.display_name,
+				email               = excluded.email,
+				balance_minor       = excluded.balance_minor,
+				currency            = excluded.currency,
+				score_status        = excluded.score_status,
+				risk_score          = excluded.risk_score,
+				expected_loss_minor = excluded.expected_loss_minor,
+				risk_reason         = excluded.risk_reason,
+				last_run_id         = excluded.last_run_id,
+				updated_at          = excluded.updated_at
+			WHERE accounts.erased_at IS NULL
+		`,
+			acc.ExternalID,
+			displayName,
+			email,
+			balance,
+			currency,
+			scored.ScoreStatus,
+			riskScore,
+			expectedLoss,
+			scored.RiskReason,
+			runID,
+			nowStr,
+		); err != nil {
+			return ImportResult{}, fmt.Errorf("upsert account: %w", err)
+		}
+
+		var accountID int64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT id FROM accounts WHERE external_id = ?
+		`, acc.ExternalID).Scan(&accountID); err != nil {
+			return ImportResult{}, fmt.Errorf("select upserted account: %w", err)
+		}
+		incomingAccountDBIDs[accountID] = struct{}{}
+
+		for _, svc := range acc.Services {
+			var createdAt sql.NullString
+			if svc.CreatedAt != nil {
+				createdAt = sql.NullString{String: domain.FormatUTC(*svc.CreatedAt), Valid: true}
+			}
+			var autoProlong sql.NullInt64
+			if svc.AutoProlong != nil {
+				v := int64(0)
+				if *svc.AutoProlong {
+					v = 1
+				}
+				autoProlong = sql.NullInt64{Int64: v, Valid: true}
+			}
+
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO services (
+					account_id, external_id, plan_name, price_minor, payment_term,
+					status, created_at, expires_at, auto_prolong, last_run_id
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(external_id) DO UPDATE SET
+					account_id   = excluded.account_id,
+					plan_name    = excluded.plan_name,
+					price_minor  = excluded.price_minor,
+					payment_term = excluded.payment_term,
+					status       = excluded.status,
+					created_at   = excluded.created_at,
+					expires_at   = excluded.expires_at,
+					auto_prolong = excluded.auto_prolong,
+					last_run_id  = excluded.last_run_id
+			`,
+				accountID,
+				svc.ExternalID,
+				svc.PlanName,
+				svc.PriceMinor,
+				svc.PaymentTerm,
+				svc.Status,
+				createdAt,
+				domain.FormatUTC(svc.ExpiresAt),
+				autoProlong,
+				runID,
+			); err != nil {
+				return ImportResult{}, fmt.Errorf("upsert service: %w", err)
+			}
+		}
+
+		_, hasActive := activeAssignments[accountID]
+		candidates = append(candidates, domain.SplitCandidate{
+			AccountID:           accountID,
+			ExternalID:          acc.ExternalID,
+			RiskScore:           scored.RiskScore,
+			ExpectedLossMinor:   scored.ExpectedLossValue(),
+			LossBucket:          scored.LossBucket,
+			HasActiveAssignment: hasActive,
+			Erased:              false,
+		})
+	}
+
+	// Update accounts that disappeared completely from the snapshot and have no active/suspended services left.
+	for accID := range missingAccounts {
+		if _, present := incomingAccountDBIDs[accID]; present {
+			continue
+		}
+		var remainingActive int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(1) FROM services WHERE account_id = ? AND status IN ('active', 'suspended')
+		`, accID).Scan(&remainingActive); err != nil {
+			return ImportResult{}, fmt.Errorf("check remaining active services: %w", err)
+		}
+		if remainingActive == 0 {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE accounts
+				SET score_status = ?, risk_score = NULL, expected_loss_minor = NULL,
+				    risk_reason = ?, last_run_id = ?, updated_at = ?
+				WHERE id = ? AND erased_at IS NULL
+			`, domain.ScoreStatusNoScore, "Нет активных или приостановленных услуг", runID, nowStr, accID); err != nil {
+				return ImportResult{}, fmt.Errorf("mark disappeared account no_score: %w", err)
+			}
+		}
+	}
+
+	// 8. Deterministic stratified cohort assignment for eligible candidates without an active window.
+	existingBucketCounts, err := loadActiveBucketCountsTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
+	assignments := domain.AssignCohorts(candidates, existingBucketCounts, domain.SplitOptions{
+		ControlPercent: imp.opts.ControlPercent,
+		MinLossMinor:   imp.opts.MinLossMinor,
+		VIPLossMinor:   imp.opts.VIPLossMinor,
+	})
+
+	windowEndStr := domain.FormatUTC(asOfUTC.Add(time.Duration(imp.opts.WindowDays) * 24 * time.Hour))
+	assignedWork := 0
+	assignedControl := 0
+	assignedVIP := 0
+
+	for _, a := range assignments {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO work_assignments (
+				account_id, assigned_run_id, cohort, loss_bucket,
+				window_start_at, window_end_at, initial_score, expected_loss_minor, is_active
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+		`,
+			a.AccountID,
+			runID,
+			a.Cohort,
+			a.LossBucket,
+			asOfStr,
+			windowEndStr,
+			a.InitialScore,
+			a.ExpectedLossMinor,
+		); err != nil {
+			return ImportResult{}, fmt.Errorf("insert work_assignment: %w", err)
+		}
+
+		switch a.Cohort {
+		case domain.CohortWork:
+			assignedWork++
+		case domain.CohortControl:
+			assignedControl++
+		case domain.CohortVIPWork:
+			assignedVIP++
+		}
+	}
+
+	// 9. Finalize score_runs counters.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE score_runs
+		SET accounts_total = ?, scored_count = ?, no_score_count = ?
+		WHERE id = ?
+	`, accountsTotal, scoredCount, noScoreCount, runID); err != nil {
+		return ImportResult{}, fmt.Errorf("finalize score_run: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return ImportResult{}, fmt.Errorf("commit import tx: %w", err)
+	}
+	tx = nil
+
+	return ImportResult{
+		RunID:           runID,
+		Status:          domain.RunStatusCompleted,
+		AsOf:            asOfUTC,
+		AccountsTotal:   accountsTotal,
+		ScoredCount:     scoredCount,
+		NoScoreCount:    noScoreCount,
+		RenewedEvents:   renewedEvents,
+		ChurnedEvents:   churnedEvents,
+		AssignedWork:    assignedWork,
+		AssignedControl: assignedControl,
+		AssignedVIP:     assignedVIP,
+	}, nil
+}
+
+func loadErasedExternalIDHashesTx(ctx context.Context, tx *sql.Tx) (map[string]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT external_id_hash FROM erased_external_ids`)
+	if err != nil {
+		return nil, fmt.Errorf("query erased_external_ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]struct{})
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, fmt.Errorf("scan erased_external_id_hash: %w", err)
+		}
+		out[h] = struct{}{}
+	}
+	return out, rows.Err()
+}
+
+func loadExistingServicesTx(ctx context.Context, tx *sql.Tx) ([]existingServiceRow, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT s.id, s.account_id, s.external_id, s.price_minor, s.status, s.expires_at
+		FROM services s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE a.erased_at IS NULL
+		ORDER BY s.id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query existing services: %w", err)
+	}
+	defer rows.Close()
+
+	var out []existingServiceRow
+	for rows.Next() {
+		var r existingServiceRow
+		var expStr string
+		if err := rows.Scan(&r.ID, &r.AccountID, &r.ExternalID, &r.PriceMinor, &r.Status, &expStr); err != nil {
+			return nil, fmt.Errorf("scan existing service: %w", err)
+		}
+		expTime, err := domain.ParseUTC(expStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse existing service expires_at: %w", err)
+		}
+		r.ExpiresAt = expTime
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func loadActiveAssignmentsTx(ctx context.Context, tx *sql.Tx) (map[int64]activeAssignmentRow, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT wa.id, wa.account_id, wa.cohort, wa.window_start_at, wa.window_end_at
+		FROM work_assignments wa
+		JOIN accounts a ON a.id = wa.account_id
+		WHERE wa.is_active = 1 AND a.erased_at IS NULL
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query active assignments: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]activeAssignmentRow)
+	for rows.Next() {
+		var r activeAssignmentRow
+		var startStr, endStr string
+		if err := rows.Scan(&r.ID, &r.AccountID, &r.Cohort, &startStr, &endStr); err != nil {
+			return nil, fmt.Errorf("scan active assignment: %w", err)
+		}
+		startTime, err := domain.ParseUTC(startStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse window_start_at: %w", err)
+		}
+		endTime, err := domain.ParseUTC(endStr)
+		if err != nil {
+			return nil, fmt.Errorf("parse window_end_at: %w", err)
+		}
+		r.WindowStartAt = startTime
+		r.WindowEndAt = endTime
+		out[r.AccountID] = r
+	}
+	return out, rows.Err()
+}
+
+func loadLatestContactStatusTx(ctx context.Context, tx *sql.Tx) (map[int64]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT al.assignment_id, al.status
+		FROM action_logs al
+		JOIN work_assignments wa ON wa.id = al.assignment_id
+		WHERE wa.is_active = 1
+		ORDER BY al.assignment_id ASC, al.created_at DESC, al.id DESC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query latest action_logs: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]string)
+	for rows.Next() {
+		var assignmentID int64
+		var status string
+		if err := rows.Scan(&assignmentID, &status); err != nil {
+			return nil, fmt.Errorf("scan action_log: %w", err)
+		}
+		if _, seen := out[assignmentID]; seen {
+			continue
+		}
+		switch status {
+		case domain.ActionStatusContacted:
+			out[assignmentID] = domain.ContactStatusContacted
+		case domain.ActionStatusSkipped:
+			out[assignmentID] = domain.ContactStatusSkipped
+		default:
+			// ActionStatusUndone maps to ContactStatusNone.
+			out[assignmentID] = domain.ContactStatusNone
+		}
+	}
+	return out, rows.Err()
+}
+
+func loadActiveBucketCountsTx(ctx context.Context, tx *sql.Tx) (map[string]domain.BucketCounts, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT loss_bucket,
+		       SUM(CASE WHEN cohort = 'work' THEN 1 ELSE 0 END) AS work_cnt,
+		       SUM(CASE WHEN cohort = 'control' THEN 1 ELSE 0 END) AS control_cnt
+		FROM work_assignments
+		WHERE is_active = 1 AND cohort IN ('work', 'control')
+		GROUP BY loss_bucket
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("query active bucket counts: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string]domain.BucketCounts)
+	for rows.Next() {
+		var bucket string
+		var workCnt, controlCnt int
+		if err := rows.Scan(&bucket, &workCnt, &controlCnt); err != nil {
+			return nil, fmt.Errorf("scan bucket count: %w", err)
+		}
+		out[bucket] = domain.BucketCounts{Work: workCnt, Control: controlCnt}
+	}
+	return out, rows.Err()
+}

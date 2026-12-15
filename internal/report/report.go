@@ -1,0 +1,442 @@
+package report
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"norisk/internal/domain"
+)
+
+const (
+	DefaultWindowDays    = 30
+	SmallSampleThreshold = 20
+)
+
+// Filter defines parameters for building an ITT A/B retention report.
+type Filter struct {
+	WindowDays    int        // 30 | 60 | 90 (defaults to 30)
+	MinLossMinor  int64      // >= 0, applied uniformly to work, control, and vip_work via work_assignments.expected_loss_minor
+	NoControlMode bool       // true when NORISK_CONTROL_PERCENT == 0 (100/0 mode triggers LowSampleWarning)
+	AsOf          *time.Time // optional override; defaults to MAX(as_of) among completed score_runs
+}
+
+// CohortMetrics holds customer-level outcome metrics for one cohort or work subgroup.
+type CohortMetrics struct {
+	AssignedTotal             int
+	CustomersResolved         int
+	Renewed                   int
+	Churned                   int
+	Mixed                     int
+	RenewedRevenueMinor       int64
+	RenewedOfResolvedRate     float64 // Renewed / CustomersResolved (0 when CustomersResolved == 0)
+	RenewedOfAssignedRate     float64 // Renewed / AssignedTotal (0 when AssignedTotal == 0)
+	OverdueSuspendedCustomers int     // unresolved assigned customers with >= 1 service suspended & expires_at < as_of
+	OverdueSuspendedServices  int     // count of overdue suspended services among those unresolved customers
+}
+
+// WorkBreakdown splits the work cohort by operator contact status.
+type WorkBreakdown struct {
+	Contacted CohortMetrics
+	Skipped   CohortMetrics
+	NoAction  CohortMetrics // contact_status == 'none' (no action or undone)
+}
+
+// Report contains the complete ITT comparison, work breakdown, VIP row, and sample-size diagnostics.
+type Report struct {
+	HasData          bool
+	HasOutcomes      bool
+	WindowDays       int
+	MinLossMinor     int64
+	WindowStartAt    time.Time
+	AsOf             time.Time
+	Work             CohortMetrics
+	Control          CohortMetrics
+	VIPWork          CohortMetrics
+	WorkBreakdown    WorkBreakdown
+	LowSampleWarning bool
+	LowSampleReason  string
+}
+
+// Service computes ITT cohort comparison reports from SQLite.
+type Service struct {
+	db *sql.DB
+}
+
+// NewService creates a report Service backed by db.
+func NewService(db *sql.DB) *Service {
+	return &Service{db: db}
+}
+
+// BuildReport builds the customer-level Intention-to-Treat report for the requested window and min_loss.
+func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error) {
+	windowDays := normalizeWindowDays(filter.WindowDays)
+	minLoss := filter.MinLossMinor
+	if minLoss < 0 {
+		minLoss = 0
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Report{}, fmt.Errorf("begin report read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	latestAsOf, hasData, err := resolveAsOfTx(ctx, tx, filter.AsOf)
+	if err != nil {
+		return Report{}, err
+	}
+	if !hasData {
+		return Report{
+			HasData:          false,
+			WindowDays:       windowDays,
+			MinLossMinor:     minLoss,
+			LowSampleWarning: true,
+			LowSampleReason:  "Нет завершённых снимков для расчёта отчёта",
+		}, nil
+	}
+
+	windowStart := latestAsOf.Add(-time.Duration(windowDays) * 24 * time.Hour)
+	latestStr := domain.FormatUTC(latestAsOf)
+	startStr := domain.FormatUTC(windowStart)
+
+	rep := Report{
+		HasData:       true,
+		WindowDays:    windowDays,
+		MinLossMinor:  minLoss,
+		WindowStartAt: windowStart,
+		AsOf:          latestAsOf,
+	}
+
+	// 1. Load qualifying assignments on a unified cohort base: window_start_at IN [windowStart, latestAsOf].
+	type assignedKey struct {
+		cohort    string
+		accountID int64
+	}
+	assignedByCohort := map[string]map[int64]int64{
+		domain.CohortWork:    make(map[int64]int64), // accountID -> latest assignmentID in window
+		domain.CohortControl: make(map[int64]int64),
+		domain.CohortVIPWork: make(map[int64]int64),
+	}
+
+	asgnRows, err := tx.QueryContext(ctx, `
+		SELECT id, account_id, cohort
+		FROM work_assignments
+		WHERE cohort IN ('work', 'control', 'vip_work')
+		  AND expected_loss_minor >= ?
+		  AND window_start_at >= ?
+		  AND window_start_at <= ?
+		ORDER BY window_start_at DESC, id DESC
+	`, minLoss, startStr, latestStr)
+	if err != nil {
+		return Report{}, fmt.Errorf("query report assignments: %w", err)
+	}
+	defer asgnRows.Close()
+
+	for asgnRows.Next() {
+		var waID, accID int64
+		var cohort string
+		if err := asgnRows.Scan(&waID, &accID, &cohort); err != nil {
+			return Report{}, fmt.Errorf("scan report assignment: %w", err)
+		}
+		if _, exists := assignedByCohort[cohort][accID]; !exists {
+			assignedByCohort[cohort][accID] = waID
+		}
+	}
+	if err := asgnRows.Err(); err != nil {
+		return Report{}, err
+	}
+
+	// 2. Load service_events for the exact same cohort base (wa.window_start_at IN [startStr, latestStr] AND se.detected_at <= latestStr).
+	type customerOutcome struct {
+		hasRenewed          bool
+		hasChurned          bool
+		renewedRevenueMinor int64
+		contactStatus       string // priority: contacted > skipped > none
+	}
+	outcomes := make(map[assignedKey]*customerOutcome)
+
+	evRows, err := tx.QueryContext(ctx, `
+		SELECT se.account_id, se.assignment_id, se.event_type, se.cohort, se.contact_status, se.amount_minor
+		FROM service_events se
+		JOIN work_assignments wa ON wa.id = se.assignment_id
+		WHERE se.cohort IN ('work', 'control', 'vip_work')
+		  AND wa.cohort IN ('work', 'control', 'vip_work')
+		  AND wa.expected_loss_minor >= ?
+		  AND wa.window_start_at >= ?
+		  AND wa.window_start_at <= ?
+		  AND se.detected_at <= ?
+		ORDER BY se.detected_at ASC, se.id ASC
+	`, minLoss, startStr, latestStr, latestStr)
+	if err != nil {
+		return Report{}, fmt.Errorf("query report service_events: %w", err)
+	}
+	defer evRows.Close()
+
+	for evRows.Next() {
+		var (
+			accID         int64
+			assignmentID  int64
+			eventType     string
+			cohort        string
+			contactStatus string
+			amountMinor   int64
+		)
+		if err := evRows.Scan(&accID, &assignmentID, &eventType, &cohort, &contactStatus, &amountMinor); err != nil {
+			return Report{}, fmt.Errorf("scan report event: %w", err)
+		}
+
+		// Ensure every resolved customer is also counted in assigned_total for the cohort.
+		if _, exists := assignedByCohort[cohort][accID]; !exists {
+			assignedByCohort[cohort][accID] = assignmentID
+		}
+
+		key := assignedKey{cohort: cohort, accountID: accID}
+		co, exists := outcomes[key]
+		if !exists {
+			co = &customerOutcome{contactStatus: domain.ContactStatusNone}
+			outcomes[key] = co
+		}
+		if eventType == domain.EventTypeRenewed {
+			co.hasRenewed = true
+			co.renewedRevenueMinor += amountMinor
+		} else if eventType == domain.EventTypeChurned {
+			co.hasChurned = true
+		}
+		co.contactStatus = mergeContactStatus(co.contactStatus, contactStatus)
+	}
+	if err := evRows.Err(); err != nil {
+		return Report{}, err
+	}
+
+	// 3. Load latest action_logs contact status for qualifying work assignments (SQL-filtered via JOIN).
+	workAssignmentStatus, err := loadAssignmentContactStatusesTx(ctx, tx, minLoss, startStr, latestStr, assignedByCohort[domain.CohortWork])
+	if err != nil {
+		return Report{}, err
+	}
+
+	// 4. Load overdue suspended services (status = 'suspended' AND expires_at < latestAsOf).
+	overdueSuspendedByAccount, err := loadOverdueSuspendedServicesTx(ctx, tx, latestStr)
+	if err != nil {
+		return Report{}, err
+	}
+
+	// 5. Aggregate cohort metrics (customer-level ITT).
+	aggregateCohort := func(cohort string, m *CohortMetrics, trackWorkBreakdown bool) {
+		assignedMap := assignedByCohort[cohort]
+		m.AssignedTotal = len(assignedMap)
+
+		for accID, waID := range assignedMap {
+			key := assignedKey{cohort: cohort, accountID: accID}
+			co, resolved := outcomes[key]
+
+			var workSub *CohortMetrics
+			if trackWorkBreakdown {
+				status := domain.ContactStatusNone
+				if resolved {
+					status = co.contactStatus
+				} else if s, ok := workAssignmentStatus[waID]; ok {
+					status = s
+				}
+				switch status {
+				case domain.ContactStatusContacted:
+					workSub = &rep.WorkBreakdown.Contacted
+				case domain.ContactStatusSkipped:
+					workSub = &rep.WorkBreakdown.Skipped
+				default:
+					workSub = &rep.WorkBreakdown.NoAction
+				}
+				workSub.AssignedTotal++
+			}
+
+			if !resolved {
+				if svcCnt := overdueSuspendedByAccount[accID]; svcCnt > 0 {
+					m.OverdueSuspendedCustomers++
+					m.OverdueSuspendedServices += svcCnt
+					if workSub != nil {
+						workSub.OverdueSuspendedCustomers++
+						workSub.OverdueSuspendedServices += svcCnt
+					}
+				}
+				continue
+			}
+
+			applyCustomerOutcome(m, co.hasRenewed, co.hasChurned, co.renewedRevenueMinor)
+			if workSub != nil {
+				applyCustomerOutcome(workSub, co.hasRenewed, co.hasChurned, co.renewedRevenueMinor)
+			}
+		}
+
+		finalizeRates(m)
+	}
+
+	aggregateCohort(domain.CohortWork, &rep.Work, true)
+	aggregateCohort(domain.CohortControl, &rep.Control, false)
+	aggregateCohort(domain.CohortVIPWork, &rep.VIPWork, false)
+
+	finalizeRates(&rep.WorkBreakdown.Contacted)
+	finalizeRates(&rep.WorkBreakdown.Skipped)
+	finalizeRates(&rep.WorkBreakdown.NoAction)
+
+	rep.HasOutcomes = rep.Work.CustomersResolved > 0 || rep.Control.CustomersResolved > 0 || rep.VIPWork.CustomersResolved > 0
+
+	if filter.NoControlMode {
+		rep.LowSampleWarning = true
+		rep.LowSampleReason = "Включён режим 100/0 без контрольной группы — A/B-сравнение недоступно"
+	} else if rep.Work.CustomersResolved < SmallSampleThreshold || rep.Control.CustomersResolved < SmallSampleThreshold {
+		rep.LowSampleWarning = true
+		rep.LowSampleReason = fmt.Sprintf("Недостаточно данных для статистического вывода: менее %d клиентов с исходами в рабочей или контрольной группе", SmallSampleThreshold)
+	}
+
+	return rep, nil
+}
+
+func resolveAsOfTx(ctx context.Context, tx *sql.Tx, override *time.Time) (time.Time, bool, error) {
+	if override != nil && !override.IsZero() {
+		return override.UTC().Truncate(time.Second), true, nil
+	}
+	var maxAsOf sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT MAX(as_of) FROM score_runs WHERE status = 'completed'
+	`).Scan(&maxAsOf); err != nil {
+		return time.Time{}, false, fmt.Errorf("query latest completed run as_of: %w", err)
+	}
+	if !maxAsOf.Valid || maxAsOf.String == "" {
+		return time.Time{}, false, nil
+	}
+	t, err := domain.ParseUTC(maxAsOf.String)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("parse latest as_of: %w", err)
+	}
+	return t, true, nil
+}
+
+func loadAssignmentContactStatusesTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	minLoss int64,
+	startStr, latestStr string,
+	workAssignments map[int64]int64,
+) (map[int64]string, error) {
+	out := make(map[int64]string, len(workAssignments))
+	if len(workAssignments) == 0 {
+		return out, nil
+	}
+
+	wanted := make(map[int64]struct{}, len(workAssignments))
+	for _, waID := range workAssignments {
+		wanted[waID] = struct{}{}
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT al.assignment_id, al.status
+		FROM action_logs al
+		JOIN work_assignments wa ON wa.id = al.assignment_id
+		WHERE wa.cohort = 'work'
+		  AND wa.expected_loss_minor >= ?
+		  AND wa.window_start_at >= ?
+		  AND wa.window_start_at <= ?
+		ORDER BY al.assignment_id ASC, al.created_at DESC, al.id DESC
+	`, minLoss, startStr, latestStr)
+	if err != nil {
+		return nil, fmt.Errorf("query action_logs for report breakdown: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var waID int64
+		var status string
+		if err := rows.Scan(&waID, &status); err != nil {
+			return nil, fmt.Errorf("scan report action_log: %w", err)
+		}
+		if _, ok := wanted[waID]; !ok {
+			continue
+		}
+		if _, seen := out[waID]; seen {
+			continue
+		}
+		switch status {
+		case domain.ActionStatusContacted:
+			out[waID] = domain.ContactStatusContacted
+		case domain.ActionStatusSkipped:
+			out[waID] = domain.ContactStatusSkipped
+		default:
+			out[waID] = domain.ContactStatusNone
+		}
+	}
+	return out, rows.Err()
+}
+
+func loadOverdueSuspendedServicesTx(ctx context.Context, tx *sql.Tx, latestAsOfStr string) (map[int64]int, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT account_id, COUNT(1)
+		FROM services
+		WHERE status = 'suspended' AND expires_at < ?
+		GROUP BY account_id
+	`, latestAsOfStr)
+	if err != nil {
+		return nil, fmt.Errorf("query overdue suspended services: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]int)
+	for rows.Next() {
+		var accID int64
+		var cnt int
+		if err := rows.Scan(&accID, &cnt); err != nil {
+			return nil, fmt.Errorf("scan overdue suspended count: %w", err)
+		}
+		out[accID] = cnt
+	}
+	return out, rows.Err()
+}
+
+func applyCustomerOutcome(m *CohortMetrics, hasRenewed, hasChurned bool, renewedRevenueMinor int64) {
+	m.CustomersResolved++
+	switch {
+	case hasRenewed && hasChurned:
+		m.Mixed++
+		m.RenewedRevenueMinor += renewedRevenueMinor
+	case hasRenewed:
+		m.Renewed++
+		m.RenewedRevenueMinor += renewedRevenueMinor
+	case hasChurned:
+		m.Churned++
+	}
+}
+
+func finalizeRates(m *CohortMetrics) {
+	if m.CustomersResolved > 0 {
+		m.RenewedOfResolvedRate = float64(m.Renewed) / float64(m.CustomersResolved)
+	}
+	if m.AssignedTotal > 0 {
+		m.RenewedOfAssignedRate = float64(m.Renewed) / float64(m.AssignedTotal)
+	}
+}
+
+func mergeContactStatus(cur, next string) string {
+	rank := func(s string) int {
+		switch s {
+		case domain.ContactStatusContacted:
+			return 2
+		case domain.ContactStatusSkipped:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(next) > rank(cur) {
+		return next
+	}
+	return cur
+}
+
+func normalizeWindowDays(days int) int {
+	switch days {
+	case 30, 60, 90:
+		return days
+	default:
+		return DefaultWindowDays
+	}
+}
