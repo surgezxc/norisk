@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+data/
+.DS_Store
+/norisk
+.playwright-cli/
+specs/
+tests/
+node_modules/

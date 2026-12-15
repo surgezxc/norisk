@@ -1,0 +1,30 @@
+services:
+  norisk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: norisk:mvp
+    container_name: norisk
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      NORISK_ADDR: ":8080"
+      NORISK_DB_PATH: "/data/norisk.db"
+      # Демо-режим: NORISK_DEMO_MODE=true (пароль не требуется, загрузка CSV отключена по 152-ФЗ).
+      # Боевой режим: NORISK_DEMO_MODE=false (по умолчанию) + обязательный NORISK_ADMIN_PASSWORD.
+      NORISK_DEMO_MODE: "${NORISK_DEMO_MODE:-false}"
+      NORISK_ADMIN_PASSWORD: "${NORISK_ADMIN_PASSWORD:-}"
+      # За HTTPS reverse proxy (Caddy/nginx) включите NORISK_COOKIE_SECURE=true
+      # и укажите внешний origin в NORISK_TRUSTED_ORIGINS (например, https://norisk.example.com).
+      NORISK_COOKIE_SECURE: "${NORISK_COOKIE_SECURE:-false}"
+      NORISK_TRUSTED_ORIGINS: "${NORISK_TRUSTED_ORIGINS:-}"
+      # Параметры когорт A/B и окна наблюдения (опционально)
+      NORISK_CONTROL_PERCENT: "${NORISK_CONTROL_PERCENT:-30}"
+      NORISK_MIN_LOSS_RUB: "${NORISK_MIN_LOSS_RUB:-0}"
+      NORISK_VIP_LOSS_RUB: "${NORISK_VIP_LOSS_RUB:-0}"
+      NORISK_WINDOW_DAYS: "${NORISK_WINDOW_DAYS:-30}"
+    security_opt:
+      - no-new-privileges:true

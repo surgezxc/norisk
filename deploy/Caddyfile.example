@@ -1,0 +1,60 @@
+# Пример конфигурации Caddy v2 для развёртывания NoRisk за HTTPS на одном VPS.
+# Caddy автоматически получает и продлевает TLS-сертификаты Let's Encrypt на портах 80/443.
+#
+# Перед запуском NoRisk за этим прокси:
+# 1. Задайте в окружении контейнера/процесса:
+#      NORISK_COOKIE_SECURE=true
+#      NORISK_TRUSTED_ORIGINS=https://norisk.example.com
+# 2. Публикуйте NoRisk только на loopback (127.0.0.1:8080:8080 в docker-compose.yml).
+# 3. Учитывайте rate-limit входа: NoRisk ограничивает неудачные попытки POST /login
+#    по r.RemoteAddr (10 ошибок за 5 минут). За локальным reverse proxy все запросы
+#    приходят с 127.0.0.1, поэтому лимит становится общим для всех пользователей.
+#    Для боевого инстанса рекомендуется ограничить доступ по VPN/allowlist IP ниже
+#    или включить per-IP rate-limit на уровне прокси.
+
+{
+	# Укажите email для уведомлений Let's Encrypt
+	email ops@example.com
+}
+
+# --- NoRisk на отдельном поддомене ---
+norisk.example.com {
+	encode zstd gzip
+
+	# HSTS на уровне HTTPS-терминации (базовые заголовки CSP/XFO/nosniff отдаёт сам NoRisk)
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Опционально: закрыть боевую панель только для офисного IP / VPN (рекомендуется по 152-ФЗ)
+	# @blocked not remote_ip 10.0.0.0/8 192.168.0.0/16 203.0.113.10/32
+	# respond @blocked "Forbidden" 403
+
+	# Максимальный размер CSV-выгрузки в NoRisk — 20 МБ (буфер с запасом на multipart)
+	request_body {
+		max_size 22MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Caddy автоматически передаёт Host, X-Forwarded-For и X-Forwarded-Proto: https.
+		header_up X-Forwarded-Proto {scheme}
+	}
+}
+
+# --- Соседство на том же VPS со вторым проектом (например, Voxly) ---
+# Caddy маршрутизирует трафик по SNI/Host на разные локальные порты,
+# каждый поддомен получает свой TLS-сертификат без конфликта.
+voxly.example.com {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	reverse_proxy 127.0.0.1:3000
+}
+
+# --- Опционально: отдельный публичный демо-стенд NoRisk (NORISK_DEMO_MODE=true) ---
+# Поднимается вторым контейнером на 127.0.0.1:8081:8080 с NORISK_DEMO_MODE=true
+# и NORISK_TRUSTED_ORIGINS=https://demo.norisk.example.com.
+# demo.norisk.example.com {
+# 	encode zstd gzip
+# 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+# 	reverse_proxy 127.0.0.1:8081 {
+# 		header_up X-Forwarded-Proto {scheme}
+# 	}
+# }

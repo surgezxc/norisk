@@ -1,0 +1,13 @@
+{
+  "name": "norisk-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Playwright E2E tests for NoRisk MVP (P1)",
+  "scripts": {
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.0",
+    "@types/node": "^22.15.0"
+  }
+}
