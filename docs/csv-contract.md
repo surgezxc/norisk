@@ -6,7 +6,7 @@
 
 ## 1. Формат файла CSV
 
-- **Кодировка:** UTF-8 (с BOM или без BOM).
+- **Кодировка:** `UTF-8` (с BOM или без BOM) или **`Windows-1251` (`CP1251`)** — автодетект с fallback на `Windows-1251` при невалидном UTF-8 (для экспортов Excel и BILLmanager в РФ).
 - **Разделитель:** автоопределение по первой строке (`,` или `;`).
 - **Лимиты:** максимум `20 МБ` и `100 000` непустых строк данных.
 - **Структура:** одна строка = одна услуга клиента (поля клиента повторяются в строках его услуг). Пустые строки игнорируются.
@@ -23,12 +23,12 @@
 |---|---|---|---|
 | `account_id` | **Да** | `account_id`, `client_id`, `user_id`, `id_клиента`, `код_клиента`, `клиент_id` | Непустая строка (до 128 симв.) → `accounts.external_id` |
 | `service_id` | **Да** | `service_id`, `item_id`, `id_услуги`, `код_услуги`, `услуга_id` | Непустая строка (до 128 симв.), уникальна в файле → `services.external_id` |
-| `price` | **Да** | `price`, `cost`, `amount`, `цена`, `стоимость`, `сумма` | Десятичное число `>= 0` (`.` или `,`, пробелы разрешены); перевод в целые копейки (`price_minor`) строго через точную десятичную арифметику, без `float`. По умолчанию единицы — рубли (100 копеек), опция импорта `--unit=minor` принимает копейки |
+| `price` | **Да** | `price`, `cost`, `amount`, `цена`, `стоимость`, `сумма` | Десятичное число `>= 0` (`.` или `,`; обычные пробелы и неразрывные пробелы `\u00A0` очищаются); перевод в целые копейки (`price_minor`) строго через точную десятичную арифметику, без `float`. По умолчанию единицы — рубли (100 копеек), опция импорта `--unit=minor` принимает копейки |
 | `expires_at` | **Да** | `expires_at`, `expiredate`, `valid_until`, `дата_окончания`, `действует_до`, `окончание` | `YYYY-MM-DD`, `YYYY-MM-DD HH:MM:SS`, `DD.MM.YYYY`, RFC3339 → ISO-8601 UTC (`Z`). Дата без времени трактуется как `00:00:00Z` |
 | `status` | **Да** | `status`, `state`, `статус`, `состояние` | Словарь статусов (см. раздел 3). Неизвестный статус отклоняет файл |
-| `email` | Нет | `email`, `e_mail`, `почта`, `эл_почта` | Строка (до 320 симв.), при пропуске `""` |
-| `display_name` | Нет | `display_name`, `name`, `client_name`, `имя`, `клиент`, `компания` | Строка (до 200 симв.), при пропуске `""` |
-| `balance` | Нет | `balance`, `баланс`, `текущий_баланс` | Число в рублях → `balance_minor`. **Пустая ячейка = `NULL` (неизвестно), никогда не `0`** |
+| `email` | Нет | `email`, `e_mail`, `почта`, `эл_почта` | Строка (до 320 симв.), при пропуске `NULL` (или пустая строка до нормализации; при `/erase` строго `NULL`) |
+| `display_name` | Нет | `display_name`, `name`, `client_name`, `имя`, `клиент`, `компания` | Строка (до 200 симв.), при пропуске `NULL` (или пустая строка до нормализации; при `/erase` строго `NULL`) |
+| `balance` | Нет | `balance`, `баланс`, `текущий_баланс` | Десятичное число в рублях → `balance_minor` (допускает отрицательные значения, `.`/`,`, очистку пробелов и `\u00A0`). **Пустая ячейка = `NULL` (неизвестно), никогда не `0`** |
 | `plan_name` | Нет | `plan_name`, `tariff`, `product`, `тариф`, `услуга`, `название_услуги` | Строка (до 200 симв.), при пропуске `""` |
 | `payment_term` | Нет | `payment_term`, `period`, `cycle`, `период`, `срок` | `hour`, `day`, `week`, `month`, `quarter`, `half_year`, `year`, `other` (при пропуске `'month'`) |
 | `created_at` | Нет | `created_at`, `opendate`, `regdate`, `дата_создания`, `дата_открытия` | Формат как у `expires_at`. **Пустая ячейка = `NULL` (никогда не подставлять `expires_at`)** |
@@ -86,7 +86,7 @@
 **Итог по услуге:**
 - `service_score = min(100, max(floor, sum_of_factors))`, где `floor = 70` для `suspended` и `0` для `active`.
 - Условный коэффициент риска: `P(service_score) = service_score / 100.0`.
-- Смягчение балансом: `mitigation = min(0.5, (balance_minor / price_minor) * 0.5)` при `balance_minor IS NOT NULL` и `price_minor > 0`, иначе `0.0`.
+- Смягчение балансом: `mitigation = clamp((balance_minor / price_minor) * 0.5, 0.0, 0.5)` при `balance_minor IS NOT NULL` и `price_minor > 0`, иначе `0.0`. **Отрицательный баланс (`balance_minor < 0`) даёт `mitigation = 0.0`** (а `balance_coverage` даёт `coverage = 0.0` → `+20`), поэтому ожидаемые потери никогда не превышают `price_minor * P(service_score)`.
 - `service_expected_loss_minor = round(price_minor * P(service_score) * (1.0 - mitigation))`.
 
 **Агрегация на клиента (`accounts`):**
@@ -94,11 +94,28 @@
 - `risk_score = min(100, max(service_score) + 4 * max(0, at_risk_count - 1))`.
 - `expected_loss_minor = sum(service_expected_loss_minor)`.
 
-**Корзины стратификации (`work_assignments.loss_bucket`) для `score >= 70` (сплит 70/30):**
+**Корзины стратификации (`work_assignments.loss_bucket`) для `score >= 70`:**
 - `low`: `< 100 000` копеек (`< 1 000 ₽`)
 - `mid`: `100 000 .. 499 999` (`1 000 – 4 999 ₽`)
 - `high`: `500 000 .. 1 999 999` (`5 000 – 19 999 ₽`)
 - `vip`: `>= 2 000 000` (`>= 20 000 ₽`)
+
+**Детерминированный алгоритм назначения когорт (`FR-002`):**
+1. Кандидаты на назначение: клиенты с `erased_at IS NULL`, `score_status = 'scored'`, `risk_score >= 70`, `expected_loss_minor >= NORISK_MIN_LOSS_RUB * 100` (единый порог, по умолчанию `0`), у которых нет активного `WorkAssignment` (`is_active = 1`).
+2. Обход кандидатов выполняется строго в детерминированном порядке **`accounts.external_id ASC`**.
+3. **VIP-обход:** если `NORISK_VIP_LOSS_RUB > 0` и `expected_loss_minor >= NORISK_VIP_LOSS_RUB * 100` (граница **`>=`**), клиент получает когорту `vip_work` и не участвует в балансировке счётчиков `work`/`control`.
+4. **Стратифицированный сплит `work` / `control`:** пусть `split_pct = 100 - NORISK_CONTROL_PERCENT` (доля рабочей группы; при `NORISK_CONTROL_PERCENT = 30` получаем `split_pct = 70`). Для каждой корзины `loss_bucket` предварительно считаются существующие активные (`is_active = 1`) назначения `work_count` и `control_count` (и обновляются по мере обхода текущего прогона):
+   - если `work_count * (100 - split_pct) <= control_count * split_pct`, назначается **`work`** (`work_count++`);
+   - иначе назначается **`control`** (`control_count++`).
+   - При `NORISK_CONTROL_PERCENT = 0` (`split_pct = 100`) условие `0 <= control_count * 100` истинно всегда → режим `100/0` (все в `work`).
+   - На эталонном Снимке 1 (кандидаты корзины `mid`: `acc_101`, `acc_102`, `acc_105` при `split_pct = 70`) алгоритм без ручных подстановок даёт: `acc_101 → work`, `acc_102 → control`, `acc_105 → work`, что в точности совпадает с `docs/fixtures/expected.json`.
+
+**Правила транзакционного diff и статусов (`FR-004`):**
+- Перед расчётом diff закрываются все истёкшие окна наблюдения: `work_assignments` с `is_active = 1` и `window_end_at < as_of` переводятся в `is_active = 0`.
+- Предохранитель > 20 % срабатывает, только если в предыдущем состоянии БД было `>= 5` активных/приостановленных услуг и пропало строго более `20 %` (`missing_count * 100 > prev_active_count * 20`).
+- Поле `service_events.detected_at` всегда равно `score_runs.as_of` (дата среза снимка, не системное время).
+- Поле `service_events.contact_status` определяется по последней записи `action_logs` (по `created_at DESC, id DESC`) для активного `assignment_id`: `'contacted' → 'contacted'`, `'skipped' → 'skipped'`, **`'undone'` или отсутствие записей → `'none'`**.
+- При исчезновении ранее активной/приостановленной услуги (после прохождения или подтверждения предохранителя) записывается `ServiceEvent(churned, new_expires_at = NULL)`, а её статус в `services` обновляется до `deleted`.
 
 ---
 

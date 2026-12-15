@@ -1,38 +1,51 @@
 # Задачи реализации (P1): NoRisk
 
-Основано на [spec.md](spec.md), [architecture.md](architecture.md) и [plan.md](plan.md).
+Основано на [spec.md](spec.md), [architecture.md](architecture.md), [schema.sql](schema.sql), [csv-contract.md](csv-contract.md), [routes-and-ui.md](routes-and-ui.md), [test-plan.md](test-plan.md) и [plan.md](plan.md).
 Формат: одна задача — один проверяемый шаг.
 
-## Фаза 0: Каркас и схема БД
+## Фаза 0 — Заморозка контрактов, среда и защищённый каркас
 
-- [ ] **T001** Инициализировать `go.mod`, структуру каталогов (`cmd/norisk`, `internal/{db,domain,ingest,cohort,web}`, `web/{templates,static}`) и встроить локальный `htmx.min.js` через `embed.FS`.
-- [ ] **T002** Реализовать в `internal/db` подключение SQLite (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`) и идемпотентные миграции через `PRAGMA user_version` для 6 таблиц из [architecture.md](architecture.md).
-- [ ] **T003** [P] Поднять базовый HTTP-сервер в `cmd/norisk/main.go` + `internal/web` (`/healthz`, базовый layout и навигация между экранами).
+> **Гейт G0:** зелёный `go test ./...`, подтверждённые `401`/`403` без сессии/CSRF.
 
-## Фаза 1: Импорт снимка и скоринг (`FR-001`)
+- [x] **T001** **Contract Freeze:** синхронизировать `docs/spec.md`, `docs/csv-contract.md`, `docs/adr/003-rules-snapshot-diff-and-cohort-freeze.md`, `docs/schema.sql`, `docs/architecture.md`, `docs/routes-and-ui.md`, `docs/test-plan.md`, `docs/plan.md`, `docs/tasks.md` и проверить совместимость с эталонами `docs/fixtures/expected.json`.
+- [x] **T002** Инициализировать среду и каркас проекта: Go 1.23+, `go.mod`, структуру каталогов (`cmd/norisk`, `internal/{db,domain,ingest,cohort,report,web}`, `web/{templates,static}`), встроить локальный `htmx.min.js` через `embed.FS`, подготовить базовый `Dockerfile` и загрузку env-конфига (`NORISK_ADMIN_PASSWORD`, `NORISK_DEMO_MODE`, `NORISK_CONTROL_PERCENT`, `NORISK_MIN_LOSS_RUB`, `NORISK_VIP_LOSS_RUB`).
+- [x] **T003** Реализовать в `internal/db` подключение SQLite (`modernc.org/sqlite`, `WAL`, `foreign_keys=ON`, `busy_timeout=5000`) и идемпотентные миграции (`PRAGMA user_version = 1`) строго по `docs/schema.sql` (6 таблиц, `accounts.erased_at`, nullable `display_name`/`email`/`action_logs.note`).
+- [x] **T004** Поднять защищённый HTTP-каркас в `cmd/norisk/main.go` + `internal/web`: `/healthz`, auth-сессии (`GET/POST /login` с `NORISK_ADMIN_PASSWORD` + обязательный `operator_name`, `POST /logout`), CSRF-middleware (`SameSite=Lax` + `Origin` + сессионный CSRF-токен), базовый layout с `<meta name="htmx-config">` (`swap: true` для `409`/`422`) и автотесты гейта G0 (`401`/`403` без сессии/CSRF).
 
-- [ ] **T004** Описать структуры `Account`, `Service`, `ScoreRun` и правила детерминированного скоринга + расчёта `expected_loss_minor` от ближайшего платежа `price_minor` в `internal/domain`.
-- [ ] **T005** Реализовать явную обработку неполных данных (`score_status = 'no_score'`, `risk_score = NULL`, `risk_reason` с перечислением пропусков) и покрыть юнит-тестами границу `0` vs пропуск.
-- [ ] **T006** Реализовать парсер CSV-снимка и транзакционную запись `ScoreRun` + `Account` + `Service` в `internal/ingest` (при ошибке формата/обязательных колонок снимок отклоняется целиком).
-- [ ] **T007** Сделать страницу загрузки CSV-снимка и сводку прогона (`accounts_total`, `scored_count`, `no_score_count`) в `internal/web` + `web/templates`.
+## Фаза 1 — Целостное ядро (без переделок транзакции)
 
-## Фаза 2: Когорты, очередь и фиксация контакта (`FR-002`, `FR-003`)
+> **Гейт G1:** зелёный `go test -race ./...` по `G1`–`G6` (`docs/fixtures/expected.json`) + новые кейсы.
 
-- [ ] **T008** Реализовать в `internal/cohort` создание `WorkAssignment` (`work` / `control` по `NORISK_CONTROL_PERCENT` `0..50`, по умолч. `30` → 70/30 со стратификацией по корзинам `expected_loss_minor` на 30-дневное окно; при `NORISK_VIP_BYPASS_RUB > 0` — обход в `vip_work` мимо контроля) только для клиентов с `score >= 70`, у которых нет активного назначения.
-- [ ] **T009** Покрыть тестом инвариант заморозки и баланса корзин: повторный импорт снимка с изменённым `risk_score` не меняет `cohort` внутри активного окна `WorkAssignment`.
-- [ ] **T010** Сделать экран очереди `work` (сортировка по убыванию `expected_loss_minor`, бейдж `score`, причина риска) и отдельный просмотр состава `control` без кнопок действия.
-- [ ] **T011** Сделать карточку клиента с причиной риска, текстовым черновиком обращения, фиксацией `contacted` в один клик при копировании/открытии черновика (с отменой) и кнопкой `skipped` (HTMX), сохраняющими `ActionLog` (`operator_id`, `score_at_action`, `created_at`).
+- [x] **T005** Реализовать в `internal/domain` модели и CSV-парсер: `UTF-8` (с/без BOM) + автодетект/fallback `Windows-1251`, разделители `,`/`;`, очистка пробелов и неразрывных пробелов `\u00A0` в числах, точная арифметика в целых минорных единицах без `float`, разделение `NULL` и `0`, валидация структуры и уникальности `service_id` с ошибками `{row, field, code, message}` без ПДн.
+- [x] **T006** Реализовать в `internal/domain` детерминированный скоринг v0 (`days_to_expiry`, `suspended` floor `70`, `balance_coverage`, `mitigation = clamp((balance/price)*0.5, 0.0, 0.5)` с `0.0` на отрицательном балансе, `auto_prolong`, `service_tenure`, агрегация `min(100, max + 4 * max(0, at_risk_count - 1))`, `no_score` без `active`/`suspended` услуг) и генератор шаблона черновика обращения (с fallback на идентификаторы).
+- [x] **T007** Реализовать в `internal/ingest` единую транзакцию импорта SQLite: валидация → предохранитель > 20 % (при `>= 5` активных услугах в предыдущем снимке) с in-memory `pending_token` (TTL 10 мин, привязка к сессии, без записи на диск) → закрытие истёкших окон (`window_end_at < as_of` → `is_active = 0`) → diff и запись `ServiceEvent` (`detected_at = as_of`, маппинг `action_logs.status = 'undone' → 'none'`) → `UPSERT Account/Service` → детерминированное стратифицированное назначение `WorkAssignment` (`external_id ASC`, корзины `loss_bucket`, единый порог `NORISK_MIN_LOSS_RUB`, VIP-граница `>= NORISK_VIP_LOSS_RUB`).
+- [x] **T008** Реализовать в `internal/cohort` запросы очереди (`work`/`vip_work`, `control`, `no_score`, фильтр `min_loss`, статусы `all|pending|contacted|skipped`, пагинация, «Следующий в очереди»), запись `ActionLog` (`contacted`/`skipped`/`undone`, `409 Conflict` для `control` или без активного назначения) и транзакционное обезличивание ПДн `/erase` (`external_id = 'erased:' || <random_hex>`, `display_name = NULL`, `email = NULL`, `erased_at = <now>`, `action_logs.note = NULL`, `work_assignments.is_active = 0`).
+- [x] **T009** Реализовать в `internal/report` расчёт отчёта ITT за окно (`30`/`60`/`90` дней) с единым фильтром `min_loss` и исключением `unassigned`: уникальные клиенты (`renewed`/`churned`/`mixed`), обе доли `renewed / resolved` и `renewed / assigned_total`, сумма продлений `renewed_revenue_minor`, отдельный счётчик просроченных `suspended`, разбивка внутри `work` (`contacted`/`skipped`/`none`), строка `vip_work` («VIP вне A/B») и `small_sample_warning` при `< 20` resolved или `100/0`.
+- [x] **T010** Написать полный набор юнит- и интеграционных тестов ядра (`go test -race ./...`): эталоны `G1`–`G6` из `docs/fixtures/expected.json`, отрицательный баланс, `CP1251` + `\u00A0`, `min_loss`, `unassigned`, просроченные `suspended`, цепочка `contacted → undone → renewed`, закрытие окон, заморозка когорт, `/erase` и отсутствие ПДн в ошибках.
 
-## Фаза 3: Diff снимков, отчёт, бэктест и приёмка P1 (`FR-004`–`FR-006`)
+## Фаза 2 — Веб-интерфейс (4 экрана), 152-ФЗ и интерактивное демо
 
-- [ ] **T012** Расширить транзакцию импорта в `internal/ingest`: перед обновлением `Service` сравнивать входящий снимок с предыдущим и записывать `ServiceEvent` (`renewed` при сдвиге `expires_at` вперёд; `churned` при `deleted`/`cancelled` или исчезновении активной услуги) с предохранителем (> 20 % пропавших активных услуг блокирует авто-`churned` до подтверждения) и привязкой к `cohort`, `contact_status` и `amount_minor`.
-- [ ] **T013** Реализовать в `internal/cohort` расчёт отчёта за окно дней по уникальным клиентам (`renewed` / `churned` / `mixed`): основное сравнение всей группы `work` против `control` (Intention-to-Treat), отдельная диагностическая разбивка `contacted` / `skipped` / без контакта, отдельная строка «VIP вне A/B» (`vip_work`) и явный флаг предупреждения при `< 20` клиентов с исходами в любой группе (или в режиме `100/0`).
-- [ ] **T014** Сделать экран отчёта (`web/templates/report.html`) с фильтром окна дней, основной таблицей `work` vs `control`, разбивкой внутри `work` и предупреждением о малой выборке.
-- [ ] **T015** Реализовать CLI-команду `norisk backtest` (`FR-006`) поверх пакетов `domain` и `ingest` для серии исторических CSV с явными датами `as_of`: расчёт базовой доли уходов, доли уходов в `high`, `lift` и предупреждения при `< 50` исходах + тест на синтетической истории.
-- [ ] **T016** Написать сквозной интеграционный тест полного сценария приёмки из `docs/spec.md` (клиент А `work`/`contacted` → `renewed`, клиент Б `control` → `churned`, клиент со смешанными исходами услуг, проверка предохранителя > 20 % пропавших услуг и цифр отчёта).
+> **Гейт G2:** независимый код-ревью (`reviewer`) + аудит безопасности (`security-auditor`) + зелёные security-тесты.
 
-## Фаза 4: Демо и деплой (КМ3–КМ4)
+- [x] **T011** Реализовать экран `/import` (`GET`/`POST /import`) и демо-контур (`POST /demo/load`, `POST /demo/reset`, `GET /demo/template.csv`): ошибки `422` без ПДн, `409` confirm-баннер с `pending_token`, история последних 10 `score_runs`, демо-кнопки «Демо-снимок 1», «Демо-снимок 2», «Сбросить демо», скачивание шаблона CSV и запрет загрузки произвольных CSV в `NORISK_DEMO_MODE=true` (`403`, защита от чужих ПДн).
+- [x] **T012** Реализовать экран `/queue` (`GET /queue` + HTMX `#queue-table`): вкладки `work` (с `vip_work` и бейджем «VIP · вне A/B»), `control` (read-only), `no_score`; фильтры `min_loss` и `status`; пагинация; шапка с режимом (`70/30`/`100/0`, пороги); быстрый `skipped` прямо из строки очереди.
+- [x] **T013** Реализовать экран `/customers/{id}`, `POST /customers/{id}/actions` и `POST /customers/{id}/erase`: карточка риска и услуг, черновик обращения с копированием в 1 клик (Clipboard API + HTTP fallback) и фиксацией `contacted`, кнопки `skipped` и `undone`, кнопка «Следующий в очереди», форма обезличивания ПДн (`confirm=DELETE`), read-only пояснение для `control`.
+- [x] **T014** Реализовать экран `/report` (`GET /report` + HTMX `#report-body`): переключение окна `30/60/90` дней и фильтр `min_loss`, основная таблица ITT `work` vs `control` (`renewed/resolved`, `renewed/assigned_total`, просроченные `suspended`, сумма продлений), диагностическая разбивка внутри `work`, строка «VIP вне A/B», жёлтый баннер предупреждения при `< 20` resolved или `100/0`.
+- [x] **T015** Написать security-тесты (`401` без сессии, `403` CSRF, `403` произвольный CSV в демо-режиме, `409` для `control`, отсутствие `secret-pii@example.test` в ошибках/логах, проверка `/erase`) и пройти Гейт G2: независимый код-ревью (`reviewer`) и аудит безопасности (`security-auditor`).
 
-- [ ] **T017** [P] Добавить предзагружаемый синтетический демо-набор (два последовательных снимка) для быстрой проверки очереди и отчёта на публичном стенде.
-- [ ] **T018** [P] Добавить базовую авторизацию оператора (пароль/токен из переменных окружения, HTTP-сессия) и `Dockerfile` (один статический бинарник + том для `norisk.db`).
-- [ ] **T019** [P] Реализовать read-only адаптер BILLmanager (за кадром P1 CSV-потока, через тот же `ingest`-пайплайн), если интервью подтвердят приоритет прямой интеграции BILLmanager на пилоте.
+## Фаза 3 — Playwright E2E и деплой
+
+> **Гейт G3:** зелёные Playwright E2E + сухой прогон демо в контейнере.
+
+- [x] **T016** Выполнить обязательный полный Playwright E2E-конвейер (`playwright-test-planner` → `playwright-test-generator` → `playwright-test-healer`) против живого Go-сервера/контейнера по всем сценариям из `docs/test-plan.md`.
+- [x] **T017** Собрать и проверить финальный `Dockerfile` (один статический бинарник + том для `norisk.db`, `/healthz`), подготовить инструкцию развёртывания за HTTPS (Caddy с автоматическим TLS) и выполнить сухой прогон интерактивного демо.
+
+## Фаза 4 — Pre-Pilot (после веб-MVP)
+
+- [ ] **T018** Реализовать CLI-команду `norisk backtest` (`FR-006`) поверх пакетов `internal/domain` и `internal/ingest` для серии исторических CSV с явными датами `as_of`: вывод `events_total`, `base_churn_rate`, `high_churn_rate`, `lift` (и `--json`), `small_sample_warning` при `< 50` исходах + тест на синтетической истории.
+
+---
+
+## Вне MVP (P2)
+
+- **T019** Read-only адаптер BILLmanager API (через тот же `ingest`-пайплайн) — полностью вынесено из MVP в P2 (после интервью и подтверждения `lift` на пилоте, вместе с доставкой задач в Telegram/CRM, модулем BILLmarket и лицензиями Ed25519).

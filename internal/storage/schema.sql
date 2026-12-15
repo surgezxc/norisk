@@ -1,0 +1,155 @@
+-- NoRisk SQLite Schema (v1, PRAGMA user_version = 1)
+-- Драйвер: modernc.org/sqlite (без CGO), режим WAL, foreign_keys = ON, busy_timeout = 5000.
+-- Контракт для всех пакетов (db, ingest, cohort, web) и команды ИИ-агентов.
+--
+-- КЛЮЧЕВЫЕ ПРАВИЛА:
+-- 1. Деньги хранятся строго в целых минорных единицах (копейки/центы, INTEGER), без REAL/FLOAT.
+-- 2. Нехватка обязательных данных = score_status='no_score' и risk_score IS NULL (никогда не 0).
+-- 3. Необязательные поля (balance_minor, created_at, auto_prolong) при пропуске = NULL (никогда не 0).
+-- 4. При импорте нового снимка accounts и services обновляются через UPSERT по external_id,
+--    а НЕ через DELETE FROM accounts — так сохраняются FK, когорты work/control и история ActionLog.
+-- 5. Обезличивание ПДн клиента по 152-ФЗ выполняется через POST /customers/{id}/erase
+--    в одной транзакции:
+--      - INSERT OR REPLACE INTO erased_external_ids (salted SHA-256(salt || ':' || external_id))
+--      - UPDATE accounts SET external_id = 'erased:' || <random_hex>,
+--                            display_name = NULL, email = NULL, erased_at = <now> WHERE id = ?
+--      - UPDATE services SET external_id = 'erased:' || <random_hex>, plan_name = '' WHERE account_id = ?
+--      - UPDATE action_logs SET note = NULL WHERE account_id = ?
+--      - UPDATE work_assignments SET is_active = 0 WHERE account_id = ?
+--    Так ПДн полностью удаляются, клиент исчезает из активной очереди, повторный импорт не
+--    «воскрешает» ПДн и не перепривязывает услуги, а обезличенные агрегаты service_events
+--    и A/B-отчёта сохраняются без искажений.
+--    Каскад ON DELETE CASCADE на внешних ключах сохранён на случай жёсткого удаления из БД.
+
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+-- 1. Журнал прогонов импорта/расчёта (FR-001)
+CREATE TABLE IF NOT EXISTS score_runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source          TEXT    NOT NULL CHECK (source IN ('csv', 'demo', 'billmanager')), -- 'billmanager' зарезервировано для P2
+    as_of           TEXT    NOT NULL, -- ISO-8601 UTC, напр. '2026-12-01T12:00:00Z'
+    status          TEXT    NOT NULL CHECK (status IN ('completed', 'rejected', 'awaiting_confirm')),
+    accounts_total  INTEGER NOT NULL DEFAULT 0 CHECK (accounts_total >= 0),
+    scored_count    INTEGER NOT NULL DEFAULT 0 CHECK (scored_count >= 0),
+    no_score_count  INTEGER NOT NULL DEFAULT 0 CHECK (no_score_count >= 0),
+    note            TEXT    NOT NULL DEFAULT '', -- тех. пометка без ПДн (152-ФЗ)
+    created_at      TEXT    NOT NULL
+);
+
+-- 2. Клиенты (обновляются UPSERT-ом по external_id, НЕ удаляются при замене снимка)
+CREATE TABLE IF NOT EXISTS accounts (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_id         TEXT    NOT NULL UNIQUE,
+    display_name        TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    email               TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    balance_minor       INTEGER, -- NULL = неизвестно (не 0!)
+    currency            TEXT    NOT NULL DEFAULT 'RUB',
+    score_status        TEXT    NOT NULL DEFAULT 'no_score' CHECK (score_status IN ('scored', 'no_score')),
+    risk_score          INTEGER CHECK (risk_score IS NULL OR (risk_score >= 0 AND risk_score <= 100)),
+    expected_loss_minor INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0),
+    risk_reason         TEXT    NOT NULL DEFAULT '',
+    last_run_id         INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
+    updated_at          TEXT    NOT NULL,
+    erased_at           TEXT, -- ISO-8601 UTC или NULL; заполняется при обезличивании ПДн по 152-ФЗ
+    CHECK (
+        (score_status = 'scored'   AND risk_score IS NOT NULL AND expected_loss_minor IS NOT NULL) OR
+        (score_status = 'no_score' AND risk_score IS NULL     AND expected_loss_minor IS NULL)
+    )
+);
+
+-- 3. Услуги клиентов (обновляются UPSERT-ом по external_id)
+CREATE TABLE IF NOT EXISTS services (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    external_id   TEXT    NOT NULL UNIQUE,
+    plan_name     TEXT    NOT NULL DEFAULT '',
+    price_minor   INTEGER NOT NULL CHECK (price_minor >= 0),
+    payment_term  TEXT    NOT NULL DEFAULT 'month'
+                          CHECK (payment_term IN ('hour', 'day', 'week', 'month', 'quarter', 'half_year', 'year', 'other')),
+    status        TEXT    NOT NULL CHECK (status IN ('active', 'suspended', 'cancelled', 'deleted')),
+    created_at    TEXT,   -- ISO-8601 UTC или NULL, если дата создания неизвестна
+    expires_at    TEXT    NOT NULL, -- ISO-8601 UTC
+    auto_prolong  INTEGER CHECK (auto_prolong IS NULL OR auto_prolong IN (0, 1)), -- NULL = неизвестно
+    last_run_id   INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT
+);
+
+-- 4. Замороженное назначение в когорту work/control на окно наблюдения (FR-002)
+CREATE TABLE IF NOT EXISTS work_assignments (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id          INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    assigned_run_id     INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
+    cohort              TEXT    NOT NULL CHECK (cohort IN ('work', 'control', 'vip_work')),
+    loss_bucket         TEXT    NOT NULL CHECK (loss_bucket IN ('low', 'mid', 'high', 'vip')),
+    window_start_at     TEXT    NOT NULL, -- ISO-8601 UTC (= as_of на момент назначения)
+    window_end_at       TEXT    NOT NULL, -- ISO-8601 UTC (= window_start_at + 30d по умолчанию)
+    initial_score       INTEGER NOT NULL CHECK (initial_score >= 70 AND initial_score <= 100),
+    expected_loss_minor INTEGER NOT NULL CHECK (expected_loss_minor >= 0),
+    is_active           INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+);
+
+-- Инвариант FR-002: у одного клиента не более одного активного назначения в окне наблюдения.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_work_assignments_active_account
+    ON work_assignments(account_id)
+    WHERE is_active = 1;
+
+-- 5. Журнал действий оператора по клиентам из очереди work (FR-003)
+CREATE TABLE IF NOT EXISTS action_logs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    assignment_id   INTEGER NOT NULL REFERENCES work_assignments(id) ON DELETE CASCADE,
+    operator_id     TEXT    NOT NULL,
+    status          TEXT    NOT NULL CHECK (status IN ('contacted', 'skipped', 'undone')),
+    score_at_action INTEGER NOT NULL CHECK (score_at_action >= 0 AND score_at_action <= 100),
+    note            TEXT, -- NULL при отсутствии заметки или после обезличивания по 152-ФЗ
+    created_at      TEXT    NOT NULL
+);
+
+-- 6. События продлений и уходов, зафиксированные при diff снимков (FR-004, FR-005)
+CREATE TABLE IF NOT EXISTS service_events (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    service_id      INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    score_run_id    INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
+    assignment_id   INTEGER REFERENCES work_assignments(id) ON DELETE SET NULL,
+    event_type      TEXT    NOT NULL CHECK (event_type IN ('renewed', 'churned')),
+    cohort          TEXT    NOT NULL CHECK (cohort IN ('work', 'control', 'vip_work', 'unassigned')),
+    contact_status  TEXT    NOT NULL CHECK (contact_status IN ('contacted', 'skipped', 'none')),
+    amount_minor    INTEGER NOT NULL CHECK (amount_minor >= 0),
+    prev_expires_at TEXT    NOT NULL,
+    new_expires_at  TEXT,   -- NULL при churned, если услуга исчезла из выгрузки
+    detected_at     TEXT    NOT NULL,
+    UNIQUE (service_id, score_run_id, event_type)
+);
+
+-- Индексы под рабочие запросы (очередь, diff, отчёт за окно)
+CREATE INDEX IF NOT EXISTS ix_accounts_queue
+    ON accounts(score_status, risk_score DESC, expected_loss_minor DESC, id ASC);
+
+CREATE INDEX IF NOT EXISTS ix_services_account
+    ON services(account_id);
+
+CREATE INDEX IF NOT EXISTS ix_services_status_run
+    ON services(status, last_run_id);
+
+CREATE INDEX IF NOT EXISTS ix_work_assignments_cohort_window
+    ON work_assignments(cohort, is_active, window_end_at);
+
+CREATE INDEX IF NOT EXISTS ix_action_logs_assignment_time
+    ON action_logs(assignment_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS ix_service_events_window_cohort
+    ON service_events(detected_at, cohort, account_id);
+
+-- 7. Системные метаданные приложения без ПДн (например, соль для хэширования 152-ФЗ)
+CREATE TABLE IF NOT EXISTS app_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- 8. Необратимые salted SHA-256 хэши external_id обезличенных клиентов (152-ФЗ: запрет повторного импорта ПДн)
+CREATE TABLE IF NOT EXISTS erased_external_ids (
+    external_id_hash TEXT PRIMARY KEY,
+    erased_at        TEXT NOT NULL
+);

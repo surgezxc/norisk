@@ -3,4 +3,9 @@
 *.db
 *.db-wal
 *.db-shm
-norisk
+/norisk
+node_modules/
+test-results/
+playwright-report/
+.playwright-cli/
+

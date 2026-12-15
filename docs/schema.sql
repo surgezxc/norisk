@@ -8,8 +8,18 @@
 -- 3. Необязательные поля (balance_minor, created_at, auto_prolong) при пропуске = NULL (никогда не 0).
 -- 4. При импорте нового снимка accounts и services обновляются через UPSERT по external_id,
 --    а НЕ через DELETE FROM accounts — так сохраняются FK, когорты work/control и история ActionLog.
--- 5. Удаление ПДн клиента по 152-ФЗ выполняется через DELETE FROM accounts WHERE id = ?
---    (каскадно чистит services, work_assignments, action_logs, service_events этого клиента).
+-- 5. Обезличивание ПДн клиента по 152-ФЗ выполняется через POST /customers/{id}/erase
+--    в одной транзакции:
+--      - INSERT OR REPLACE INTO erased_external_ids (salted SHA-256(salt || ':' || external_id))
+--      - UPDATE accounts SET external_id = 'erased:' || <random_hex>,
+--                            display_name = NULL, email = NULL, erased_at = <now> WHERE id = ?
+--      - UPDATE services SET external_id = 'erased:' || <random_hex>, plan_name = '' WHERE account_id = ?
+--      - UPDATE action_logs SET note = NULL WHERE account_id = ?
+--      - UPDATE work_assignments SET is_active = 0 WHERE account_id = ?
+--    Так ПДн полностью удаляются, клиент исчезает из активной очереди, повторный импорт не
+--    «воскрешает» ПДн и не перепривязывает услуги, а обезличенные агрегаты service_events
+--    и A/B-отчёта сохраняются без искажений.
+--    Каскад ON DELETE CASCADE на внешних ключах сохранён на случай жёсткого удаления из БД.
 
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -18,7 +28,7 @@ PRAGMA busy_timeout = 5000;
 -- 1. Журнал прогонов импорта/расчёта (FR-001)
 CREATE TABLE IF NOT EXISTS score_runs (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    source          TEXT    NOT NULL CHECK (source IN ('csv', 'billmanager', 'demo')),
+    source          TEXT    NOT NULL CHECK (source IN ('csv', 'demo', 'billmanager')), -- 'billmanager' зарезервировано для P2
     as_of           TEXT    NOT NULL, -- ISO-8601 UTC, напр. '2026-12-01T12:00:00Z'
     status          TEXT    NOT NULL CHECK (status IN ('completed', 'rejected', 'awaiting_confirm')),
     accounts_total  INTEGER NOT NULL DEFAULT 0 CHECK (accounts_total >= 0),
@@ -32,8 +42,8 @@ CREATE TABLE IF NOT EXISTS score_runs (
 CREATE TABLE IF NOT EXISTS accounts (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     external_id         TEXT    NOT NULL UNIQUE,
-    display_name        TEXT    NOT NULL DEFAULT '',
-    email               TEXT    NOT NULL DEFAULT '',
+    display_name        TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    email               TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
     balance_minor       INTEGER, -- NULL = неизвестно (не 0!)
     currency            TEXT    NOT NULL DEFAULT 'RUB',
     score_status        TEXT    NOT NULL DEFAULT 'no_score' CHECK (score_status IN ('scored', 'no_score')),
@@ -42,6 +52,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     risk_reason         TEXT    NOT NULL DEFAULT '',
     last_run_id         INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
     updated_at          TEXT    NOT NULL,
+    erased_at           TEXT, -- ISO-8601 UTC или NULL; заполняется при обезличивании ПДн по 152-ФЗ
     CHECK (
         (score_status = 'scored'   AND risk_score IS NOT NULL AND expected_loss_minor IS NOT NULL) OR
         (score_status = 'no_score' AND risk_score IS NULL     AND expected_loss_minor IS NULL)
@@ -91,7 +102,7 @@ CREATE TABLE IF NOT EXISTS action_logs (
     operator_id     TEXT    NOT NULL,
     status          TEXT    NOT NULL CHECK (status IN ('contacted', 'skipped', 'undone')),
     score_at_action INTEGER NOT NULL CHECK (score_at_action >= 0 AND score_at_action <= 100),
-    note            TEXT    NOT NULL DEFAULT '',
+    note            TEXT, -- NULL при отсутствии заметки или после обезличивания по 152-ФЗ
     created_at      TEXT    NOT NULL
 );
 
@@ -130,3 +141,15 @@ CREATE INDEX IF NOT EXISTS ix_action_logs_assignment_time
 
 CREATE INDEX IF NOT EXISTS ix_service_events_window_cohort
     ON service_events(detected_at, cohort, account_id);
+
+-- 7. Системные метаданные приложения без ПДн (например, соль для хэширования 152-ФЗ)
+CREATE TABLE IF NOT EXISTS app_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- 8. Необратимые salted SHA-256 хэши external_id обезличенных клиентов (152-ФЗ: запрет повторного импорта ПДн)
+CREATE TABLE IF NOT EXISTS erased_external_ids (
+    external_id_hash TEXT PRIMARY KEY,
+    erased_at        TEXT NOT NULL
+);

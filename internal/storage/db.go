@@ -1,0 +1,241 @@
+package storage
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+const (
+	currentSchemaVersion = 1
+	MetaKeyPIIHashSalt   = "pii_hash_salt"
+	piiSaltByteLen       = 32
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+// Open opens a SQLite database with WAL mode (for file-backed DBs),
+// foreign_keys=ON, busy_timeout=5000, single writer connection pool,
+// and applies idempotent schema migrations.
+func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" {
+		return nil, errors.New("database path must not be empty")
+	}
+
+	isMemory := isMemoryDSN(trimmed)
+	if !isMemory && !strings.HasPrefix(trimmed, "file:") {
+		dir := filepath.Dir(trimmed)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return nil, fmt.Errorf("create db directory %q: %w", dir, err)
+			}
+		}
+	}
+
+	dsn := buildDSN(trimmed, isMemory)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+
+	// Single connection guarantees PRAGMA settings stick to the connection
+	// and avoids intra-process write lock contention on SQLite.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+
+	if err := applyPragmas(ctx, db, isMemory); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	if err := Migrate(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	return db, nil
+}
+
+// OpenInMemory opens an isolated in-memory SQLite database with schema migrated.
+func OpenInMemory(ctx context.Context) (*sql.DB, error) {
+	return Open(ctx, ":memory:")
+}
+
+// BeginImmediate starts a write transaction using SQLite BEGIN IMMEDIATE
+// (enabled via _txlock=immediate on connections opened by Open).
+func BeginImmediate(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: false})
+}
+
+// HashExternalID computes an irreversible salted SHA-256 hex digest of an external_id (152-FZ).
+func HashExternalID(salt, externalID string) string {
+	sum := sha256.Sum256([]byte(salt + ":" + externalID))
+	return hex.EncodeToString(sum[:])
+}
+
+// GetPIIHashSaltTx returns the 32-byte hex salt from app_meta, generating and storing it if absent.
+func GetPIIHashSaltTx(ctx context.Context, tx *sql.Tx) (string, error) {
+	var salt string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM app_meta WHERE key = ?`, MetaKeyPIIHashSalt).Scan(&salt)
+	if err == nil && salt != "" {
+		return salt, nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("query %s: %w", MetaKeyPIIHashSalt, err)
+	}
+
+	buf := make([]byte, piiSaltByteLen)
+	if _, rErr := rand.Read(buf); rErr != nil {
+		return "", fmt.Errorf("generate %s: %w", MetaKeyPIIHashSalt, rErr)
+	}
+	generated := hex.EncodeToString(buf)
+	if _, eErr := tx.ExecContext(ctx, `INSERT OR IGNORE INTO app_meta (key, value) VALUES (?, ?)`, MetaKeyPIIHashSalt, generated); eErr != nil {
+		return "", fmt.Errorf("store %s: %w", MetaKeyPIIHashSalt, eErr)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM app_meta WHERE key = ?`, MetaKeyPIIHashSalt).Scan(&salt); err != nil {
+		return "", fmt.Errorf("reload %s: %w", MetaKeyPIIHashSalt, err)
+	}
+	return salt, nil
+}
+
+// Migrate applies the embedded schema idempotently using schema_migrations and PRAGMA user_version.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version    INTEGER PRIMARY KEY,
+			applied_at TEXT    NOT NULL
+		);
+	`); err != nil {
+		return fmt.Errorf("ensure schema_migrations table: %w", err)
+	}
+
+	var applied int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, currentSchemaVersion).Scan(&applied); err != nil {
+		return fmt.Errorf("check schema_migrations: %w", err)
+	}
+
+	tx, err := BeginImmediate(ctx, db)
+	if err != nil {
+		return fmt.Errorf("begin migration tx: %w", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if applied == 0 {
+		ddl := stripTopLevelPragmas(schemaSQL)
+		if _, err := tx.ExecContext(ctx, ddl); err != nil {
+			return fmt.Errorf("apply schema v%d: %w", currentSchemaVersion, err)
+		}
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, currentSchemaVersion, now); err != nil {
+			return fmt.Errorf("record schema migration v%d: %w", currentSchemaVersion, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d;", currentSchemaVersion)); err != nil {
+			return fmt.Errorf("set user_version: %w", err)
+		}
+	} else {
+		// Ensure 152-FZ metadata/tombstone tables exist even on pre-existing v1 DBs.
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TABLE IF NOT EXISTS app_meta (
+				key   TEXT PRIMARY KEY,
+				value TEXT NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS erased_external_ids (
+				external_id_hash TEXT PRIMARY KEY,
+				erased_at        TEXT NOT NULL
+			);
+		`); err != nil {
+			return fmt.Errorf("ensure 152-fz tables: %w", err)
+		}
+	}
+
+	if _, err := GetPIIHashSaltTx(ctx, tx); err != nil {
+		return fmt.Errorf("ensure pii hash salt: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migration tx: %w", err)
+	}
+	tx = nil
+	return nil
+}
+
+func isMemoryDSN(dsn string) bool {
+	return dsn == ":memory:" || strings.HasPrefix(dsn, "file::memory:") || strings.Contains(dsn, "mode=memory")
+}
+
+func buildDSN(path string, isMemory bool) string {
+	pragmas := []string{
+		"_pragma=foreign_keys(1)",
+		"_pragma=busy_timeout(5000)",
+		"_pragma=secure_delete(1)",
+		"_txlock=immediate",
+	}
+	if !isMemory {
+		pragmas = append(pragmas, "_pragma=journal_mode(WAL)")
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + strings.Join(pragmas, "&")
+}
+
+func applyPragmas(ctx context.Context, db *sql.DB, isMemory bool) error {
+	if _, err := db.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
+		return fmt.Errorf("enable foreign_keys: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000;"); err != nil {
+		return fmt.Errorf("set busy_timeout: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA secure_delete = ON;"); err != nil {
+		return fmt.Errorf("enable secure_delete: %w", err)
+	}
+	if !isMemory {
+		var mode string
+		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL;").Scan(&mode); err != nil {
+			return fmt.Errorf("enable WAL mode: %w", err)
+		}
+		if !strings.EqualFold(mode, "wal") {
+			return fmt.Errorf("expected journal_mode=wal, got %q", mode)
+		}
+	}
+	return nil
+}
+
+// stripTopLevelPragmas removes standalone PRAGMA statements from schema.sql
+// so the DDL can execute cleanly inside a single SQL transaction.
+func stripTopLevelPragmas(sqlText string) string {
+	lines := strings.Split(sqlText, "\n")
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "PRAGMA ") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	return strings.Join(filtered, "\n")
+}

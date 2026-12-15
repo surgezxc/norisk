@@ -44,11 +44,11 @@
 
 | Шаг истории P1 | Что происходит в системе | Какие сущности нужны |
 |---|---|---|
-| **Шаг 1 (`FR-001`)** | Загрузка снимка из CSV / BILLmanager (read-only); транзакционный расчёт `risk-score`, потерь и причины (или `no_score`) | `ScoreRun`, `Account`, `Service` |
-| **Шаг 2 (`FR-002`)** | Разделение `score >= 70` на `work` и `control` (70/30 со стратификацией по сумме потерь) и заморозкой на окно наблюдения | `WorkAssignment` |
-| **Шаг 3 (`FR-003`)** | Отработка клиента из очереди `work`: фиксация статуса (`contacted` / `skipped`), оператора, времени и `score` | `ActionLog` |
-| **Шаг 4 (`FR-004`, `FR-005`)** | Сравнение снимков с предохранителем (> 20 % пропавших услуг), фиксация `renewed` / `churned` и отчёт `work` vs `control` (ITT) + разбивка `contacted` | `ServiceEvent`, `ScoreRun` |
-| **Бэктест (`FR-006`)** | Офлайн-прогон серии исторических снимков с явными `as_of` через те же `Scorer` и `Ingest/Diff` | `norisk backtest` (CLI, без новых таблиц) |
+| **Шаг 1 (`FR-001`)** | Загрузка снимка из CSV (или встроенного демо-набора); транзакционный расчёт `risk-score`, потерь и причины (или `no_score`) | `ScoreRun`, `Account`, `Service` |
+| **Шаг 2 (`FR-002`)** | Разделение `score >= 70` (выше порога `NORISK_MIN_LOSS_RUB`) на `work` и `control` (70/30 со стратификацией по сумме потерь) и заморозкой на окно наблюдения | `WorkAssignment` |
+| **Шаг 3 (`FR-003`)** | Отработка клиента из очереди `work`: фиксация статуса (`contacted` / `skipped` / `undone`), оператора, времени и `score` | `ActionLog` |
+| **Шаг 4 (`FR-004`, `FR-005`)** | Сравнение снимков с предохранителем (> 20 % пропавших услуг при `>= 5` активных), фиксация `renewed` / `churned` и отчёт `work` vs `control` (ITT) + разбивка `contacted` | `ServiceEvent`, `ScoreRun` |
+| **Pre-Pilot (`FR-006`, Фаза 4)** | Офлайн-прогон серии исторических снимков с явными `as_of` через те же `Scorer` и `Ingest/Diff` | `norisk backtest` (CLI, без новых таблиц) |
 
 ## Модель данных (ER-схема)
 
@@ -67,20 +67,21 @@ erDiagram
 
     ScoreRun {
         int id PK
-        text source "csv | billmanager"
+        text source "csv | demo | billmanager (P2)"
         text as_of
-        text status "completed | rejected"
+        text status "completed | rejected | awaiting_confirm"
         int accounts_total
         int scored_count
         int no_score_count
+        text note "tech note without PII"
         text created_at
     }
 
     Account {
         int id PK
         text external_id UK
-        text display_name
-        text email
+        text display_name "NULL if empty or erased"
+        text email "NULL if empty or erased"
         int balance_minor "NULL if unknown"
         text currency
         text score_status "scored | no_score"
@@ -89,6 +90,7 @@ erDiagram
         text risk_reason
         int last_run_id FK
         text updated_at
+        text erased_at "NULL or ISO-8601 UTC (152-FZ)"
     }
 
     Service {
@@ -110,11 +112,12 @@ erDiagram
         int account_id FK
         int assigned_run_id FK
         text cohort "work | control | vip_work"
-        text loss_bucket "stratum for balanced split"
+        text loss_bucket "low | mid | high | vip"
         text window_start_at
         text window_end_at
         int initial_score
         int expected_loss_minor
+        int is_active "0 | 1"
     }
 
     ActionLog {
@@ -122,9 +125,9 @@ erDiagram
         int account_id FK
         int assignment_id FK
         text operator_id
-        text status "contacted | skipped"
+        text status "contacted | skipped | undone"
         int score_at_action
-        text note
+        text note "NULL if empty or erased"
         text created_at
     }
 
@@ -147,24 +150,23 @@ erDiagram
 ### Ключевые инварианты схемы
 
 - **Деньги без `float`:** `balance_minor`, `price_minor`, `expected_loss_minor`, `amount_minor` хранятся в целых минорных единицах (копейки/центы) в одной валюте установки.
-- **Явное отсутствие оценки и пропусков:** при пропуске обязательных полей `Account.score_status = 'no_score'` и `risk_score IS NULL`; необязательные поля (`balance_minor`, `created_at`, `auto_prolong`) при пропуске хранятся как `NULL` и не превращаются в `0`/`false` (`FR-001`, `ADR-003`).
-- **Неизменность стратифицированной когорты в окне:** на активное окно (`window_start_at..window_end_at`) у клиента существует не более одного `WorkAssignment` (по `NORISK_CONTROL_PERCENT` `0..50`, по умолч. 70/30 по корзине `loss_bucket`, либо `vip_work` при `NORISK_VIP_BYPASS_RUB > 0`), поэтому повторный снимок и смена настроек не переводят клиента из `control` в `work` (`FR-002`).
-- **Предохранитель diff и агрегация по клиенту:** при пропаже > 20 % активных услуг в одном снимке автозапись `churned` блокируется до подтверждения (`FR-004`). `ServiceEvent` фиксирует `cohort`, `contact_status` и `amount_minor` на момент обнаружения перехода; отчёт (`FR-005`) агрегирует исходы на уровне уникального клиента (`renewed` / `churned` / `mixed`) и сравнивает всю группу `work` с `control` (Intention-to-Treat), выводя `contacted` отдельно.
+- **Явное отсутствие оценки и пропусков:** при отсутствии у клиента услуг в статусе `active`/`suspended` выставляется `Account.score_status = 'no_score'` и `risk_score IS NULL`; битые обязательные поля отклоняют снимок целиком (`status = 'rejected'`); необязательные поля (`balance_minor`, `created_at`, `auto_prolong`) при пропуске хранятся как `NULL` и не превращаются в `0`/`false` (`FR-001`, `ADR-003`).
+- **Неизменность стратифицированной когорты в окне:** на активное окно (`window_start_at..window_end_at`, `is_active = 1`) у клиента существует не более одного `WorkAssignment` (для `score >= 70` и `expected_loss_minor >= NORISK_MIN_LOSS_RUB * 100`: детерминированный сплит по `NORISK_CONTROL_PERCENT` `0..50`, по умолч. 70/30 по корзине `loss_bucket`, либо `vip_work` при `NORISK_VIP_LOSS_RUB > 0` и `expected_loss_minor >= NORISK_VIP_LOSS_RUB * 100`), поэтому повторный снимок и смена настроек не переводят клиента из `control` в `work` (`FR-002`). Истёкшие окна (`window_end_at < as_of`) закрываются (`is_active = 0`) перед diff.
+- **Предохранитель diff, обезличивание (152-ФЗ) и агрегация по клиенту:** при пропаже > 20 % активных услуг в одном снимке (если ранее было `>= 5` активных/приостановленных услуг) автозапись `churned` блокируется (`status = 'awaiting_confirm'`) до подтверждения (`FR-004`). `ServiceEvent` фиксирует `cohort`, `contact_status` (с маппингом `undone → none`), `amount_minor` и `detected_at = score_runs.as_of`; отчёт (`FR-005`) агрегирует исходы на уровне уникального клиента (`renewed` / `churned` / `mixed`), исключает `unassigned` и сравнивает всю группу `work` с `control` (Intention-to-Treat), выводя `contacted` и просроченные `suspended` отдельно. Обезличивание клиента по 152-ФЗ (`POST /customers/{id}/erase`) очищает ПДн (`accounts.display_name/email = NULL`, `external_id = 'erased:' || <hex>`, `erased_at = <now>`, `action_logs.note = NULL`, `work_assignments.is_active = 0`) без искажения обезличенных агрегатов `service_events`.
 
 ## Схема компонентов
 
 ```mermaid
 flowchart LR
     Operator["Оператор (Браузер + HTMX)"] -->|"HTTP / HTML-фрагменты"| Web["Go HTTP Server (net/http + html/template)"]
-    Analyst["Аналитик (CLI)"] -->|"Исторические CSV + as_of"| Backtest["Backtest CLI (norisk backtest)"]
-    BillingCSV["CSV-выгрузка биллинга"] -->|"Файл снимка"| Ingest["Ingest & Diff (транзакция + порог 20%)"]
-    BILLmanager["BILLmanager API (read-only)"] -->|"Синк снимка"| Ingest
+    Analyst["Аналитик (CLI, Фаза 4 Pre-Pilot)"] -->|"Исторические CSV + as_of"| Backtest["Backtest CLI (norisk backtest)"]
+    BillingCSV["CSV-выгрузка биллинга / Демо-набор"] -->|"Файл снимка"| Ingest["Ingest & Diff (транзакция + порог 20%)"]
 
     subgraph SingleBinary["Один бинарник NoRisk (Go)"]
         Web --> Ingest
-        Web --> Cohort["Queue & Actions (work/control 70/30, ActionLog)"]
+        Web --> Cohort["Queue, Actions & 152-FZ Erase"]
         Web --> Report["Cohort Report (work vs control ITT + contacted)"]
-        Ingest --> Scorer["Rule Scorer v0 (score, loss, reason)"]
+        Ingest --> Scorer["Rule Scorer v0 (score, loss, reason, draft)"]
         Backtest --> Ingest
         Backtest --> Scorer
         Ingest --> DB[("SQLite WAL (norisk.db)")]
