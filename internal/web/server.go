@@ -1,0 +1,590 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"errors"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"norisk/internal/cohort"
+	"norisk/internal/config"
+	"norisk/internal/domain"
+	"norisk/internal/ingest"
+	"norisk/internal/report"
+	webassets "norisk/web"
+)
+
+const (
+	defaultDemoOperatorName = "Демо-оператор"
+	maxOperatorNameRunes    = 64
+	defaultLoginFailDelay   = 250 * time.Millisecond
+)
+
+// Server wires HTTP routes, auth/CSRF middleware, domain services, templates, and static assets.
+type Server struct {
+	cfg            config.Config
+	db             *sql.DB
+	sessions       *SessionStore
+	loginLimiter   *loginRateLimiter
+	loginFailDelay time.Duration
+	pendingStore   *ingest.PendingStore
+	importer       *ingest.Importer
+	cohortSvc      *cohort.Service
+	reportSvc      *report.Service
+	templates      map[string]*template.Template
+	handler        http.Handler
+	logger         *slog.Logger
+}
+
+type basePageData struct {
+	Title         string
+	ActiveNav     string
+	Authenticated bool
+	OperatorName  string
+	CSRFToken     string
+	DemoMode      bool
+}
+
+type loginPageData struct {
+	basePageData
+	Error         string
+	OperatorInput string
+}
+
+type errorPageData struct {
+	basePageData
+	Heading string
+	Error   string
+}
+
+// NewServer creates an HTTP server handler configured with security middleware,
+// ingest/cohort/report services, embedded templates, static assets, and demo fixtures.
+func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	tmpls, err := parseTemplates(webassets.FS)
+	if err != nil {
+		return nil, err
+	}
+	staticHandler, err := newStaticHandler(webassets.FS)
+	if err != nil {
+		return nil, err
+	}
+
+	// Start background stores only after all fallible initialization has succeeded.
+	pendingStore := ingest.NewPendingStore(ingest.DefaultPendingTTL)
+	importer := ingest.NewImporter(db, ingest.Options{
+		ControlPercent: cfg.ControlPercent,
+		MinLossMinor:   cfg.MinLossMinor(),
+		VIPLossMinor:   cfg.VIPLossMinor(),
+		WindowDays:     cfg.WindowDays,
+		Currency:       domain.DefaultCurrency,
+	}, pendingStore)
+
+	s := &Server{
+		cfg:            cfg,
+		db:             db,
+		sessions:       NewSessionStore(DefaultSessionTTL),
+		loginLimiter:   newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
+		loginFailDelay: defaultLoginFailDelay,
+		pendingStore:   pendingStore,
+		importer:       importer,
+		cohortSvc:      cohort.NewService(db).WithLogger(logger),
+		reportSvc:      report.NewService(db),
+		templates:      tmpls,
+		logger:         logger,
+	}
+
+	mux := http.NewServeMux()
+
+	// Public endpoints.
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.Handle("GET /static/", staticHandler)
+	mux.HandleFunc("GET /login", s.handleLoginGet)
+	mux.HandleFunc("POST /login", s.handleLoginPost)
+
+	// Protected endpoints (auth + CSRF on mutations).
+	mux.Handle("POST /logout", s.protected(http.HandlerFunc(s.handleLogoutPost)))
+	mux.Handle("GET /{$}", s.protected(http.HandlerFunc(s.handleIndex)))
+
+	mux.Handle("GET /import", s.protected(http.HandlerFunc(s.handleImportGet)))
+	mux.Handle("POST /import", s.protected(http.HandlerFunc(s.handleImportPost)))
+	mux.Handle("POST /demo/load", s.protected(http.HandlerFunc(s.handleDemoLoadPost)))
+	mux.Handle("POST /demo/reset", s.protected(http.HandlerFunc(s.handleDemoResetPost)))
+	mux.Handle("GET /demo/template.csv", s.protected(http.HandlerFunc(s.handleDemoTemplateGet)))
+
+	mux.Handle("GET /queue", s.protected(http.HandlerFunc(s.handleQueueGet)))
+	mux.Handle("GET /customers/{id}", s.protected(http.HandlerFunc(s.handleCustomerGet)))
+	mux.Handle("POST /customers/{id}/actions", s.protected(http.HandlerFunc(s.handleCustomerActionPost)))
+	mux.Handle("POST /customers/{id}/erase", s.protected(http.HandlerFunc(s.handleCustomerErasePost)))
+
+	mux.Handle("GET /report", s.protected(http.HandlerFunc(s.handleReportGet)))
+
+	s.handler = s.securityHeadersMiddleware(mux)
+	return s, nil
+}
+
+// Handler returns the root http.Handler for use with http.Server or httptest.
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+// Close stops background workers (PendingStore, SessionStore, loginRateLimiter) and wipes RAM buffers.
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	if s.pendingStore != nil {
+		s.pendingStore.Close()
+	}
+	if s.sessions != nil {
+		s.sessions.Close()
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.Close()
+	}
+}
+
+func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
+	return basePageData{
+		Title:         title,
+		ActiveNav:     activeNav,
+		Authenticated: sess.Authenticated,
+		OperatorName:  sess.OperatorName,
+		CSRFToken:     sess.CSRFToken,
+		DemoMode:      s.cfg.DemoMode,
+	}
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if s.db == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("unavailable"))
+		return
+	}
+	if err := s.db.PingContext(r.Context()); err != nil {
+		s.logger.Error("healthz db ping failed", "err", err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("unavailable"))
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
+func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
+	if sess, ok := s.sessionFromRequest(r); ok && sess.Authenticated {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
+	sess, err := s.ensurePreAuthSession(w, r)
+	if err != nil {
+		s.logger.Error("create pre-auth session failed", "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	s.renderPage(w, http.StatusOK, "login.html", loginPageData{
+		basePageData: basePageData{
+			Title:     "Вход",
+			CSRFToken: sess.CSRFToken,
+			DemoMode:  s.cfg.DemoMode,
+		},
+	})
+}
+
+func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
+	if !s.validateOriginOrReferer(r) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	if requestMediaType(r) == "multipart/form-data" {
+		http.Error(w, "Unsupported Media Type", http.StatusUnsupportedMediaType)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBodyBytes)
+
+	preSess, ok := s.sessionFromRequest(r)
+	if !ok {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	providedCSRF, err := extractCSRFToken(r, false)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if !tokensMatch(preSess.CSRFToken, providedCSRF) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+
+	operatorName := strings.TrimSpace(r.PostFormValue("operator_name"))
+	if s.cfg.DemoMode {
+		if operatorName == "" {
+			operatorName = defaultDemoOperatorName
+		}
+		if utf8.RuneCountInString(operatorName) > maxOperatorNameRunes {
+			s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Имя оператора должно быть не длиннее 64 символов.")
+			return
+		}
+	} else {
+		clientIP := clientIPFromRemoteAddr(r)
+		if allowed, retryAfter := s.loginLimiter.Allow(clientIP); !allowed {
+			secs := retryAfterSeconds(retryAfter)
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			s.logger.Warn("login rate limited", "retry_after_sec", secs)
+			s.renderLoginStatus(w, http.StatusTooManyRequests, preSess.CSRFToken, operatorName,
+				fmt.Sprintf("Слишком много неудачных попыток входа. Повторите попытку через %d сек.", secs))
+			return
+		}
+
+		password := r.PostFormValue("password")
+		gotHash := sha256.Sum256([]byte(password))
+		wantHash := sha256.Sum256([]byte(s.cfg.AdminPassword))
+		passwordOK := subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1
+		nameOK := operatorName != "" && utf8.RuneCountInString(operatorName) <= maxOperatorNameRunes
+		if !passwordOK || !nameOK {
+			failures := s.loginLimiter.RecordFailure(clientIP)
+			s.logger.Warn("login failed", "reason", "invalid_credentials", "failures_in_window", failures)
+			s.sleepLoginFailDelay(r.Context())
+			s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Неверные учётные данные или не указано имя оператора.")
+			return
+		}
+		s.loginLimiter.Reset(clientIP)
+	}
+
+	authSess, err := s.sessions.RotateToAuthenticated(preSess.ID, operatorName)
+	if err != nil {
+		s.logger.Error("rotate session on login failed", "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	s.setSessionCookie(w, r, authSess)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (s *Server) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
+	if sess, ok := SessionFromContext(r.Context()); ok {
+		s.pendingStore.DeleteBySession(sess.ID)
+		s.sessions.Delete(sess.ID)
+	}
+	s.clearSessionCookie(w, r)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	target := "/import"
+	if s.db != nil {
+		var completed int
+		if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completed); err == nil && completed > 0 {
+			target = "/queue"
+		}
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (s *Server) ensurePreAuthSession(w http.ResponseWriter, r *http.Request) (Session, error) {
+	if sess, ok := s.sessionFromRequest(r); ok && !sess.Authenticated {
+		return sess, nil
+	}
+	sess, err := s.sessions.CreatePreAuth()
+	if err != nil {
+		return Session{}, err
+	}
+	s.setSessionCookie(w, r, sess)
+	return sess, nil
+}
+
+func (s *Server) sleepLoginFailDelay(ctx context.Context) {
+	if s.loginFailDelay <= 0 {
+		return
+	}
+	timer := time.NewTimer(s.loginFailDelay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Server) renderLoginStatus(w http.ResponseWriter, status int, csrfToken, operatorInput, errMsg string) {
+	s.renderPage(w, status, "login.html", loginPageData{
+		basePageData: basePageData{
+			Title:     "Вход",
+			CSRFToken: csrfToken,
+			DemoMode:  s.cfg.DemoMode,
+		},
+		Error:         errMsg,
+		OperatorInput: operatorInput,
+	})
+}
+
+func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status int, heading, msg string) {
+	sess, _ := SessionFromContext(r.Context())
+	s.renderPage(w, status, "error.html", errorPageData{
+		basePageData: s.baseData(sess, heading, ""),
+		Heading:      heading,
+		Error:        msg,
+	})
+}
+
+func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data any) {
+	s.renderBlock(w, status, name, "layout", data)
+}
+
+func (s *Server) renderBlock(w http.ResponseWriter, status int, pageName, blockName string, data any) {
+	tmpl, ok := s.templates[pageName]
+	if !ok {
+		s.logger.Error("template not registered", "template", pageName)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, blockName, data); err != nil {
+		s.logger.Error("render template failed", "template", pageName, "block", blockName, "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = buf.WriteTo(w)
+}
+
+func isHTMX(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("HX-Request")), "true")
+}
+
+func parseMinLossRub(raw string, defaultVal int64) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultVal
+	}
+	v, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil || v < 0 || v > config.MaxLossRub {
+		return defaultVal
+	}
+	return v
+}
+
+func parseTemplates(assets fs.FS) (map[string]*template.Template, error) {
+	funcs := templateFuncs()
+	pages := []string{"login.html", "import.html", "queue.html", "customer.html", "report.html", "error.html"}
+	out := make(map[string]*template.Template, len(pages))
+	for _, page := range pages {
+		tmpl, err := template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+page)
+		if err != nil {
+			return nil, fmt.Errorf("parse template %s: %w", page, err)
+		}
+		out[page] = tmpl
+	}
+	return out, nil
+}
+
+func templateFuncs() template.FuncMap {
+	return template.FuncMap{
+		"formatMoney": func(minor int64, currency string) string {
+			return domain.FormatMoneyMinor(minor, currency)
+		},
+		"formatMoneyPtr": func(minor *int64, currency string) string {
+			if minor == nil {
+				return "—"
+			}
+			return domain.FormatMoneyMinor(*minor, currency)
+		},
+		"formatBalancePtr": func(minor *int64, currency string) string {
+			if minor == nil {
+				return "Неизвестен"
+			}
+			return domain.FormatMoneyMinor(*minor, currency)
+		},
+		"formatDateRU": func(t time.Time) string {
+			if t.IsZero() {
+				return "—"
+			}
+			return t.UTC().Format("02.01.2006")
+		},
+		"formatDateTimeRU": func(t time.Time) string {
+			if t.IsZero() {
+				return "—"
+			}
+			return t.UTC().Format("02.01.2006 15:04 UTC")
+		},
+		"formatDatePtrRU": func(t *time.Time) string {
+			if t == nil || t.IsZero() {
+				return "—"
+			}
+			return t.UTC().Format("02.01.2006")
+		},
+		"formatPct": func(rate float64) string {
+			return fmt.Sprintf("%.1f%%", rate*100)
+		},
+		"formatPP": func(pp float64) string {
+			if pp > -0.05 && pp < 0.05 {
+				pp = 0
+			}
+			return fmt.Sprintf("%.1f п.п.", pp)
+		},
+		"derefStr": func(s *string, fallback string) string {
+			if s == nil || strings.TrimSpace(*s) == "" {
+				return fallback
+			}
+			return *s
+		},
+		"derefInt": func(v *int) int {
+			if v == nil {
+				return 0
+			}
+			return *v
+		},
+		"derefInt64": func(v *int64) int64 {
+			if v == nil {
+				return 0
+			}
+			return *v
+		},
+		"serviceStatusRU": func(status string) string {
+			switch status {
+			case domain.ServiceStatusActive:
+				return "Активна"
+			case domain.ServiceStatusSuspended:
+				return "Приостановлена"
+			case domain.ServiceStatusCancelled:
+				return "Отменена"
+			case domain.ServiceStatusDeleted:
+				return "Удалена"
+			default:
+				return status
+			}
+		},
+		"paymentTermRU": func(term string) string {
+			switch term {
+			case domain.PaymentTermHour:
+				return "Час"
+			case domain.PaymentTermDay:
+				return "День"
+			case domain.PaymentTermWeek:
+				return "Неделя"
+			case domain.PaymentTermMonth:
+				return "Месяц"
+			case domain.PaymentTermQuarter:
+				return "Квартал"
+			case domain.PaymentTermHalfYear:
+				return "Полгода"
+			case domain.PaymentTermYear:
+				return "Год"
+			default:
+				return "Другой"
+			}
+		},
+		"actionStatusRU": func(status string) string {
+			switch status {
+			case domain.ActionStatusContacted:
+				return "Связались"
+			case domain.ActionStatusSkipped:
+				return "Пропущен"
+			case domain.ActionStatusUndone:
+				return "Отменено"
+			default:
+				return "Не отработан"
+			}
+		},
+		"cohortRU": func(c string) string {
+			switch c {
+			case domain.CohortWork:
+				return "Рабочая"
+			case domain.CohortVIPWork:
+				return "VIP · вне A/B"
+			case domain.CohortControl:
+				return "Контроль"
+			default:
+				return "Без назначения"
+			}
+		},
+		"runStatusRU": func(st string) string {
+			switch st {
+			case domain.RunStatusCompleted:
+				return "Завершён"
+			case domain.RunStatusRejected:
+				return "Отклонён"
+			case domain.RunStatusAwaitingConfirm:
+				return "Ждёт подтверждения"
+			default:
+				return st
+			}
+		},
+		"runSourceRU": func(src string) string {
+			switch src {
+			case domain.RunSourceCSV:
+				return "CSV"
+			case domain.RunSourceDemo:
+				return "Демо"
+			case domain.RunSourceBillmanager:
+				return "BILLmanager"
+			default:
+				return src
+			}
+		},
+		"autoProlongRU": func(b *bool) string {
+			if b == nil {
+				return "Неизвестно"
+			}
+			if *b {
+				return "Вкл"
+			}
+			return "Выкл"
+		},
+		"add": func(a, b int) int { return a + b },
+		"sub": func(a, b int) int { return a - b },
+	}
+}
+
+func newStaticHandler(assets fs.FS) (http.Handler, error) {
+	sub, err := fs.Sub(assets, "static")
+	if err != nil {
+		return nil, fmt.Errorf("sub static fs: %w", err)
+	}
+	fileServer := http.StripPrefix("/static/", http.FileServer(http.FS(sub)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		fileServer.ServeHTTP(w, r)
+	}), nil
+}

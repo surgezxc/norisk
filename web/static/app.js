@@ -1,0 +1,258 @@
+(function () {
+  'use strict';
+
+  const statusTimers = new WeakMap();
+  const buttonTimers = new WeakMap();
+  let lastStatusMessage = '';
+
+  function legacyCopy(text, sourceEl) {
+    const previousFocus = document.activeElement;
+    if (sourceEl && typeof sourceEl.select === 'function' && sourceEl.tagName === 'TEXTAREA') {
+      try {
+        sourceEl.focus({ preventScroll: true });
+        sourceEl.select();
+        if (typeof sourceEl.setSelectionRange === 'function') {
+          sourceEl.setSelectionRange(0, text.length);
+        }
+        if (document.execCommand('copy')) {
+          return true;
+        }
+      } catch (_) {
+        // Fallback to detached offscreen textarea below.
+      } finally {
+        if (previousFocus && typeof previousFocus.focus === 'function') {
+          previousFocus.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.className = 'clipboard-fallback-field';
+    document.body.append(field);
+    field.select();
+    if (typeof field.setSelectionRange === 'function') {
+      field.setSelectionRange(0, text.length);
+    }
+    try {
+      return document.execCommand('copy');
+    } catch (_) {
+      return false;
+    } finally {
+      field.remove();
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function markButtonCopied(button, ok) {
+    if (!button || !ok) return;
+    clearTimeout(buttonTimers.get(button));
+    button.dataset.copied = 'true';
+    buttonTimers.set(
+      button,
+      setTimeout(function () {
+        delete button.dataset.copied;
+      }, 2200)
+    );
+  }
+
+  function showCopyStatus(statusEl, ok) {
+    if (!statusEl) return;
+    clearTimeout(statusTimers.get(statusEl));
+
+    let message = ok
+      ? 'Скопировано в буфер обмена'
+      : 'Выделите и скопируйте текст вручную (Ctrl+C / Cmd+C)';
+    if (message === lastStatusMessage) {
+      message += '\u00A0';
+    }
+    lastStatusMessage = message;
+
+    statusEl.dataset.state = ok ? 'ok' : 'error';
+    statusEl.textContent = message;
+
+    statusTimers.set(
+      statusEl,
+      setTimeout(function () {
+        statusEl.textContent = '';
+        delete statusEl.dataset.state;
+      }, 4500)
+    );
+  }
+
+  function copyFromTarget(button) {
+    const targetId = button.getAttribute('data-copy-target');
+    if (!targetId) return;
+    const target = document.getElementById(targetId);
+    if (!target) return;
+
+    const statusId = button.getAttribute('data-copy-status');
+    const statusEl = statusId ? document.getElementById(statusId) : null;
+    const text = target.matches('input, textarea') ? target.value : target.innerText.trim();
+    if (!text) return;
+
+    if (navigator.clipboard && window.isSecureContext && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(
+        function () {
+          markButtonCopied(button, true);
+          showCopyStatus(statusEl, true);
+        },
+        function () {
+          const fallbackOK = legacyCopy(text, target);
+          markButtonCopied(button, fallbackOK);
+          showCopyStatus(statusEl, fallbackOK);
+        }
+      );
+      return;
+    }
+
+    const ok = legacyCopy(text, target);
+    markButtonCopied(button, ok);
+    showCopyStatus(statusEl, ok);
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return bytes + ' Б';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' КБ';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' МБ';
+  }
+
+  function updateFileMeta(input) {
+    const metaId = input.getAttribute('data-file-meta');
+    if (!metaId) return;
+    const metaEl = document.getElementById(metaId);
+    if (!metaEl) return;
+
+    if (input.files && input.files.length > 0) {
+      const f = input.files[0];
+      metaEl.textContent = 'Выбран файл: ' + f.name + ' (' + formatFileSize(f.size) + ')';
+    } else {
+      metaEl.textContent = '';
+    }
+  }
+
+  // Non-blocking click handler: never prevents default or stops HTMX hx-post.
+  document.addEventListener('click', function (event) {
+    const copyBtn = event.target.closest('[data-copy-target]');
+    if (copyBtn) {
+      try {
+        copyFromTarget(copyBtn);
+      } catch (_) {
+        // Never block subsequent form submit / hx-post on clipboard errors.
+      }
+      return;
+    }
+
+    const pwdToggle = event.target.closest('[data-toggle-password]');
+    if (pwdToggle) {
+      const inputId = pwdToggle.getAttribute('data-toggle-password');
+      const input = inputId ? document.getElementById(inputId) : null;
+      if (!input) return;
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      pwdToggle.setAttribute('aria-pressed', reveal ? 'true' : 'false');
+      pwdToggle.setAttribute('aria-label', reveal ? 'Скрыть пароль' : 'Показать пароль');
+      pwdToggle.textContent = reveal ? 'Скрыть' : 'Показать';
+      input.focus();
+    }
+  });
+
+  // Progressive enhancement for CSV file input metadata display.
+  document.addEventListener('change', function (event) {
+    const input = event.target.closest('input[type="file"][data-file-meta]');
+    if (!input) return;
+    updateFileMeta(input);
+  });
+
+  // Progressive drag-and-drop highlight & assignment for CSV dropzone.
+  document.addEventListener('dragover', function (event) {
+    const zone = event.target.closest('[data-dropzone]');
+    if (!zone) return;
+    event.preventDefault();
+    zone.classList.add('is-dragover');
+  });
+
+  document.addEventListener('dragleave', function (event) {
+    const zone = event.target.closest('[data-dropzone]');
+    if (!zone || zone.contains(event.relatedTarget)) return;
+    zone.classList.remove('is-dragover');
+  });
+
+  document.addEventListener('drop', function (event) {
+    const zone = event.target.closest('[data-dropzone]');
+    if (!zone) return;
+    event.preventDefault();
+    zone.classList.remove('is-dragover');
+    const input = zone.querySelector('input[type="file"]');
+    if (!input || !event.dataTransfer || !event.dataTransfer.files || event.dataTransfer.files.length === 0) {
+      return;
+    }
+    try {
+      input.files = event.dataTransfer.files;
+      updateFileMeta(input);
+    } catch (_) {
+      // Ignore browsers disallowing programmatic FileList assignment.
+    }
+  });
+
+  // Global HTMX resilience: redirect on expired session (401) and surface unexpected 403/5xx/network errors.
+  function setGlobalError(message) {
+    const slot = document.getElementById('htmx-global-error');
+    if (!slot) return;
+    slot.textContent = '';
+    if (!message) return;
+    const box = document.createElement('div');
+    box.className = 'alert-error';
+    box.textContent = message;
+    slot.append(box);
+  }
+
+  document.addEventListener('htmx:beforeRequest', function () {
+    setGlobalError('');
+  });
+
+  document.addEventListener('htmx:responseError', function (event) {
+    const status = event.detail && event.detail.xhr ? event.detail.xhr.status : 0;
+    if (status === 401) {
+      window.location.assign('/login');
+      return;
+    }
+    if (status === 403) {
+      setGlobalError('Запрос отклонён (403). Обновите страницу и повторите действие.');
+      return;
+    }
+    if (status === 404) {
+      setGlobalError('Запрошенный объект не найден (404). Обновите страницу.');
+      return;
+    }
+    if (status === 429) {
+      setGlobalError('Слишком много запросов (429). Повторите попытку чуть позже.');
+      return;
+    }
+    if (status >= 400 && status < 500) {
+      setGlobalError('Запрос не выполнен (' + status + '). Обновите страницу и повторите попытку.');
+      return;
+    }
+    if (status >= 500) {
+      setGlobalError('Ошибка сервера при выполнении запроса. Повторите попытку чуть позже.');
+    }
+  });
+
+  document.addEventListener('htmx:sendError', function () {
+    setGlobalError('Нет связи с сервером NoRisk. Проверьте локальное подключение и повторите попытку.');
+  });
+
+  // Ensure swapped #import-result errors/guardrails are visible if scrolled down.
+  document.addEventListener('htmx:afterSwap', function (event) {
+    const target = event.detail && event.detail.target;
+    if (!target || target.id !== 'import-result') return;
+    const rect = target.getBoundingClientRect();
+    if (rect.top < 64 || rect.top > window.innerHeight - 80) {
+      const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+    }
+  });
+})();

@@ -1,0 +1,413 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"norisk/internal/cohort"
+)
+
+type queueRowView struct {
+	Item       cohort.QueueItem
+	Tab        string
+	MinLossRub int64
+	Status     string
+	CSRFToken  string
+}
+
+type queuePageData struct {
+	basePageData
+	Tab              string
+	MinLossRub       int64
+	Status           string
+	HasRuns          bool
+	ErasedFlash      bool
+	ControlPercent   int
+	ConfigMinLossRub int64
+	ConfigVIPLossRub int64
+	Queue            cohort.QueueResult
+	Rows             []queueRowView
+}
+
+type customerPageData struct {
+	basePageData
+	Detail      *cohort.CustomerDetail
+	MinLossRub  int64
+	ActionError string
+	EraseError  string
+}
+
+func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
+	q := r.URL.Query()
+
+	tab := strings.TrimSpace(q.Get("tab"))
+	if tab != cohort.TabWork && tab != cohort.TabControl && tab != cohort.TabNoScore {
+		tab = cohort.TabWork
+	}
+
+	minLossRub := parseMinLossRub(q.Get("min_loss"), s.cfg.MinLossRub)
+	status := strings.TrimSpace(q.Get("status"))
+	if status != cohort.StatusFilterAll &&
+		status != cohort.StatusFilterPending &&
+		status != cohort.StatusFilterContacted &&
+		status != cohort.StatusFilterSkipped {
+		status = cohort.StatusFilterAll
+	}
+
+	page := 1
+	if p, err := strconv.Atoi(strings.TrimSpace(q.Get("page"))); err == nil && p >= 1 {
+		page = p
+	}
+
+	res, err := s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+		Tab:          tab,
+		MinLossMinor: minLossRub * 100,
+		Status:       status,
+		Page:         page,
+		PageSize:     cohort.DefaultPageSize,
+	})
+	if err != nil {
+		s.logger.Error("list queue failed", "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	hasRuns := false
+	if s.db != nil {
+		var cnt int
+		if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&cnt); err == nil && cnt > 0 {
+			hasRuns = true
+		}
+	}
+
+	rows := make([]queueRowView, 0, len(res.Items))
+	for _, item := range res.Items {
+		rows = append(rows, queueRowView{
+			Item:       item,
+			Tab:        res.Tab,
+			MinLossRub: minLossRub,
+			Status:     status,
+			CSRFToken:  sess.CSRFToken,
+		})
+	}
+
+	data := queuePageData{
+		basePageData:     s.baseData(sess, "Очередь", "queue"),
+		Tab:              res.Tab,
+		MinLossRub:       minLossRub,
+		Status:           status,
+		HasRuns:          hasRuns,
+		ErasedFlash:      q.Get("erased") == "1",
+		ControlPercent:   s.cfg.ControlPercent,
+		ConfigMinLossRub: s.cfg.MinLossRub,
+		ConfigVIPLossRub: s.cfg.VIPLossRub,
+		Queue:            res,
+		Rows:             rows,
+	}
+
+	if isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "queue-table" {
+		s.renderBlock(w, http.StatusOK, "queue.html", "queue_table", data)
+		return
+	}
+	s.renderPage(w, http.StatusOK, "queue.html", data)
+}
+
+func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
+
+	accountID, ok := parsePositiveID(r.PathValue("id"))
+	if !ok {
+		s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+		return
+	}
+
+	minLossRub := parseMinLossRub(r.URL.Query().Get("min_loss"), s.cfg.MinLossRub)
+	detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+	if err != nil {
+		if errors.Is(err, cohort.ErrAccountNotFound) {
+			s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+			return
+		}
+		s.logger.Error("get customer detail failed", "account_id", accountID, "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	s.renderPage(w, http.StatusOK, "customer.html", customerPageData{
+		basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+		Detail:       detail,
+		MinLossRub:   minLossRub,
+	})
+}
+
+func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
+
+	accountID, ok := parsePositiveID(r.PathValue("id"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+	status := strings.TrimSpace(r.FormValue("status"))
+	note := r.FormValue("note")
+	source := strings.TrimSpace(r.FormValue("source"))
+	tab := strings.TrimSpace(r.FormValue("tab"))
+	if tab == "" {
+		tab = cohort.TabWork
+	}
+	filterStatus := strings.TrimSpace(r.FormValue("filter_status"))
+	if filterStatus == "" {
+		filterStatus = cohort.StatusFilterAll
+	}
+	minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
+
+	_, err := s.cohortSvc.RecordAction(r.Context(), cohort.ActionRequest{
+		AccountID:  accountID,
+		OperatorID: sess.OperatorName,
+		Status:     status,
+		Note:       note,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, cohort.ErrAccountNotFound):
+			s.renderActionError(w, r, sess, http.StatusNotFound, source, accountID, minLossRub, "Клиент не найден.", false)
+			return
+		case errors.Is(err, cohort.ErrAccountErased):
+			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "Клиент был обезличен по 152-ФЗ; фиксация действий невозможна.", false)
+			return
+		case errors.Is(err, cohort.ErrControlCohortForbidden):
+			s.logger.Warn("action rejected for control cohort", "account_id", accountID)
+			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "Действия для клиентов контрольной группы запрещены.", true)
+			return
+		case errors.Is(err, cohort.ErrNoActiveAssignment):
+			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "У клиента нет активного назначения в рабочей очереди.", true)
+			return
+		case errors.Is(err, cohort.ErrNoteTooLong):
+			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Заметка слишком длинная (максимум 1000 символов).", true)
+			return
+		case errors.Is(err, cohort.ErrInvalidActionStatus), errors.Is(err, cohort.ErrInvalidOperator):
+			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Некорректный статус действия.", true)
+			return
+		default:
+			s.logger.Error("record customer action failed", "account_id", accountID, "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	s.logger.Info("customer action recorded", "account_id", accountID, "status", status)
+
+	if isHTMX(r) {
+		detail, detailErr := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		if detailErr != nil {
+			s.logger.Error("reload customer after action failed", "account_id", accountID, "err", detailErr)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+
+		hxTarget := strings.TrimSpace(r.Header.Get("HX-Target"))
+		if source == "queue" || strings.HasPrefix(hxTarget, "queue-row-") {
+			s.renderBlock(w, http.StatusOK, "queue.html", "queue_row", queueRowView{
+				Item:       queueItemFromDetail(detail),
+				Tab:        tab,
+				MinLossRub: minLossRub,
+				Status:     filterStatus,
+				CSRFToken:  sess.CSRFToken,
+			})
+			return
+		}
+
+		s.renderBlock(w, http.StatusOK, "customer.html", "action_panel", customerPageData{
+			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+			Detail:       detail,
+			MinLossRub:   minLossRub,
+		})
+		return
+	}
+
+	if source == "queue" {
+		params := url.Values{}
+		params.Set("tab", tab)
+		params.Set("min_loss", strconv.FormatInt(minLossRub, 10))
+		params.Set("status", filterStatus)
+		http.Redirect(w, r, "/queue?"+params.Encode(), http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/customers/%d?min_loss=%d", accountID, minLossRub), http.StatusSeeOther)
+}
+
+func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
+
+	accountID, ok := parsePositiveID(r.PathValue("id"))
+	if !ok {
+		if isHTMX(r) {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+	confirm := strings.TrimSpace(r.FormValue("confirm"))
+	if confirm != "DELETE" {
+		const eraseErrMsg = "Для подтверждения обезличивания введите ровно DELETE."
+		if isHTMX(r) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = fmt.Fprintf(w, `<div id="erase-result" class="alert-error" role="alert" data-testid="erase-error">%s</div>`, template.HTMLEscapeString(eraseErrMsg))
+			return
+		}
+		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
+		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		if err != nil {
+			if errors.Is(err, cohort.ErrAccountNotFound) {
+				s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+				return
+			}
+			s.logger.Error("reload customer after invalid erase confirm failed", "account_id", accountID, "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		s.renderPage(w, http.StatusBadRequest, "customer.html", customerPageData{
+			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+			Detail:       detail,
+			MinLossRub:   minLossRub,
+			EraseError:   eraseErrMsg,
+		})
+		return
+	}
+
+	if err := s.cohortSvc.EraseAccount(r.Context(), accountID); err != nil {
+		if errors.Is(err, cohort.ErrAccountNotFound) {
+			if isHTMX(r) {
+				http.NotFound(w, r)
+				return
+			}
+			s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+			return
+		}
+		s.logger.Error("erase account failed", "account_id", accountID, "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+
+	// Strictly anonymized audit entry per 152-FZ (no PII).
+	s.logger.Info("account erased per 152-FZ", "account_id", accountID)
+
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", "/queue?erased=1")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.Redirect(w, r, "/queue?erased=1", http.StatusSeeOther)
+}
+
+func (s *Server) renderActionError(
+	w http.ResponseWriter,
+	r *http.Request,
+	sess Session,
+	status int,
+	source string,
+	accountID int64,
+	minLossRub int64,
+	msg string,
+	reloadDetail bool,
+) {
+	hxTarget := strings.TrimSpace(r.Header.Get("HX-Target"))
+	if (source == "queue" || strings.HasPrefix(hxTarget, "queue-row-")) && isHTMX(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `<tr id="queue-row-%d"><td colspan="7"><div class="alert-error" role="alert" data-testid="action-error">%s</div></td></tr>`, accountID, template.HTMLEscapeString(msg))
+		return
+	}
+
+	if reloadDetail {
+		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		if err == nil {
+			data := customerPageData{
+				basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+				Detail:       detail,
+				MinLossRub:   minLossRub,
+				ActionError:  msg,
+			}
+			if isHTMX(r) {
+				s.renderBlock(w, status, "customer.html", "action_panel", data)
+				return
+			}
+			s.renderPage(w, status, "customer.html", data)
+			return
+		}
+		if !errors.Is(err, cohort.ErrAccountNotFound) {
+			s.logger.Error("reload customer detail after action error failed", "account_id", accountID, "err", err)
+		}
+	}
+
+	if isHTMX(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `<section id="action-panel" class="card" data-testid="action-panel"><div class="alert-error" role="alert" data-testid="action-error">%s</div></section>`, template.HTMLEscapeString(msg))
+		return
+	}
+
+	heading := "Клиент не найден"
+	if status == http.StatusConflict {
+		heading = "Действие недоступно"
+	} else if status == http.StatusBadRequest {
+		heading = "Ошибка запроса"
+	}
+	s.renderErrorPage(w, r, status, heading, msg)
+}
+
+func queueItemFromDetail(d *cohort.CustomerDetail) cohort.QueueItem {
+	item := cohort.QueueItem{
+		AccountID:         d.AccountID,
+		ExternalID:        d.ExternalID,
+		DisplayName:       d.DisplayName,
+		Email:             d.Email,
+		Currency:          d.Currency,
+		ScoreStatus:       d.ScoreStatus,
+		RiskScore:         d.RiskScore,
+		ExpectedLossMinor: d.ExpectedLossMinor,
+		RiskReason:        d.RiskReason,
+		ActionStatus:      d.ActionStatus,
+		UpdatedAt:         d.UpdatedAt,
+	}
+	if d.Assignment != nil {
+		item.Cohort = d.Assignment.Cohort
+		item.LossBucket = d.Assignment.LossBucket
+		item.AssignmentLossMinor = d.Assignment.ExpectedLossMinor
+		we := d.Assignment.WindowEndAt
+		item.WindowEndAt = &we
+	}
+	return item
+}
+
+func parsePositiveID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}

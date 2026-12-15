@@ -1,0 +1,280 @@
+{{define "content"}}
+<div class="stack">
+  <section class="card">
+    <div class="page-header">
+      <div>
+        <h1>Отчёт: рабочая vs контрольная группа (ITT)</h1>
+        <p class="page-subtitle">
+          Сравнение по уникальным клиентам за выбранное окно наблюдения. События без активного назначения (<code>unassigned</code>) исключены; фильтр <code>min_loss</code> применяется одинаково к <code>work</code>, <code>control</code> и <code>vip_work</code>.
+        </p>
+      </div>
+    </div>
+
+    {{template "report_body" .}}
+  </section>
+</div>
+{{end}}
+
+{{define "report_body"}}
+<div id="report-body" class="stack" data-testid="report-body" aria-live="polite">
+  <search class="filter-bar" aria-label="Фильтры отчёта">
+    <div class="segmented" role="group" aria-label="Период отчёта">
+      <a class="btn btn-sm{{if eq .WindowDays 30}} active{{end}}"
+         href="/report?window=30&min_loss={{.MinLossRub}}"
+         hx-get="/report?window=30&min_loss={{.MinLossRub}}"
+         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+         {{if eq .WindowDays 30}}aria-current="true"{{end}}
+         data-testid="window-30">30 дней</a>
+      <a class="btn btn-sm{{if eq .WindowDays 60}} active{{end}}"
+         href="/report?window=60&min_loss={{.MinLossRub}}"
+         hx-get="/report?window=60&min_loss={{.MinLossRub}}"
+         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+         {{if eq .WindowDays 60}}aria-current="true"{{end}}
+         data-testid="window-60">60 дней</a>
+      <a class="btn btn-sm{{if eq .WindowDays 90}} active{{end}}"
+         href="/report?window=90&min_loss={{.MinLossRub}}"
+         hx-get="/report?window=90&min_loss={{.MinLossRub}}"
+         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+         {{if eq .WindowDays 90}}aria-current="true"{{end}}
+         data-testid="window-90">90 дней</a>
+    </div>
+
+    <form class="inline-form" method="get" action="/report"
+          hx-get="/report" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+          data-testid="report-filter-form">
+      <input type="hidden" name="window" value="{{.WindowDays}}">
+      <div class="field field-compact">
+        <label for="report-min-loss">Мин. потери (₽)</label>
+        <input id="report-min-loss" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
+      </div>
+      <button type="submit" class="btn btn-sm">
+        <span class="spinner htmx-indicator" aria-hidden="true"></span>
+        <span>Применить</span>
+      </button>
+    </form>
+  </search>
+
+  {{if not .Report.HasData}}
+  <div class="empty-state" data-testid="report-no-data">
+    <div class="empty-state-title">Нет завершённых снимков для расчёта отчёта</div>
+    <p class="empty-state-desc">Загрузите два последовательных снимка, чтобы зафиксировать продления и сравнить рабочую и контрольную группы.</p>
+    <a class="btn btn-primary btn-sm" href="/import">Загрузить снимок →</a>
+  </div>
+  {{else}}
+  <div class="meta-bar" data-testid="report-period-meta">
+    <span class="meta-chip">Окно: <strong>{{formatDateRU .Report.WindowStartAt}} — {{formatDateRU .Report.AsOf}}</strong> ({{.Report.WindowDays}} дн.)</span>
+    <span class="meta-chip">Порог потерь: <strong>{{.MinLossRub}} ₽</strong></span>
+  </div>
+
+  {{if .Report.LowSampleWarning}}
+  <div class="alert-warn" role="status" data-testid="low-sample-warning">
+    <div class="alert-title">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3 2.5 16.5h15L10 3Z"/>
+        <path d="M10 8v3.5"/>
+        <path d="M10 14h.01"/>
+      </svg>
+      <span>Внимание: предварительный результат</span>
+    </div>
+    <p>{{.Report.LowSampleReason}}</p>
+  </div>
+  {{end}}
+
+  {{if not .Report.HasOutcomes}}
+  <div class="alert-info" role="status" data-testid="report-no-outcomes">
+    <div class="actions-row row-between">
+      <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
+      <a class="btn btn-sm" href="/import">Перейти к импорту →</a>
+    </div>
+  </div>
+  {{end}}
+
+  <div class="kpi-grid-report" data-testid="itt-delta">
+    <div class="kpi-box kpi-box-surface kpi-box-work">
+      <span class="kpi-label"><span class="cohort-dot cohort-dot-work" aria-hidden="true"></span>Рабочая группа (work, ITT)</span>
+      <span class="kpi-value">
+        {{if gt .Report.Work.CustomersResolved 0}}{{formatPct .Report.Work.RenewedOfResolvedRate}}{{else}}—{{end}}
+      </span>
+      <span class="kpi-sub">
+        Продлили {{.Report.Work.Renewed}} из {{.Report.Work.CustomersResolved}} с исходом · <span class="nowrap">{{formatMoney .Report.Work.RenewedRevenueMinor "RUB"}}</span>
+      </span>
+    </div>
+
+    <div class="kpi-box kpi-box-surface kpi-box-control">
+      <span class="kpi-label"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Контрольная группа (control)</span>
+      <span class="kpi-value">
+        {{if gt .Report.Control.CustomersResolved 0}}{{formatPct .Report.Control.RenewedOfResolvedRate}}{{else}}—{{end}}
+      </span>
+      <span class="kpi-sub">
+        Продлили {{.Report.Control.Renewed}} из {{.Report.Control.CustomersResolved}} с исходом · <span class="nowrap">{{formatMoney .Report.Control.RenewedRevenueMinor "RUB"}}</span>
+      </span>
+    </div>
+
+    <div class="kpi-box {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}kpi-box-positive{{else if lt .DeltaResolvedPP -0.05}}kpi-box-negative{{else}}kpi-box-surface{{end}}{{else}}kpi-box-surface{{end}}">
+      <span class="kpi-label">Дельта renewed / resolved</span>
+      <span class="kpi-value {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}kpi-value-positive{{else if lt .DeltaResolvedPP -0.05}}kpi-value-negative{{end}}{{end}}">
+        {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}+{{end}}{{formatPP .DeltaResolvedPP}}{{else}}—{{end}}
+      </span>
+      <span class="kpi-sub">work − control (по клиентам с исходом)</span>
+    </div>
+
+    <div class="kpi-box {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}kpi-box-positive{{else if lt .DeltaAssignedPP -0.05}}kpi-box-negative{{else}}kpi-box-surface{{end}}{{else}}kpi-box-surface{{end}}">
+      <span class="kpi-label">Дельта renewed / assigned_total</span>
+      <span class="kpi-value {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}kpi-value-positive{{else if lt .DeltaAssignedPP -0.05}}kpi-value-negative{{end}}{{end}}">
+        {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}+{{end}}{{formatPP .DeltaAssignedPP}}{{else}}—{{end}}
+      </span>
+      <span class="kpi-sub">work − control (по всем назначенным)</span>
+    </div>
+  </div>
+
+  <section class="report-section">
+    <h2>Основное сравнение: вся группа work (ITT) vs control</h2>
+    <div tabindex="0" role="region" aria-label="Сравнение рабочей и контрольной групп" class="table-wrapper table-sticky-col">
+      <table class="table-report" data-testid="itt-table">
+        <thead>
+          <tr>
+            <th scope="col">Группа</th>
+            <th scope="col" class="num">Назначено</th>
+            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">Продлили</th>
+            <th scope="col" class="num">Ушли</th>
+            <th scope="col" class="num">Смешанные</th>
+            <th scope="col" class="num">Продлили / с исходом</th>
+            <th scope="col" class="num">Продлили / назначено</th>
+            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Просроч. suspended</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-testid="row-work-itt">
+            <th scope="row"><span class="cohort-dot cohort-dot-work" aria-hidden="true"></span>Рабочая (work, ITT)</th>
+            <td class="num">{{.Report.Work.AssignedTotal}}</td>
+            <td class="num">{{.Report.Work.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.Work.Renewed 0}} num-positive{{end}}">{{.Report.Work.Renewed}}</td>
+            <td class="num{{if gt .Report.Work.Churned 0}} num-negative{{end}}">{{.Report.Work.Churned}}</td>
+            <td class="num">{{.Report.Work.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.Work.CustomersResolved 0}}{{formatPct .Report.Work.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.Work.AssignedTotal 0}}{{formatPct .Report.Work.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num"><span class="money-strong">{{formatMoney .Report.Work.RenewedRevenueMinor "RUB"}}</span></td>
+            <td class="num{{if gt .Report.Work.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.Work.OverdueSuspendedCustomers}} ({{.Report.Work.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+          <tr data-testid="row-control">
+            <th scope="row"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Контрольная (control)</th>
+            <td class="num">{{.Report.Control.AssignedTotal}}</td>
+            <td class="num">{{.Report.Control.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.Control.Renewed 0}} num-positive{{end}}">{{.Report.Control.Renewed}}</td>
+            <td class="num{{if gt .Report.Control.Churned 0}} num-negative{{end}}">{{.Report.Control.Churned}}</td>
+            <td class="num">{{.Report.Control.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.Control.CustomersResolved 0}}{{formatPct .Report.Control.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.Control.AssignedTotal 0}}{{formatPct .Report.Control.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num"><span class="money-strong">{{formatMoney .Report.Control.RenewedRevenueMinor "RUB"}}</span></td>
+            <td class="num{{if gt .Report.Control.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.Control.OverdueSuspendedCustomers}} ({{.Report.Control.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="report-section">
+    <h2>Диагностическая разбивка внутри рабочей группы (work)</h2>
+    <div tabindex="0" role="region" aria-label="Разбивка рабочей группы по статусу контакта" class="table-wrapper table-sticky-col">
+      <table class="table-report" data-testid="work-breakdown-table">
+        <thead>
+          <tr>
+            <th scope="col">Статус контакта</th>
+            <th scope="col" class="num">Назначено</th>
+            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">Продлили</th>
+            <th scope="col" class="num">Ушли</th>
+            <th scope="col" class="num">Смешанные</th>
+            <th scope="col" class="num">Продлили / с исходом</th>
+            <th scope="col" class="num">Продлили / назначено</th>
+            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Просроч. suspended</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-testid="row-work-contacted">
+            <th scope="row"><span class="cohort-dot cohort-dot-success" aria-hidden="true"></span>Связались (contacted)</th>
+            <td class="num">{{.Report.WorkBreakdown.Contacted.AssignedTotal}}</td>
+            <td class="num">{{.Report.WorkBreakdown.Contacted.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Contacted.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.Contacted.Renewed}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Contacted.Churned 0}} num-negative{{end}}">{{.Report.WorkBreakdown.Contacted.Churned}}</td>
+            <td class="num">{{.Report.WorkBreakdown.Contacted.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.WorkBreakdown.Contacted.CustomersResolved 0}}{{formatPct .Report.WorkBreakdown.Contacted.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.WorkBreakdown.Contacted.AssignedTotal 0}}{{formatPct .Report.WorkBreakdown.Contacted.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num">{{formatMoney .Report.WorkBreakdown.Contacted.RenewedRevenueMinor "RUB"}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Contacted.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.WorkBreakdown.Contacted.OverdueSuspendedCustomers}} ({{.Report.WorkBreakdown.Contacted.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+          <tr data-testid="row-work-skipped">
+            <th scope="row"><span class="cohort-dot cohort-dot-warn" aria-hidden="true"></span>Пропущены (skipped)</th>
+            <td class="num">{{.Report.WorkBreakdown.Skipped.AssignedTotal}}</td>
+            <td class="num">{{.Report.WorkBreakdown.Skipped.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Skipped.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.Skipped.Renewed}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Skipped.Churned 0}} num-negative{{end}}">{{.Report.WorkBreakdown.Skipped.Churned}}</td>
+            <td class="num">{{.Report.WorkBreakdown.Skipped.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.WorkBreakdown.Skipped.CustomersResolved 0}}{{formatPct .Report.WorkBreakdown.Skipped.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.WorkBreakdown.Skipped.AssignedTotal 0}}{{formatPct .Report.WorkBreakdown.Skipped.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num">{{formatMoney .Report.WorkBreakdown.Skipped.RenewedRevenueMinor "RUB"}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.Skipped.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.WorkBreakdown.Skipped.OverdueSuspendedCustomers}} ({{.Report.WorkBreakdown.Skipped.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+          <tr data-testid="row-work-none">
+            <th scope="row"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Без контакта (none)</th>
+            <td class="num">{{.Report.WorkBreakdown.NoAction.AssignedTotal}}</td>
+            <td class="num">{{.Report.WorkBreakdown.NoAction.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.NoAction.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.NoAction.Renewed}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.NoAction.Churned 0}} num-negative{{end}}">{{.Report.WorkBreakdown.NoAction.Churned}}</td>
+            <td class="num">{{.Report.WorkBreakdown.NoAction.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.WorkBreakdown.NoAction.CustomersResolved 0}}{{formatPct .Report.WorkBreakdown.NoAction.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.WorkBreakdown.NoAction.AssignedTotal 0}}{{formatPct .Report.WorkBreakdown.NoAction.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num">{{formatMoney .Report.WorkBreakdown.NoAction.RenewedRevenueMinor "RUB"}}</td>
+            <td class="num{{if gt .Report.WorkBreakdown.NoAction.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.WorkBreakdown.NoAction.OverdueSuspendedCustomers}} ({{.Report.WorkBreakdown.NoAction.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {{if or (gt .Report.VIPWork.AssignedTotal 0) (gt .Report.VIPWork.CustomersResolved 0)}}
+  <section class="report-section report-section-vip" data-testid="vip-report-section">
+    <div class="actions-row">
+      <h2 class="mb-xs">VIP вне A/B (<code>vip_work</code>)</h2>
+      <span class="badge badge-vip">Отдельно от ITT</span>
+    </div>
+    <div tabindex="0" role="region" aria-label="Показатели VIP вне A/B" class="table-wrapper table-sticky-col">
+      <table class="table-report">
+        <thead>
+          <tr>
+            <th scope="col">Группа</th>
+            <th scope="col" class="num">Назначено</th>
+            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">Продлили</th>
+            <th scope="col" class="num">Ушли</th>
+            <th scope="col" class="num">Смешанные</th>
+            <th scope="col" class="num">Продлили / с исходом</th>
+            <th scope="col" class="num">Продлили / назначено</th>
+            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Просроч. suspended</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-testid="row-vip-work">
+            <th scope="row"><span class="cohort-dot cohort-dot-vip" aria-hidden="true"></span>VIP вне A/B</th>
+            <td class="num">{{.Report.VIPWork.AssignedTotal}}</td>
+            <td class="num">{{.Report.VIPWork.CustomersResolved}}</td>
+            <td class="num{{if gt .Report.VIPWork.Renewed 0}} num-positive{{end}}">{{.Report.VIPWork.Renewed}}</td>
+            <td class="num{{if gt .Report.VIPWork.Churned 0}} num-negative{{end}}">{{.Report.VIPWork.Churned}}</td>
+            <td class="num">{{.Report.VIPWork.Mixed}}</td>
+            <td class="num"><strong>{{if gt .Report.VIPWork.CustomersResolved 0}}{{formatPct .Report.VIPWork.RenewedOfResolvedRate}}{{else}}—{{end}}</strong></td>
+            <td class="num">{{if gt .Report.VIPWork.AssignedTotal 0}}{{formatPct .Report.VIPWork.RenewedOfAssignedRate}}{{else}}—{{end}}</td>
+            <td class="num"><span class="money-strong">{{formatMoney .Report.VIPWork.RenewedRevenueMinor "RUB"}}</span></td>
+            <td class="num{{if gt .Report.VIPWork.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.VIPWork.OverdueSuspendedCustomers}} ({{.Report.VIPWork.OverdueSuspendedServices}} усл.)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+  {{end}}
+</div>
+{{end}}

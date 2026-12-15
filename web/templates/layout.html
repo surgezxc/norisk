@@ -1,0 +1,93 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
+  <title>{{.Title}} — NoRisk</title>
+  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA8ElEQVR42mNgwAGcLU79pyZmIAZQ21KSHEMvy7E6gt6WYzhiZDtgoCyHO2LUAbQyOD7s0v/JvQ/ANN0dMLX/4X9kAHII3RzQWHX7PzZAFwfkpl77jwvQ3AGRARdwWk5RFBCTmFytT+G0fOWSZ+QnQpDFyGDmlEdY1f38+Rer5ft2vaEsG2ID6I54+uQ7VnWXzn+ivBzABWCOAFmCDYAcRZWCCD0K0IMXGwBFB1VLQpBvSQGgBEn1ophYR4CyIs3qAkKOABVCNK+McDkCVPzSrTZEdwSo4qF7dUxsVTs0GiSjreJB4YAB75oNis7pQHXPAXQrXCU94TlTAAAAAElFTkSuQmCC">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body{{if .CSRFToken}} hx-headers='{"X-CSRF-Token": "{{.CSRFToken}}"}'{{end}}>
+  <a class="skip-link visually-hidden" href="#main-content">Перейти к основному содержимому</a>
+
+  {{if .DemoMode}}
+  <div class="demo-banner" role="status">
+    <div class="demo-banner-inner">
+      <span class="demo-pill">DEMO</span>
+      <span>Включён демо-режим (<code>NORISK_DEMO_MODE=true</code>): используются синтетические данные, загрузка произвольных CSV отключена.</span>
+    </div>
+  </div>
+  {{end}}
+
+  {{if .Authenticated}}
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="brand" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
+              <path d="M7.2 10.2 9.1 12l3.8-4"/>
+            </svg>
+          </span>
+          <span>NoRisk</span>
+          {{if .DemoMode}}<span class="demo-pill">DEMO</span>{{end}}
+        </a>
+
+        <nav class="nav" aria-label="Разделы">
+          <a href="/import"{{if eq .ActiveNav "import"}} class="active" aria-current="page"{{end}}>
+            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 13V4"/>
+              <path d="m6.5 7.5 3.5-3.5 3.5 3.5"/>
+              <path d="M3.5 13.5v1.8A1.7 1.7 0 0 0 5.2 17h9.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
+            </svg>
+            <span>Импорт</span>
+          </a>
+          <a href="/queue"{{if eq .ActiveNav "queue"}} class="active" aria-current="page"{{end}}>
+            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 5.5h12"/>
+              <path d="M4 10h12"/>
+              <path d="M4 14.5h8"/>
+            </svg>
+            <span>Очередь</span>
+          </a>
+          <a href="/report"{{if eq .ActiveNav "report"}} class="active" aria-current="page"{{end}}>
+            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 16h12"/>
+              <path d="M6.5 16V10"/>
+              <path d="M10 16V6.5"/>
+              <path d="M13.5 16V8.5"/>
+            </svg>
+            <span>Отчёт</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="operator-box">
+        <span class="operator-chip">
+          <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="6.8" r="3"/>
+            <path d="M4.5 16.2a5.5 5.5 0 0 1 11 0"/>
+          </svg>
+          <span class="operator-label">Оператор:</span>
+          <strong>{{.OperatorName}}</strong>
+        </span>
+        <form method="post" action="/logout">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <button type="submit" class="btn btn-sm btn-ghost">Выйти</button>
+        </form>
+      </div>
+    </div>
+  </header>
+  {{end}}
+
+  <main id="main-content" class="container" tabindex="-1">
+    <div id="htmx-global-error" class="global-error-slot" role="alert" aria-live="assertive"></div>
+    {{template "content" .}}
+  </main>
+</body>
+</html>
+{{end}}

@@ -1,0 +1,67 @@
+{{define "content"}}
+<div class="auth-shell">
+  <section class="card auth-card">
+    <div class="auth-brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
+          <path d="M7.2 10.2 9.1 12l3.8-4"/>
+        </svg>
+      </span>
+      <div>
+        <div class="auth-brand-title">
+          <span>NoRisk</span>
+          {{if .DemoMode}}<span class="demo-pill">DEMO</span>{{end}}
+        </div>
+        <div class="auth-brand-sub">Анализатор рисков оттока · On-prem</div>
+      </div>
+    </div>
+
+    <h1>Вход в рабочую панель</h1>
+
+    {{if .Error}}
+    <div class="alert-error mb-md" role="alert">{{.Error}}</div>
+    {{end}}
+
+    {{if .DemoMode}}
+    <div class="auth-demo-box" role="status">
+      <strong>Войти в демо в 1 клик</strong>
+      Демо-режим активен — пароль не требуется. Работа идёт на встроенных синтетических снимках без реальных ПДн.
+    </div>
+    <form method="post" action="/login">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="field">
+        <label for="operator_name">Имя оператора</label>
+        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{if .OperatorInput}}{{.OperatorInput}}{{else}}Демо-оператор{{end}}" required autocomplete="username">
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm">Войти в демо</button>
+    </form>
+    {{else}}
+    <p class="muted text-sm mb-md">Введите имя оператора для журнала контактов и пароль экземпляра.</p>
+    <form method="post" action="/login">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="field">
+        <label for="operator_name">Имя оператора</label>
+        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{.OperatorInput}}" placeholder="Например: Анна Смирнова" required autocomplete="username" enterkeyhint="next">
+      </div>
+      <div class="field">
+        <label for="password">Пароль</label>
+        <div class="input-with-action">
+          <input id="password" name="password" type="password" required autocomplete="current-password" enterkeyhint="done">
+          <button type="button" class="input-action-btn" data-toggle-password="password" aria-pressed="false" aria-label="Показать пароль">Показать</button>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm">Войти в панель</button>
+    </form>
+    {{end}}
+
+    <div class="auth-footnote">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="9" width="12" height="8" rx="2"/>
+        <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+      </svg>
+      <span>Локальный контур 152-ФЗ · данные не покидают ваш сервер</span>
+    </div>
+  </section>
+</div>
+{{end}}

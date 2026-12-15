@@ -1,0 +1,17 @@
+{{define "content"}}
+<section class="card error-card" data-testid="error-page">
+  <div class="error-icon-wrap" aria-hidden="true">
+    <svg class="icon icon-lg" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="10" cy="10" r="7.5"/>
+      <path d="M10 6.5v4"/>
+      <path d="M10 13.5h.01"/>
+    </svg>
+  </div>
+  <h1>{{.Heading}}</h1>
+  <p class="muted">{{.Error}}</p>
+  <div class="actions-row">
+    <a class="btn btn-primary" href="/queue">Вернуться в очередь</a>
+    <a class="btn" href="/import">Перейти к импорту</a>
+  </div>
+</section>
+{{end}}

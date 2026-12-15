@@ -1,0 +1,3 @@
+﻿account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong
+client_001,svc_001,ООО Пример Хостинг,billing@example.invalid,500.00,VPS Старт,2500.00,month,active,2026-09-01,2026-12-05,0
+client_002,svc_002,ИП Тестов,ops@example.invalid,1200.00,VPS Про,4000.00,month,suspended,2025-06-15,2026-12-10,1

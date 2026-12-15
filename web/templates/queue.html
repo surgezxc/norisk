@@ -1,0 +1,270 @@
+{{define "content"}}
+<div class="stack">
+  <section class="card">
+    <div class="page-header">
+      <div>
+        <h1>Очередь приоритетов</h1>
+        <p class="page-subtitle">Клиенты с риском оттока, отсортированные по ожидаемым потерям от ближайшего платежа.</p>
+      </div>
+      <div class="meta-bar" data-testid="queue-config-summary">
+        <span class="meta-chip">Сплит: <strong>{{sub 100 .ControlPercent}}/{{.ControlPercent}}</strong></span>
+        <span class="meta-chip">Порог: <strong>{{.ConfigMinLossRub}} ₽</strong></span>
+        <span class="meta-chip">VIP вне A/B: <strong>{{if gt .ConfigVIPLossRub 0}}от {{.ConfigVIPLossRub}} ₽{{else}}отключён{{end}}</strong></span>
+      </div>
+    </div>
+
+    {{if .ErasedFlash}}
+    <div class="alert-success mb-md" role="status" data-testid="erased-flash">
+      <div class="alert-title">
+        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5"/>
+          <path d="m7 10.2 2 2 4-4.2"/>
+        </svg>
+        <span>Обезличивание по 152-ФЗ выполнено</span>
+      </div>
+      <p>Персональные данные клиента обезличены по 152-ФЗ, клиент удалён из очереди, агрегаты отчёта сохранены.</p>
+    </div>
+    {{end}}
+
+    {{if not .HasRuns}}
+    <div class="alert-info mb-md" role="status" data-testid="queue-no-runs">
+      <div class="actions-row row-between">
+        <span>Сначала загрузите снимок, чтобы сформировать очередь приоритетов.</span>
+        <a class="btn btn-primary btn-sm" href="/import">Перейти к импорту →</a>
+      </div>
+    </div>
+    {{end}}
+
+    {{template "queue_table" .}}
+  </section>
+</div>
+{{end}}
+
+{{define "queue_table"}}
+<section id="queue-table" data-testid="queue-table" aria-live="polite">
+  <nav class="tabs" aria-label="Вкладки очереди">
+    <a class="tab{{if eq .Tab "work"}} active{{end}}"
+       href="/queue?tab=work&min_loss={{.MinLossRub}}&status={{.Status}}"
+       hx-get="/queue?tab=work&min_loss={{.MinLossRub}}&status={{.Status}}"
+       hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+       {{if eq .Tab "work"}}aria-current="page"{{end}}
+       data-testid="tab-work">
+      <span>Рабочая очередь</span>
+      <span class="tab-count">{{.Queue.TabCounts.Work}}</span>
+    </a>
+    <a class="tab{{if eq .Tab "control"}} active{{end}}"
+       href="/queue?tab=control&min_loss={{.MinLossRub}}"
+       hx-get="/queue?tab=control&min_loss={{.MinLossRub}}"
+       hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+       {{if eq .Tab "control"}}aria-current="page"{{end}}
+       data-testid="tab-control">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="9" width="12" height="8" rx="2"/>
+        <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+      </svg>
+      <span>Контроль (только чтение)</span>
+      <span class="tab-count">{{.Queue.TabCounts.Control}}</span>
+    </a>
+    <a class="tab{{if eq .Tab "no_score"}} active{{end}}"
+       href="/queue?tab=no_score&min_loss={{.MinLossRub}}"
+       hx-get="/queue?tab=no_score&min_loss={{.MinLossRub}}"
+       hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+       {{if eq .Tab "no_score"}}aria-current="page"{{end}}
+       data-testid="tab-no-score">
+      <span>Без оценки</span>
+      <span class="tab-count">{{.Queue.TabCounts.NoScore}}</span>
+    </a>
+  </nav>
+
+  {{if ne .Tab "no_score"}}
+  <search class="filter-bar" aria-label="Фильтры очереди">
+    <form class="inline-form" method="get" action="/queue"
+          hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+          data-testid="queue-filter-form">
+      <input type="hidden" name="tab" value="{{.Tab}}">
+
+      <div class="field field-compact">
+        <label for="queue-min-loss">Мин. потери (₽)</label>
+        <input id="queue-min-loss" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
+      </div>
+
+      {{if eq .Tab "work"}}
+      <div class="field">
+        <label for="queue-status">Статус контакта</label>
+        <select id="queue-status" name="status">
+          <option value="all"{{if eq .Status "all"}} selected{{end}}>Все статусы</option>
+          <option value="pending"{{if eq .Status "pending"}} selected{{end}}>Не отработаны</option>
+          <option value="contacted"{{if eq .Status "contacted"}} selected{{end}}>Связались</option>
+          <option value="skipped"{{if eq .Status "skipped"}} selected{{end}}>Пропущены</option>
+        </select>
+      </div>
+      {{end}}
+
+      <button type="submit" class="btn">
+        <span class="spinner htmx-indicator" aria-hidden="true"></span>
+        <span>Применить</span>
+      </button>
+    </form>
+
+    <div class="muted text-sm tabular">
+      Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
+    </div>
+  </search>
+  {{end}}
+
+  {{if eq .Tab "control"}}
+  <div class="alert-info mb-md" role="status" data-testid="control-tab-notice">
+    <div class="alert-title">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="9" width="12" height="8" rx="2"/>
+        <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+      </svg>
+      <span>Контрольная группа защищена от действий</span>
+    </div>
+    <p>Контрольная группа (только чтение): действия операторов и отправка обращений заблокированы для чистоты A/B-замера.</p>
+  </div>
+  {{end}}
+
+  {{if .Queue.Items}}
+  <div tabindex="0" role="region" aria-label="Таблица очереди клиентов" class="table-wrapper">
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Клиент</th>
+          <th scope="col">Когорта</th>
+          <th scope="col" class="num">Риск</th>
+          <th scope="col" class="num">Ожидаемые потери</th>
+          <th scope="col">Причина риска</th>
+          {{if eq .Tab "work"}}<th scope="col">Статус</th>{{end}}
+          <th scope="col">Действия</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Rows}}
+        {{template "queue_row" .}}
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  {{if gt .Queue.TotalPages 1}}
+  <nav class="pagination" aria-label="Страницы очереди">
+    <span>Страница <strong>{{.Queue.Page}}</strong> из <strong>{{.Queue.TotalPages}}</strong> (всего {{.Queue.TotalCount}})</span>
+    <div class="actions-row">
+      {{if gt .Queue.Page 1}}
+      <a class="btn btn-sm"
+         href="/queue?tab={{.Tab}}&min_loss={{.MinLossRub}}&status={{.Status}}&page={{sub .Queue.Page 1}}"
+         hx-get="/queue?tab={{.Tab}}&min_loss={{.MinLossRub}}&status={{.Status}}&page={{sub .Queue.Page 1}}"
+         hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">← Предыдущая</a>
+      {{end}}
+      {{if lt .Queue.Page .Queue.TotalPages}}
+      <a class="btn btn-sm"
+         href="/queue?tab={{.Tab}}&min_loss={{.MinLossRub}}&status={{.Status}}&page={{add .Queue.Page 1}}"
+         hx-get="/queue?tab={{.Tab}}&min_loss={{.MinLossRub}}&status={{.Status}}&page={{add .Queue.Page 1}}"
+         hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Следующая →</a>
+      {{end}}
+    </div>
+  </nav>
+  {{end}}
+  {{else if .HasRuns}}
+  <div class="empty-state" data-testid="queue-empty">
+    <div class="empty-state-title">
+      {{if eq .Tab "work"}}Нет клиентов по текущему фильтру{{else if eq .Tab "control"}}Контрольная группа пуста{{else}}Клиентов без оценки нет{{end}}
+    </div>
+    <p class="empty-state-desc">
+      {{if eq .Tab "work"}}Все клиенты в очереди отработаны или не соответствуют выбранному фильтру.{{else if eq .Tab "control"}}В контрольной группе нет клиентов по выбранному фильтру.{{else}}У всех клиентов из последнего снимка достаточно данных для расчёта риска.{{end}}
+    </p>
+    {{if ne .Tab "no_score"}}
+    <a class="btn btn-sm"
+       href="/queue?tab={{.Tab}}&min_loss=0&status=all"
+       hx-get="/queue?tab={{.Tab}}&min_loss=0&status=all"
+       hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Сбросить фильтры</a>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty-state" data-testid="queue-empty-initial">
+    <div class="empty-state-title">Очередь ещё не сформирована</div>
+    <p class="empty-state-desc">Загрузите первый снимок клиентов и услуг, чтобы рассчитать оценки риска и распределить когорты.</p>
+    <a class="btn btn-primary btn-sm" href="/import">Загрузить снимок →</a>
+  </div>
+  {{end}}
+</section>
+{{end}}
+
+{{define "queue_row"}}
+<tr id="queue-row-{{.Item.AccountID}}"{{if and (eq .Tab "work") (or (eq .Item.ActionStatus "contacted") (eq .Item.ActionStatus "skipped"))}} class="row-handled"{{end}} data-testid="queue-row-{{.Item.ExternalID}}">
+  <td>
+    <a class="cell-primary" href="/customers/{{.Item.AccountID}}?min_loss={{.MinLossRub}}" data-testid="customer-link-{{.Item.ExternalID}}">
+      {{derefStr .Item.DisplayName .Item.ExternalID}}
+    </a>
+    <div class="mono">{{.Item.ExternalID}}</div>
+  </td>
+  <td>
+    {{if eq .Item.Cohort "vip_work"}}
+    <span class="badge badge-vip" data-testid="vip-badge">VIP · вне A/B</span>
+    {{else if eq .Item.Cohort "work"}}
+    <span class="badge badge-work">Рабочая</span>
+    {{else if eq .Item.Cohort "control"}}
+    <span class="badge badge-control">Контроль</span>
+    {{else}}
+    <span class="badge">Без оценки</span>
+    {{end}}
+  </td>
+  <td class="num">
+    {{if .Item.RiskScore}}
+    {{$score := derefInt .Item.RiskScore}}
+    <span class="risk-meter {{if ge $score 85}}risk-critical{{else if ge $score 70}}risk-high{{else if ge $score 40}}risk-medium{{else}}risk-low{{end}}">
+      <span class="risk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span class="risk-score-num">{{$score}}</span><span class="visually-hidden"> из 100</span>
+    </span>
+    {{else}}
+    <span class="badge">Нет оценки</span>
+    {{end}}
+  </td>
+  <td class="num">
+    {{if .Item.ExpectedLossMinor}}
+    <span class="money-strong">{{formatMoneyPtr .Item.ExpectedLossMinor .Item.Currency}}</span>
+    {{else if gt .Item.AssignmentLossMinor 0}}
+    <span class="money-strong">{{formatMoney .Item.AssignmentLossMinor .Item.Currency}}</span>
+    {{else}}
+    <span class="muted">—</span>
+    {{end}}
+  </td>
+  <td class="cell-reason">{{if .Item.RiskReason}}{{.Item.RiskReason}}{{else}}—{{end}}</td>
+  {{if eq .Tab "work"}}
+  <td>
+    {{if eq .Item.ActionStatus "contacted"}}
+    <span class="badge badge-contacted">Связались</span>
+    {{else if eq .Item.ActionStatus "skipped"}}
+    <span class="badge badge-skipped">Пропущен</span>
+    {{else}}
+    <span class="badge">Не отработан</span>
+    {{end}}
+  </td>
+  {{end}}
+  <td>
+    <div class="row-actions">
+      <a class="btn btn-sm{{if eq .Tab "work"}} btn-primary{{end}}"
+         href="/customers/{{.Item.AccountID}}?min_loss={{.MinLossRub}}"
+         aria-label="{{if eq .Tab "work"}}Открыть{{else}}Просмотр{{end}} {{derefStr .Item.DisplayName .Item.ExternalID}}">
+        {{if eq .Tab "work"}}Открыть{{else}}Просмотр{{end}}
+      </a>
+      {{if eq .Tab "work"}}
+      <form method="post" action="/customers/{{.Item.AccountID}}/actions"
+            hx-post="/customers/{{.Item.AccountID}}/actions"
+            hx-target="#queue-row-{{.Item.AccountID}}" hx-swap="outerHTML">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="status" value="skipped">
+        <input type="hidden" name="source" value="queue">
+        <input type="hidden" name="tab" value="{{.Tab}}">
+        <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+        <input type="hidden" name="filter_status" value="{{.Status}}">
+        <button type="submit" class="btn btn-sm btn-ghost"
+                aria-label="Пропустить {{derefStr .Item.DisplayName .Item.ExternalID}}"
+                data-testid="quick-skip-{{.Item.ExternalID}}">Пропустить</button>
+      </form>
+      {{end}}
+    </div>
+  </td>
+</tr>
+{{end}}

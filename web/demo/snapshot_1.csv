@@ -1,0 +1,7 @@
+account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong
+acc_101,srv_1001,ООО Альфа,alpha@example.test,0.00,VPS Pro,5000.00,month,active,2026-11-01,2026-12-04,0
+acc_102,srv_1002,ИП Бета,beta@example.test,1000.00,VPS Start,2000.00,month,suspended,2025-01-01,2026-12-10,1
+acc_103,srv_1003,Гамма,gamma@example.test,,Dedicated Lite,3000.00,month,active,,2026-12-06,
+acc_104,srv_1004,Дельта,delta@example.test,0.00,Shared S,1000.00,month,deleted,2025-02-01,2026-11-20,0
+acc_105,srv_1005a,Эпсилон,epsilon@example.test,0.00,VPS Cluster,4000.00,month,active,2025-05-01,2026-12-03,0
+acc_105,srv_1005b,Эпсилон,epsilon@example.test,0.00,Backup 1TB,1000.00,month,active,2025-05-01,2026-12-07,0
