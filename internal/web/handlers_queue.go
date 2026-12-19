@@ -166,11 +166,14 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	note := r.FormValue("note")
 	source := strings.TrimSpace(r.FormValue("source"))
 	tab := strings.TrimSpace(r.FormValue("tab"))
-	if tab == "" {
+	if tab != cohort.TabWork && tab != cohort.TabControl && tab != cohort.TabLowRisk && tab != cohort.TabNoScore {
 		tab = cohort.TabWork
 	}
 	filterStatus := strings.TrimSpace(r.FormValue("filter_status"))
-	if filterStatus == "" {
+	if filterStatus != cohort.StatusFilterAll &&
+		filterStatus != cohort.StatusFilterPending &&
+		filterStatus != cohort.StatusFilterContacted &&
+		filterStatus != cohort.StatusFilterSkipped {
 		filterStatus = cohort.StatusFilterAll
 	}
 	minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)

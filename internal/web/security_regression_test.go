@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
@@ -581,4 +582,177 @@ func TestXForwardedProtoUsesLastValueAndCacheControlHeaders(t *testing.T) {
 	if !strings.Contains(string(jsBody), "status === 404") || !strings.Contains(string(jsBody), "status >= 400 && status < 500") {
 		t.Errorf("app.js missing 404 / generic 4xx handling in htmx:responseError")
 	}
+}
+
+func TestXSSRegression_EscapedAcrossLoginActionsAndCSV(t *testing.T) {
+	const (
+		p1 = `<script>alert(1)</script>`
+		p2 = `"><img src=x onerror=alert(1)>`
+		p3 = `</textarea><script>alert(1)</script>`
+	)
+
+	assertStrictCSP := func(t *testing.T, label string, res *http.Response) {
+		t.Helper()
+		csp := res.Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self'") {
+			t.Errorf("%s CSP = %q, want script-src 'self'", label, csp)
+		}
+		if strings.Contains(csp, "'unsafe-inline'") || strings.Contains(csp, "'unsafe-eval'") {
+			t.Errorf("%s CSP = %q must not allow unsafe-inline or unsafe-eval", label, csp)
+		}
+	}
+
+	assertNoRawPayloads := func(t *testing.T, label, body string) {
+		t.Helper()
+		for _, bad := range []string{p1, p2, p3, "<script>", "<img src=x onerror="} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s contains unescaped payload %q", label, bad)
+			}
+		}
+	}
+
+	cfg := defaultTestConfig()
+	cfg.ControlPercent = 0 // single high-risk customer deterministically lands in work cohort
+	srv := newTestServer(t, cfg)
+
+	// Case 1: Login error reflection (POST /login with wrong password and p2 in operator_name).
+	loginPageReq := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+	loginPageRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(loginPageRec, loginPageReq)
+	if loginPageRec.Code != http.StatusOK {
+		t.Fatalf("GET /login = %d, want 200", loginPageRec.Code)
+	}
+	assertStrictCSP(t, "GET /login", loginPageRec.Result())
+	preCookie := extractCookie(t, loginPageRec.Result(), SessionCookieName)
+	preCSRF := extractCSRFFromHTML(t, loginPageRec.Body.String())
+
+	badLoginRes := postForm(t, srv, preCookie, preCSRF, "/login", url.Values{
+		"_csrf":         {preCSRF},
+		"operator_name": {p2},
+		"password":      {"wrong-password"},
+	}, false, "")
+	if badLoginRes.Code != http.StatusUnauthorized {
+		t.Fatalf("POST /login wrong password = %d, want 401", badLoginRes.Code)
+	}
+	badLoginBody := badLoginRes.Body.String()
+	assertNoRawPayloads(t, "POST /login 401", badLoginBody)
+	if !strings.Contains(badLoginBody, "&#34;&gt;&lt;img") {
+		t.Errorf("POST /login 401 should contain escaped operator_name entity")
+	}
+
+	// Case 2: Authenticated header (POST /login with p1 in operator_name -> GET /queue).
+	sessionCookie, csrfToken, _ := loginViaHTTP(t, srv, p1, cfg.AdminPassword)
+	queueRes := getPage(t, srv, sessionCookie, "/queue", false, "")
+	if queueRes.Code != http.StatusOK {
+		t.Fatalf("GET /queue = %d, want 200", queueRes.Code)
+	}
+	assertStrictCSP(t, "GET /queue", queueRes.Result())
+	queueBody := queueRes.Body.String()
+	assertNoRawPayloads(t, "GET /queue header", queueBody)
+	if !strings.Contains(queueBody, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Errorf("GET /queue header should contain escaped operator_name")
+	}
+
+	// Case 3: CSV import with display_name=p1, plan_name=p3, email=p2.
+	var csvBuf bytes.Buffer
+	cw := csv.NewWriter(&csvBuf)
+	_ = cw.Write([]string{
+		"account_id", "service_id", "display_name", "email", "balance",
+		"plan_name", "price", "payment_term", "status", "created_at", "expires_at", "auto_prolong",
+	})
+	_ = cw.Write([]string{
+		"acc_xss_1", "srv_xss_1", p1, p2, "0.00",
+		p3, "5000.00", "month", "active", "2026-11-01", "2026-12-03", "0",
+	})
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		t.Fatalf("csv flush: %v", err)
+	}
+
+	importRes := postMultipartCSV(t, srv, sessionCookie, csrfToken, "xss.csv", csvBuf.Bytes(), map[string]string{
+		"as_of": "2026-12-01",
+	}, false)
+	if importRes.Code != http.StatusOK {
+		t.Fatalf("POST /import xss.csv = %d, want 200; body=%s", importRes.Code, importRes.Body.String())
+	}
+	assertNoRawPayloads(t, "POST /import response", importRes.Body.String())
+
+	queueAfterRes := getPage(t, srv, sessionCookie, "/queue", false, "")
+	if queueAfterRes.Code != http.StatusOK {
+		t.Fatalf("GET /queue after import = %d, want 200", queueAfterRes.Code)
+	}
+	assertNoRawPayloads(t, "GET /queue after import", queueAfterRes.Body.String())
+	if !strings.Contains(queueAfterRes.Body.String(), "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Errorf("GET /queue after import should display escaped display_name")
+	}
+
+	queueHTMXRes := getPage(t, srv, sessionCookie, "/queue", true, "queue-table")
+	if queueHTMXRes.Code != http.StatusOK {
+		t.Fatalf("GET /queue HTMX = %d, want 200", queueHTMXRes.Code)
+	}
+	assertNoRawPayloads(t, "GET /queue HTMX", queueHTMXRes.Body.String())
+
+	accID := lookupAccountID(t, srv.db, "acc_xss_1")
+	customerURL := fmt.Sprintf("/customers/%d", accID)
+	customerRes := getPage(t, srv, sessionCookie, customerURL, false, "")
+	if customerRes.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", customerURL, customerRes.Code)
+	}
+	assertStrictCSP(t, "GET /customers/{id}", customerRes.Result())
+	customerBody := customerRes.Body.String()
+	assertNoRawPayloads(t, "GET /customers/{id}", customerBody)
+	if !strings.Contains(customerBody, "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Errorf("GET /customers/{id} should escape plan_name inside table and textarea draft")
+	}
+	if !strings.Contains(customerBody, "&#34;&gt;&lt;img src=x onerror=alert(1)&gt;") {
+		t.Errorf("GET /customers/{id} should escape email payload")
+	}
+
+	// Case 4: Action note with p1 + p2 (HTMX action-panel + full reload).
+	combinedNote := p1 + " " + p2
+	actionURL := fmt.Sprintf("/customers/%d/actions", accID)
+	actionRes := postForm(t, srv, sessionCookie, csrfToken, actionURL, url.Values{
+		"_csrf":  {csrfToken},
+		"status": {"contacted"},
+		"note":   {combinedNote},
+		"source": {"customer"},
+		"tab":    {p1},
+	}, true, "action-panel")
+	if actionRes.Code != http.StatusOK {
+		t.Fatalf("POST %s = %d, want 200; body=%s", actionURL, actionRes.Code, actionRes.Body.String())
+	}
+	actionBody := actionRes.Body.String()
+	assertNoRawPayloads(t, "POST /customers/{id}/actions HTMX", actionBody)
+	if !strings.Contains(actionBody, "&lt;script&gt;alert(1)&lt;/script&gt;") || !strings.Contains(actionBody, "&#34;&gt;&lt;img") {
+		t.Errorf("POST /customers/{id}/actions HTMX should contain escaped note and operator_id")
+	}
+
+	customerReloadRes := getPage(t, srv, sessionCookie, customerURL, false, "")
+	if customerReloadRes.Code != http.StatusOK {
+		t.Fatalf("GET %s reload = %d, want 200", customerURL, customerReloadRes.Code)
+	}
+	assertNoRawPayloads(t, "GET /customers/{id} reload", customerReloadRes.Body.String())
+
+	// Case 5: URL parameters on /queue and /report are allowlisted / parsed as integers.
+	qBad := url.Values{
+		"tab":      {p1},
+		"status":   {p2},
+		"min_loss": {p1},
+	}
+	queueBadRes := getPage(t, srv, sessionCookie, "/queue?"+qBad.Encode(), false, "")
+	if queueBadRes.Code != http.StatusOK {
+		t.Fatalf("GET /queue bad query = %d, want 200", queueBadRes.Code)
+	}
+	// Note: queueBadRes still contains the escaped operator_name in header, but never raw payloads.
+	assertNoRawPayloads(t, "GET /queue bad query", queueBadRes.Body.String())
+
+	rBad := url.Values{
+		"window":   {p1},
+		"min_loss": {p2},
+	}
+	reportBadRes := getPage(t, srv, sessionCookie, "/report?"+rBad.Encode(), false, "")
+	if reportBadRes.Code != http.StatusOK {
+		t.Fatalf("GET /report bad query = %d, want 200", reportBadRes.Code)
+	}
+	assertNoRawPayloads(t, "GET /report bad query", reportBadRes.Body.String())
 }
