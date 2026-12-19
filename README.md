@@ -83,17 +83,30 @@ docker compose up -d --build
 
 ## Проверка тестами
 
-### Go: юнит-, интеграционные и security-тесты (с детектором гонок)
+### Все тесты одной командой (Go `-race`, `go vet` и Playwright E2E)
 
-```bash
-go test -count=1 -race ./... && go vet ./...
-```
-
-### Playwright E2E-тесты (живой сервер, Chromium)
+Перед первым запуском (один раз) установите зависимости Playwright и Chromium:
 
 ```bash
 npm ci
 npx playwright install chromium
+```
+
+Запуск **всего набора проверок одной командой**:
+
+```bash
+npm test
+```
+
+*(Внутри выполняются `go test -count=1 -race ./... && go vet ./... && playwright test`.)*
+
+Отдельно по слоям (при необходимости):
+
+```bash
+# Только Go: юнит-, интеграционные и security-тесты (с детектором гонок)
+go test -count=1 -race ./... && go vet ./...
+
+# Только Playwright E2E-тесты (живой сервер, Chromium)
 npm run test:e2e
 ```
 
@@ -149,6 +162,7 @@ npm run test:e2e
 | Файл | О чём |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Инструкция для ИИ-агентов, границы P1 и порядок чтения |
+| [`SECURITY.md`](SECURITY.md) | Самопроверка безопасности MVP (секреты, XSS/`<script>`, авторизация и подмена ID, план на P2) |
 | [`docs/spec.md`](docs/spec.md) | Гипотеза, история P1, требования `FR-001`–`FR-006`, критерии успеха, план интервью |
 | [`docs/architecture.md`](docs/architecture.md) | Выбор стека, ER-схема, компоненты |
 | [`docs/schema.sql`](docs/schema.sql) | Точная SQL-схема 6 таблиц SQLite, ограничения `CHECK`/`NULL` и индексы |

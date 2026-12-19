@@ -4,6 +4,7 @@
   "private": true,
   "description": "Playwright E2E tests for NoRisk MVP (P1)",
   "scripts": {
+    "test": "go test -count=1 -race ./... && go vet ./... && playwright test",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
