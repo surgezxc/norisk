@@ -1,87 +1,101 @@
 {{define "content"}}
-<div class="stack">
-  <div class="breadcrumb-bar">
+<div class="ant-page-header" data-testid="customer-header">
+  <div class="breadcrumb-row">
     <a class="back-link" href="/queue?min_loss={{.MinLossRub}}">
       <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M12.5 5 7.5 10l5 5"/>
       </svg>
       <span>Вернуться в очередь</span>
     </a>
-    <div class="actions-row">
-      {{if .Detail.Assignment}}
-        {{if eq .Detail.Assignment.Cohort "vip_work"}}
-        <span class="badge badge-vip" data-testid="cohort-badge">VIP · вне A/B</span>
-        {{else if eq .Detail.Assignment.Cohort "work"}}
-        <span class="badge badge-work" data-testid="cohort-badge">Рабочая (work)</span>
-        {{else if eq .Detail.Assignment.Cohort "control"}}
-        <span class="badge badge-control" data-testid="cohort-badge">Контроль (control)</span>
-        {{end}}
-      {{else}}
-      <span class="badge" data-testid="cohort-badge">Без назначения</span>
-      {{end}}
-    </div>
   </div>
 
+  <div class="ant-page-header-row">
+    <div class="ant-page-header-main">
+      <div class="ant-page-header-title-row">
+        <h1>{{derefStr .Detail.DisplayName .Detail.ExternalID}}</h1>
+        {{if .Detail.Assignment}}
+          {{if eq .Detail.Assignment.Cohort "vip_work"}}
+          <span class="ant-tag ant-tag-vip" data-testid="cohort-badge">VIP · вне A/B</span>
+          {{else if eq .Detail.Assignment.Cohort "work"}}
+          <span class="ant-tag ant-tag-primary" data-testid="cohort-badge">Рабочая (work)</span>
+          {{else if eq .Detail.Assignment.Cohort "control"}}
+          <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Контроль (control)</span>
+          {{end}}
+        {{else}}
+        <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Без назначения</span>
+        {{end}}
+      </div>
+
+      <div class="meta-inline-list">
+        <span class="meta-inline-item">ID: <code>{{.Detail.ExternalID}}</code></span>
+        {{if .Detail.Email}}
+        <span class="meta-inline-sep" aria-hidden="true"></span>
+        <span class="meta-inline-item">Email: <strong>{{derefStr .Detail.Email ""}}</strong></span>
+        {{end}}
+        <span class="meta-inline-sep" aria-hidden="true"></span>
+        <span class="meta-inline-item">Баланс: <strong>{{formatBalancePtr .Detail.BalanceMinor .Detail.Currency}}</strong></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="ant-page-body">
   <div class="customer-grid">
     <div class="customer-main">
-      <section class="card" data-testid="customer-header">
-        <h1 class="mb-xs">{{derefStr .Detail.DisplayName .Detail.ExternalID}}</h1>
-        <div class="meta-bar mb-md">
-          <span>ID: <code>{{.Detail.ExternalID}}</code></span>
-          {{if .Detail.Email}}<span>Email: <strong>{{derefStr .Detail.Email ""}}</strong></span>{{end}}
-          <span>Баланс: <strong>{{formatBalancePtr .Detail.BalanceMinor .Detail.Currency}}</strong></span>
-        </div>
-
-        <div class="kpi-grid">
-          <div class="kpi-box">
-            <div class="kpi-label">Оценка риска</div>
-            <div class="kpi-value" data-testid="customer-risk-score">
-              {{if .Detail.RiskScore}}
-              {{$score := derefInt .Detail.RiskScore}}
-              <span class="risk-meter risk-meter-lg {{if ge $score 85}}risk-critical{{else if ge $score 70}}risk-high{{else if ge $score 40}}risk-medium{{else}}risk-low{{end}}">
-                <span class="risk-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-                <span class="risk-score-num">{{$score}} / 100</span>
-              </span>
-              {{else}}Нет оценки{{end}}
-            </div>
-          </div>
-          <div class="kpi-box">
-            <div class="kpi-label">Ожидаемые потери</div>
-            <div class="kpi-value" data-testid="customer-expected-loss">
-              {{formatMoneyPtr .Detail.ExpectedLossMinor .Detail.Currency}}
-            </div>
-          </div>
-          <div class="kpi-box">
-            <div class="kpi-label">Срез данных</div>
-            <div class="kpi-value">{{formatDateRU .Detail.AsOf}}</div>
+      <div class="ant-stat-grid-3">
+        <div class="ant-stat-card">
+          <span class="ant-stat-title">Оценка риска</span>
+          <div class="ant-stat-value" data-testid="customer-risk-score">
+            {{if .Detail.RiskScore}}
+            {{$score := derefInt .Detail.RiskScore}}
+            <span>{{$score}} / 100</span>
+            <progress class="ant-progress-bar ant-progress-bar-wide {{if ge $score 85}}risk-critical{{else if ge $score 70}}risk-high{{else if ge $score 40}}risk-medium{{else}}risk-low{{end}}" value="{{$score}}" max="100" aria-hidden="true"></progress>
+            {{else}}Нет оценки{{end}}
           </div>
         </div>
 
+        <div class="ant-stat-card">
+          <span class="ant-stat-title">Ожидаемые потери</span>
+          <div class="ant-stat-value" data-testid="customer-expected-loss">
+            {{formatMoneyPtr .Detail.ExpectedLossMinor .Detail.Currency}}
+          </div>
+        </div>
+
+        <div class="ant-stat-card">
+          <span class="ant-stat-title">Срез данных</span>
+          <div class="ant-stat-value">{{formatDateRU .Detail.AsOf}}</div>
+        </div>
+      </div>
+
+      {{if or .Detail.RiskReason .Detail.TopFactors}}
+      <section class="card card-compact">
         {{if .Detail.RiskReason}}
-        <div class="risk-reason-box" data-testid="customer-risk-reason">
+        <p class="risk-reason-summary text-sm muted" data-testid="customer-risk-reason">
           <strong>Причина риска:</strong> {{.Detail.RiskReason}}
-        </div>
+        </p>
         {{end}}
 
         {{if .Detail.TopFactors}}
-        <div class="mt-md" data-testid="top-factors">
+        <div{{if .Detail.RiskReason}} class="mt-md"{{end}} data-testid="top-factors">
           <h3>Ключевые факторы риска</h3>
           <ul class="factors-list">
             {{range .Detail.TopFactors}}
             <li class="factor-item">
-              <span class="factor-points">+{{.Points}}</span>
+              <span class="ant-tag ant-tag-error factor-points">+{{.Points}}</span>
               <span>{{.Message}}</span>
             </li>
             {{end}}
           </ul>
+          <p class="factors-footnote text-sm text-tertiary">Показаны топ-3 фактора риска. Итоговый балл учитывает все факторы и надбавку +4 за каждую дополнительную услугу под риском (≥ 40).</p>
         </div>
         {{end}}
       </section>
+      {{end}}
 
-      <section class="card" data-testid="customer-services">
-        <div class="card-header">
+      <section class="card card-table" data-testid="customer-services">
+        <div class="card-head">
           <h2>Услуги клиента</h2>
-          {{if .Detail.Services}}<span class="badge">{{len .Detail.Services}} усл.</span>{{end}}
+          {{if .Detail.Services}}<span class="ant-tag ant-tag-neutral">{{len .Detail.Services}} усл.</span>{{end}}
         </div>
         {{if .Detail.Services}}
         <div tabindex="0" role="region" aria-label="Таблица услуг клиента" class="table-wrapper">
@@ -98,25 +112,32 @@
               </tr>
             </thead>
             <tbody>
-              {{range .Detail.Services}}
-              <tr>
+              {{range $i, $svc := .Detail.Services}}
+              <tr{{if and (eq $i 0) $svc.Scorable (ge $svc.ServiceScore 40)}} class="service-row-primary"{{end}}>
                 <td>
-                  <strong>{{if .PlanName}}{{.PlanName}}{{else}}{{.ExternalID}}{{end}}</strong>
-                  <div class="mono">{{.ExternalID}}</div>
+                  <div class="service-title-row">
+                    <strong>{{if $svc.PlanName}}{{$svc.PlanName}}{{else}}{{$svc.ExternalID}}{{end}}</strong>
+                    {{if and (eq $i 0) $svc.Scorable (ge $svc.ServiceScore 40)}}
+                    <span class="ant-tag ant-tag-warning service-primary-badge">Основной риск</span>
+                    {{end}}
+                  </div>
+                  <div class="mono">{{$svc.ExternalID}}</div>
                 </td>
-                <td><span class="badge badge-srv-{{.Status}}">{{serviceStatusRU .Status}}</span></td>
-                <td class="num">
-                  <div>{{formatMoney .PriceMinor $.Detail.Currency}}</div>
-                  <div class="cell-sub">{{paymentTermRU .PaymentTerm}}</div>
+                <td>
+                  <span class="ant-status-dot{{if eq $svc.Status "active"}} ant-status-dot-success{{else if eq $svc.Status "suspended"}} ant-status-dot-warning{{else}} ant-status-dot-default{{end}}">{{serviceStatusRU $svc.Status}}</span>
                 </td>
-                <td class="mono">{{formatDateRU .ExpiresAt}}</td>
-                <td>{{autoProlongRU .AutoProlong}}</td>
                 <td class="num">
-                  {{if .Scorable}}
-                  <span class="risk-score-inline {{if ge .ServiceScore 85}}risk-critical{{else if ge .ServiceScore 70}}risk-high{{else if ge .ServiceScore 40}}risk-medium{{else}}risk-low{{end}}">{{.ServiceScore}}</span>
+                  <div>{{formatMoney $svc.PriceMinor $.Detail.Currency}}</div>
+                  <div class="cell-sub">{{paymentTermRU $svc.PaymentTerm}}</div>
+                </td>
+                <td class="mono">{{formatDateRU $svc.ExpiresAt}}</td>
+                <td>{{autoProlongRU $svc.AutoProlong}}</td>
+                <td class="num">
+                  {{if $svc.Scorable}}
+                  <span class="{{if ge $svc.ServiceScore 70}}risk-text-high{{else if ge $svc.ServiceScore 40}}risk-text-medium{{else}}risk-text-low{{end}}">{{$svc.ServiceScore}}</span>
                   {{else}}—{{end}}
                 </td>
-                <td class="num">{{if .Scorable}}<span class="money-strong">{{formatMoney .ExpectedLossMinor $.Detail.Currency}}</span>{{else}}—{{end}}</td>
+                <td class="num">{{if $svc.Scorable}}<span class="money-strong">{{formatMoney $svc.ExpectedLossMinor $.Detail.Currency}}</span>{{else}}—{{end}}</td>
               </tr>
               {{end}}
             </tbody>
@@ -133,14 +154,16 @@
 
     <aside class="customer-aside" aria-label="Рабочая панель оператора">
       {{if and .Detail.Assignment (eq .Detail.Assignment.Cohort "control")}}
-      <section class="card control-card" data-testid="control-readonly-notice" role="status">
-        <h2 class="control-card-title">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="4" y="9" width="12" height="8" rx="2"/>
-            <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
-          </svg>
-          <span>Контрольная группа — только просмотр</span>
-        </h2>
+      <section class="card card-compact" data-testid="control-readonly-notice" role="status">
+        <div class="card-head-plain">
+          <div class="alert-title">
+            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="9" width="12" height="8" rx="2"/>
+              <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+            </svg>
+            <h2>Контрольная группа — только просмотр</h2>
+          </div>
+        </div>
         {{if .ActionError}}
         <div class="alert-error mb-md" role="alert" data-testid="action-error">{{.ActionError}}</div>
         {{end}}
@@ -150,13 +173,14 @@
         </p>
       </section>
       {{else if .Detail.CanAct}}
-      <section class="card" data-testid="draft-section">
-        <div class="card-header card-header-nowrap">
-          <div class="header-copy">
+      <section class="card card-compact" data-testid="draft-section">
+        <div class="step-eyebrow">Шаг 1 · Подготовка</div>
+        <div class="card-head-plain card-head-nowrap">
+          <div class="card-head-copy">
             <h2>Черновик обращения</h2>
-            <p class="muted text-sm">Скопируйте в тикет, почту или мессенджер.</p>
+            <p class="text-tertiary text-sm">Скопируйте в тикет, почту или мессенджер.</p>
           </div>
-          <button type="button" class="btn btn-sm btn-ghost"
+          <button type="button" class="btn btn-sm"
                   data-copy-target="draft-text" data-copy-status="copy-status">
             <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="7" y="7" width="9" height="10" rx="1.5"/>
@@ -167,83 +191,104 @@
         </div>
         <div class="field">
           <label for="draft-text" class="visually-hidden">Текст обращения</label>
-          <textarea id="draft-text" class="draft-textarea" readonly rows="9" data-testid="draft-text">{{.Detail.DraftText}}</textarea>
+          <textarea id="draft-text" class="draft-textarea" readonly rows="6" data-testid="draft-text">{{.Detail.DraftText}}</textarea>
         </div>
         <div id="copy-status" class="copy-status" role="status" aria-live="polite" data-testid="copy-status"></div>
       </section>
 
       {{template "action_panel" .}}
       {{else}}
-      <section class="card">
-        <h2>Действия недоступны</h2>
+      <section class="card card-compact low-risk-aside-card" data-testid="low-risk-aside-notice">
+        <div class="low-risk-aside-head">
+          <span class="low-risk-aside-icon" aria-hidden="true">
+            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10" cy="10" r="7.5"/>
+              <path d="m7 10.2 2 2 4-4.2"/>
+            </svg>
+          </span>
+          <h2>Клиент вне зоны высокого риска — ручное вмешательство не требуется</h2>
+        </div>
         {{if .ActionError}}
         <div class="alert-error mb-md" role="alert" data-testid="action-error">{{.ActionError}}</div>
         {{end}}
-        <p class="muted">У клиента нет активного назначения в рабочую очередь.</p>
+        <p class="muted text-sm">
+          {{if .Detail.RiskScore}}
+          Текущая оценка риска ниже порога очереди (70 из 100), поэтому активного назначения на оператора нет. Карточка и услуги доступны для просмотра.
+          {{else}}
+          У клиента недостаточно данных для расчёта риска, поэтому он не попал в рабочую очередь. Проверьте полноту выгрузки из биллинга.
+          {{end}}
+        </p>
+        <div class="mt-md">
+          <a class="btn btn-sm btn-block" href="/queue?min_loss={{.MinLossRub}}">← Вернуться в очередь</a>
+        </div>
       </section>
       {{end}}
     </aside>
   </div>
 
-  <section class="card danger-zone" data-testid="erase-section">
-    <h2>
-      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10 3 2.5 16.5h15L10 3Z"/>
-        <path d="M10 8v3.5"/>
-        <path d="M10 14h.01"/>
-      </svg>
-      <span>152-ФЗ: Обезличить ПДн</span>
-    </h2>
-    <p class="muted text-sm mb-md">
-      Удаляет имя, email, внешний идентификатор клиента и заметки в журнале действий, убирает клиента из очереди.
-      Обезличенные агрегаты A/B-отчёта сохраняются. Действие необратимо.
-    </p>
-    <form method="post" action="/customers/{{.Detail.AccountID}}/erase"
-          hx-post="/customers/{{.Detail.AccountID}}/erase"
-          hx-target="#erase-result" hx-swap="outerHTML"
-          class="inline-form" data-testid="erase-form">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-      <div class="field">
-        <label for="erase-confirm">Введите <code>DELETE</code> для подтверждения</label>
-        <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="DELETE" required data-testid="erase-confirm-input">
-      </div>
-      <button type="submit" class="btn btn-danger" data-testid="erase-submit">
-        <span class="spinner htmx-indicator" aria-hidden="true"></span>
-        <span>Обезличить ПДн</span>
-      </button>
-    </form>
-    {{if .EraseError}}
-    <div id="erase-result" class="alert-error" role="alert" aria-live="assertive" data-testid="erase-error">{{.EraseError}}</div>
-    {{else}}
-    <div id="erase-result" role="alert" aria-live="assertive"></div>
-    {{end}}
-  </section>
+  <div class="danger-zone-wrap">
+    <section class="card card-compact danger-zone" data-testid="erase-section">
+      <div class="danger-zone-eyebrow">Опасная зона · необратимо</div>
+      <h2 class="danger-zone-title">
+        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3 2.5 16.5h15L10 3Z"/>
+          <path d="M10 8v3.5"/>
+          <path d="M10 14h.01"/>
+        </svg>
+        <span>152-ФЗ: Обезличить ПДн</span>
+      </h2>
+      <p class="muted text-sm mb-md">
+        Удаляет имя, email, внешний идентификатор клиента и заметки в журнале действий, убирает клиента из очереди.
+        Обезличенные агрегаты A/B-отчёта сохраняются. Действие необратимо.
+      </p>
+      <form method="post" action="/customers/{{.Detail.AccountID}}/erase"
+            hx-post="/customers/{{.Detail.AccountID}}/erase"
+            hx-target="#erase-result" hx-swap="outerHTML"
+            class="inline-form" data-testid="erase-form">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+        <div class="field field-inline-md">
+          <label for="erase-confirm">Введите <code>DELETE</code> для подтверждения</label>
+          <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="DELETE" required data-testid="erase-confirm-input">
+        </div>
+        <button type="submit" class="btn {{if .Detail.CanAct}}btn-danger{{else}}btn-danger-outline{{end}}" data-testid="erase-submit">
+          <span class="spinner htmx-indicator" aria-hidden="true"></span>
+          <span>Обезличить ПДн</span>
+        </button>
+      </form>
+      {{if .EraseError}}
+      <div id="erase-result" class="alert-error mt-md" role="alert" aria-live="assertive" data-testid="erase-error">{{.EraseError}}</div>
+      {{else}}
+      <div id="erase-result" role="alert" aria-live="assertive"></div>
+      {{end}}
+    </section>
+  </div>
 </div>
 {{end}}
 
 {{define "action_panel"}}
-<section id="action-panel" class="card" data-testid="action-panel" aria-live="polite">
-  <div class="card-header">
-    <div>
-      <h2 class="mb-xs">Фиксация контакта</h2>
-      <div class="text-sm muted">
-        Статус:
+<section id="action-panel" class="card card-compact" data-testid="action-panel" aria-live="polite">
+  <div class="step-eyebrow">Шаг 2 · Результат контакта</div>
+  <div class="card-head-plain card-head-wrap">
+    <div class="card-head-copy">
+      <h2 class="mb-xs">Зафиксировать результат</h2>
+      <div class="text-sm muted status-line">
+        <span>Статус:</span>
         {{if eq .Detail.ActionStatus "contacted"}}
-        <span class="badge badge-contacted" data-testid="current-action-status">Связались</span>
+        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-success" data-testid="current-action-status">Связались</span>
         {{else if eq .Detail.ActionStatus "skipped"}}
-        <span class="badge badge-skipped" data-testid="current-action-status">Пропущен</span>
+        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-warning" data-testid="current-action-status">Пропущен</span>
         {{else}}
-        <span class="badge" data-testid="current-action-status">Не отработан</span>
+        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-default" data-testid="current-action-status">Не отработан</span>
         {{end}}
       </div>
     </div>
     {{if .Detail.NextAccountID}}
-    <a class="btn btn-sm{{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}} btn-next-ready{{end}}" href="/customers/{{derefInt64 .Detail.NextAccountID}}?min_loss={{.MinLossRub}}" data-testid="next-in-queue-link">
+    <a class="btn btn-sm btn-next-link{{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}} btn-next-ready{{end}}" href="/customers/{{derefInt64 .Detail.NextAccountID}}?min_loss={{.MinLossRub}}" data-testid="next-in-queue-link">
       Следующий в очереди →
     </a>
     {{else}}
-    <span class="muted text-sm" data-testid="next-in-queue-empty">Очередь завершена</span>
+    <span class="text-tertiary text-sm" data-testid="next-in-queue-empty">Очередь завершена</span>
     {{end}}
   </div>
 
@@ -255,11 +300,12 @@
   <div class="stack-sm">
     <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
           hx-post="/customers/{{.Detail.AccountID}}/actions"
-          hx-target="#action-panel" hx-swap="outerHTML">
+          hx-target="#action-panel" hx-swap="outerHTML"
+          class="stack-sm" data-testid="contacted-with-note-form">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <input type="hidden" name="status" value="contacted">
       <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-      <button type="submit" class="btn btn-primary btn-lg btn-block"
+      <button type="submit" class="btn btn-primary btn-lg btn-block btn-wrap"
               data-copy-target="draft-text" data-copy-status="copy-status"
               data-testid="copy-and-contacted-btn">
         <span class="spinner htmx-indicator" aria-hidden="true"></span>
@@ -269,7 +315,19 @@
         </svg>
         <span>Скопировать черновик и отметить contacted</span>
       </button>
+
+      <div class="field">
+        <label for="action-note">Заметка к контакту (опционально)</label>
+        <input id="action-note" name="note" type="text" maxlength="1000" placeholder="Например: отправили счёт в тикет">
+      </div>
+
+      <button type="submit" class="btn btn-block" data-testid="mark-contacted-btn">
+        <span class="spinner htmx-indicator" aria-hidden="true"></span>
+        <span>Отметить contacted с заметкой</span>
+      </button>
     </form>
+
+    <hr class="card-section-divider">
 
     <div class="action-secondary-grid">
       <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
@@ -287,59 +345,40 @@
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="status" value="undone">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-        <button type="submit" class="btn btn-sm" data-testid="mark-undone-btn">Отменить отметку (undone)</button>
+        <button type="submit" class="btn btn-sm{{if and (ne .Detail.ActionStatus "contacted") (ne .Detail.ActionStatus "skipped")}} btn-ghost-muted{{end}}" data-testid="mark-undone-btn">Отменить отметку (undone)</button>
       </form>
     </div>
-
-    <hr class="divider">
-
-    <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
-          hx-post="/customers/{{.Detail.AccountID}}/actions"
-          hx-target="#action-panel" hx-swap="outerHTML"
-          class="stack-sm" data-testid="contacted-with-note-form">
-      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-      <input type="hidden" name="status" value="contacted">
-      <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-      <div class="field">
-        <label for="action-note">Заметка к контакту (опционально)</label>
-        <input id="action-note" name="note" type="text" maxlength="1000" placeholder="Например: отправили счёт в тикет">
-      </div>
-      <button type="submit" class="btn btn-sm" data-testid="mark-contacted-btn">
-        <span class="spinner htmx-indicator" aria-hidden="true"></span>
-        <span>Отметить contacted с заметкой</span>
-      </button>
-    </form>
   </div>
   {{end}}
 
-  <hr class="divider">
+  <hr class="card-section-divider">
 
   <div data-testid="action-history">
-    <div class="card-header mb-sm">
+    <div class="card-head-plain mb-sm">
       <h3>История действий</h3>
-      {{if .Detail.ActionLogs}}<span class="badge">{{len .Detail.ActionLogs}}</span>{{end}}
+      {{if .Detail.ActionLogs}}<span class="ant-tag ant-tag-neutral">{{len .Detail.ActionLogs}}</span>{{end}}
     </div>
     {{if .Detail.ActionLogs}}
-    <ol class="activity-list">
+    <ol class="ant-timeline">
       {{range .Detail.ActionLogs}}
-      <li class="activity-item">
-        <div class="activity-head">
-          <span class="badge{{if eq .Status "contacted"}} badge-contacted{{else if eq .Status "skipped"}} badge-skipped{{else if eq .Status "undone"}} badge-undone{{end}}">{{actionStatusRU .Status}}</span>
+      <li class="ant-timeline-item{{if eq .Status "contacted"}} ant-timeline-item-contacted{{else if eq .Status "skipped"}} ant-timeline-item-skipped{{else if eq .Status "undone"}} ant-timeline-item-undone{{end}}">
+        <div class="ant-timeline-head">
+          <span class="ant-timeline-status">{{actionStatusRU .Status}}</span>
           <span class="mono">{{formatDateTimeRU .CreatedAt}}</span>
         </div>
-        <div class="activity-meta">
+        <div class="ant-timeline-meta">
           <span>Оператор: <strong>{{.OperatorID}}</strong></span>
           <span>·</span>
           <span>Риск: <strong>{{.ScoreAtAction}}</strong></span>
         </div>
         {{if .Note}}
-        <div class="activity-note">{{derefStr .Note ""}}</div>
+        <div class="ant-timeline-note">{{derefStr .Note ""}}</div>
         {{end}}
       </li>
       {{end}}
     </ol>
     {{else}}
-    <p class="muted text-sm">Действий по этому клиенту пока нет.</p>
+    <p class="text-tertiary text-sm">Действий по этому клиенту пока нет.</p>
     {{end}}
   </div>
 </section>

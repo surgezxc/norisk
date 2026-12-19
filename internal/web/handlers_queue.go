@@ -47,7 +47,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
 	tab := strings.TrimSpace(q.Get("tab"))
-	if tab != cohort.TabWork && tab != cohort.TabControl && tab != cohort.TabNoScore {
+	if tab != cohort.TabWork && tab != cohort.TabControl && tab != cohort.TabLowRisk && tab != cohort.TabNoScore {
 		tab = cohort.TabWork
 	}
 

@@ -20,6 +20,7 @@ import (
 const (
 	TabWork    = "work"
 	TabControl = "control"
+	TabLowRisk = "low_risk"
 	TabNoScore = "no_score"
 
 	StatusFilterAll       = "all"
@@ -56,7 +57,17 @@ type QueueFilter struct {
 type QueueTabCounts struct {
 	Work    int
 	Control int
+	LowRisk int
 	NoScore int
+}
+
+// QueueSummary provides compact operator progress and exposure metrics for the queue screen.
+type QueueSummary struct {
+	WorkTotal             int
+	WorkPending           int
+	WorkHandled           int
+	WorkExpectedLossMinor int64
+	FirstPendingAccountID *int64
 }
 
 // QueueItem represents one row in the work/control/no_score queue.
@@ -84,6 +95,7 @@ type QueueResult struct {
 	Items      []QueueItem
 	TotalCount int
 	TabCounts  QueueTabCounts
+	Summary    QueueSummary
 	Page       int
 	PageSize   int
 	TotalPages int
@@ -194,10 +206,10 @@ func (s *Service) WithClock(now func() time.Time) *Service {
 	return s
 }
 
-// ListQueue queries paginated queue items for tabs work (work+vip_work), control, or no_score.
+// ListQueue queries paginated queue items for tabs work (work+vip_work), control, low_risk, or no_score.
 func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResult, error) {
 	tab := filter.Tab
-	if tab != TabWork && tab != TabControl && tab != TabNoScore {
+	if tab != TabWork && tab != TabControl && tab != TabLowRisk && tab != TabNoScore {
 		tab = TabWork
 	}
 	status := filter.Status
@@ -231,6 +243,11 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 		return QueueResult{}, err
 	}
 
+	summary, err := queryQueueSummaryTx(ctx, tx, minLoss)
+	if err != nil {
+		return QueueResult{}, err
+	}
+
 	var totalCount int
 	var items []QueueItem
 
@@ -238,6 +255,9 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	case TabNoScore:
 		totalCount = tabCounts.NoScore
 		items, err = queryNoScoreQueueTx(ctx, tx, page, pageSize)
+	case TabLowRisk:
+		totalCount = tabCounts.LowRisk
+		items, err = queryLowRiskQueueTx(ctx, tx, page, pageSize)
 	case TabControl:
 		totalCount = tabCounts.Control
 		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, page, pageSize)
@@ -261,6 +281,7 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 		Items:      items,
 		TotalCount: totalCount,
 		TabCounts:  tabCounts,
+		Summary:    summary,
 		Page:       page,
 		PageSize:   pageSize,
 		TotalPages: totalPages,
@@ -803,12 +824,148 @@ func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueTabC
 
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(1)
+		FROM accounts a
+		WHERE a.erased_at IS NULL
+		  AND a.score_status = 'scored'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM work_assignments wa
+		      WHERE wa.account_id = a.id AND wa.is_active = 1
+		  )
+	`).Scan(&counts.LowRisk); err != nil {
+		return QueueTabCounts{}, fmt.Errorf("count low_risk tab: %w", err)
+	}
+
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(1)
 		FROM accounts
 		WHERE erased_at IS NULL AND score_status = 'no_score'
 	`).Scan(&counts.NoScore); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count no_score tab: %w", err)
 	}
 	return counts, nil
+}
+
+func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueSummary, error) {
+	var s QueueSummary
+	if err := tx.QueryRowContext(ctx, `
+		WITH work_base AS MATERIALIZED (
+			SELECT a.id,
+			       COALESCE(a.expected_loss_minor, wa.expected_loss_minor, 0) AS loss_minor,
+			       COALESCE(
+			           (SELECT CASE al.status
+			                       WHEN 'contacted' THEN 'contacted'
+			                       WHEN 'skipped' THEN 'skipped'
+			                       ELSE 'none'
+			                   END
+			            FROM action_logs al
+			            WHERE al.assignment_id = wa.id
+			            ORDER BY al.created_at DESC, al.id DESC
+			            LIMIT 1),
+			           'none'
+			       ) AS action_status
+			FROM accounts a
+			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+			WHERE a.erased_at IS NULL
+			  AND a.score_status = 'scored'
+			  AND wa.cohort IN ('work', 'vip_work')
+			  AND wa.expected_loss_minor >= ?
+		)
+		SELECT
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN action_status = 'none' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN action_status IN ('contacted', 'skipped') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(loss_minor), 0)
+		FROM work_base
+	`, minLossMinor).Scan(&s.WorkTotal, &s.WorkPending, &s.WorkHandled, &s.WorkExpectedLossMinor); err != nil {
+		return QueueSummary{}, fmt.Errorf("query queue summary: %w", err)
+	}
+
+	var firstID int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT a.id
+		FROM accounts a
+		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+		WHERE a.erased_at IS NULL
+		  AND a.score_status = 'scored'
+		  AND wa.cohort IN ('work', 'vip_work')
+		  AND wa.expected_loss_minor >= ?
+		  AND COALESCE(
+		      (SELECT CASE al.status
+		                  WHEN 'contacted' THEN 'contacted'
+		                  WHEN 'skipped' THEN 'skipped'
+		                  ELSE 'none'
+		              END
+		       FROM action_logs al
+		       WHERE al.assignment_id = wa.id
+		       ORDER BY al.created_at DESC, al.id DESC
+		       LIMIT 1),
+		      'none'
+		  ) = 'none'
+		ORDER BY a.expected_loss_minor DESC,
+		         a.risk_score DESC,
+		         a.external_id ASC
+		LIMIT 1
+	`, minLossMinor).Scan(&firstID)
+	if err == nil {
+		s.FirstPendingAccountID = &firstID
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return QueueSummary{}, fmt.Errorf("query first pending account: %w", err)
+	}
+
+	return s, nil
+}
+
+func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, page, pageSize int) ([]QueueItem, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
+		       a.score_status, a.risk_score, a.expected_loss_minor, a.risk_reason, a.updated_at
+		FROM accounts a
+		WHERE a.erased_at IS NULL
+		  AND a.score_status = 'scored'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM work_assignments wa
+		      WHERE wa.account_id = a.id AND wa.is_active = 1
+		  )
+		ORDER BY COALESCE(a.risk_score, -1) DESC,
+		         COALESCE(a.expected_loss_minor, 0) DESC,
+		         a.external_id ASC
+		LIMIT ? OFFSET ?
+	`, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, fmt.Errorf("query low_risk queue: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]QueueItem, 0)
+	for rows.Next() {
+		var (
+			item        QueueItem
+			displayName sql.NullString
+			email       sql.NullString
+			riskScore   sql.NullInt64
+			expLoss     sql.NullInt64
+			updatedStr  string
+		)
+		if err := rows.Scan(
+			&item.AccountID, &item.ExternalID, &displayName, &email, &item.Currency,
+			&item.ScoreStatus, &riskScore, &expLoss, &item.RiskReason, &updatedStr,
+		); err != nil {
+			return nil, fmt.Errorf("scan low_risk row: %w", err)
+		}
+		item.DisplayName = nullStringPtr(displayName)
+		item.Email = nullStringPtr(email)
+		item.RiskScore = nullIntPtr(riskScore)
+		item.ExpectedLossMinor = nullInt64Ptr(expLoss)
+		item.Cohort = "low_risk"
+		item.ActionStatus = domain.ContactStatusNone
+		ut, err := domain.ParseUTC(updatedStr)
+		if err != nil {
+			return nil, err
+		}
+		item.UpdatedAt = ut
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statusFilter string) (int, error) {

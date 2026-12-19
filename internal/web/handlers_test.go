@@ -251,7 +251,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 	for _, want := range []string{
 		`id="import-result"`,
 		"01.12.2026",
-		"work — 2, control — 1",
+		"work — 7, control — 3",
 		"Шаг 1 выполнен",
 		`href="/queue"`,
 		`hx-swap-oob="outerHTML"`,
@@ -267,19 +267,19 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Fatalf("GET / after import: status=%d location=%q, want 303 /queue", idxRec.Code, idxRec.Header().Get("Location"))
 	}
 
-	// 5. Queue tabs: work, control (strictly read-only), no_score.
+	// 5. Queue tabs: work, control (strictly read-only), low_risk (read-only), no_score.
 	qWork := getPage(t, srv, cookie, "/queue", false, "")
 	if qWork.Code != http.StatusOK {
 		t.Fatalf("GET /queue status = %d, want 200", qWork.Code)
 	}
 	qWorkHTML := qWork.Body.String()
-	for _, want := range []string{"ООО Альфа", "3 750,00 ₽", "Эпсилон", "3 380,00 ₽", "Пропустить"} {
+	for _, want := range []string{"ООО «СеверЛогистик»", "24 460,00 ₽", "АО «ТехноПромСнаб»", "17 335,00 ₽", "Пропустить"} {
 		if !strings.Contains(qWorkHTML, want) {
 			t.Errorf("GET /queue (work) missing %q", want)
 		}
 	}
-	if strings.Contains(qWorkHTML, "ИП Бета") {
-		t.Error("control customer acc_102 must not appear in work tab")
+	if strings.Contains(qWorkHTML, "ООО «ФинУчёт Онлайн»") {
+		t.Error("control customer demo_003 must not appear in work tab")
 	}
 
 	// HTMX fragment for control tab must NOT include <!DOCTYPE html> or action buttons.
@@ -291,45 +291,54 @@ func TestDemoFullLifecycle(t *testing.T) {
 	if strings.Contains(qCtrlHTML, "<!DOCTYPE html>") {
 		t.Error("HTMX queue-table partial must not wrap full HTML layout")
 	}
-	if !strings.Contains(qCtrlHTML, "ИП Бета") || !strings.Contains(qCtrlHTML, "1 050,00 ₽") {
-		t.Error("control tab missing acc_102 expected data")
+	if !strings.Contains(qCtrlHTML, "ООО «ФинУчёт Онлайн»") || !strings.Contains(qCtrlHTML, "9 000,00 ₽") {
+		t.Error("control tab missing demo_003 expected data")
 	}
 	if strings.Contains(qCtrlHTML, "/actions") || strings.Contains(qCtrlHTML, "Пропустить") {
 		t.Error("control tab must be strictly read-only without action buttons")
 	}
 
-	qNoScore := getPage(t, srv, cookie, "/queue?tab=no_score", true, "queue-table")
-	if qNoScore.Code != http.StatusOK || !strings.Contains(qNoScore.Body.String(), "Дельта") {
-		t.Fatalf("no_score tab missing acc_104; status=%d", qNoScore.Code)
+	// Low-risk tab shows scored accounts below high-risk threshold (read-only).
+	qLow := getPage(t, srv, cookie, "/queue?tab=low_risk", true, "queue-table")
+	if qLow.Code != http.StatusOK || !strings.Contains(qLow.Body.String(), "ООО «СибСтрой»") {
+		t.Fatalf("low_risk tab missing demo_011; status=%d", qLow.Code)
+	}
+	if strings.Contains(qLow.Body.String(), "/actions") || strings.Contains(qLow.Body.String(), "Пропустить") {
+		t.Error("low_risk tab must be read-only without action buttons")
 	}
 
-	// 6. Customer card + actions: contacted -> undone -> contacted on acc_101, quick skipped on acc_105.
-	acc101ID := lookupAccountID(t, srv.db, "acc_101")
-	acc105ID := lookupAccountID(t, srv.db, "acc_105")
+	qNoScore := getPage(t, srv, cookie, "/queue?tab=no_score", true, "queue-table")
+	if qNoScore.Code != http.StatusOK || !strings.Contains(qNoScore.Body.String(), "ООО «АрхивПроект»") {
+		t.Fatalf("no_score tab missing demo_039; status=%d", qNoScore.Code)
+	}
 
-	cardRec := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d", acc101ID), false, "")
+	// 6. Customer card + actions: contacted -> undone -> contacted on demo_001, quick skipped on demo_002.
+	acc001ID := lookupAccountID(t, srv.db, "demo_001")
+	acc002ID := lookupAccountID(t, srv.db, "demo_002")
+
+	cardRec := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d", acc001ID), false, "")
 	if cardRec.Code != http.StatusOK {
-		t.Fatalf("GET /customers/%d status = %d, want 200", acc101ID, cardRec.Code)
+		t.Fatalf("GET /customers/%d status = %d, want 200", acc001ID, cardRec.Code)
 	}
 	cardHTML := cardRec.Body.String()
 	for _, want := range []string{
-		"ООО Альфа",
-		"75 / 100",
-		"3 750,00 ₽",
-		"VPS Pro",
-		"Здравствуйте, ООО Альфа!",
+		"ООО «СеверЛогистик»",
+		"74 / 100",
+		"24 460,00 ₽",
+		"Dedicated Xeon E",
+		"Здравствуйте, ООО «СеверЛогистик»!",
 		`data-copy-target="draft-text"`,
-		fmt.Sprintf(`/customers/%d?min_loss=0`, acc105ID),
+		fmt.Sprintf(`/customers/%d?min_loss=0`, acc002ID),
 		`name="confirm"`,
 	} {
 		if !strings.Contains(cardHTML, want) {
-			t.Errorf("customer card acc_101 missing %q", want)
+			t.Errorf("customer card demo_001 missing %q", want)
 		}
 	}
 
 	// Mark contacted with note (verify note is NOT leaked to server logs).
 	const secretNote = "Личная заметка оператора: перезвонить Ивану"
-	act1 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc101ID), url.Values{
+	act1 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc001ID), url.Values{
 		"status": {"contacted"},
 		"note":   {secretNote},
 	}, true, "action-panel")
@@ -338,37 +347,37 @@ func TestDemoFullLifecycle(t *testing.T) {
 	}
 
 	// Mark undone -> returns to pending.
-	act2 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc101ID), url.Values{
+	act2 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc001ID), url.Values{
 		"status": {"undone"},
 	}, true, "action-panel")
 	if act2.Code != http.StatusOK || !strings.Contains(act2.Body.String(), "Не отработан") {
 		t.Fatalf("action undone failed: status=%d body=%s", act2.Code, act2.Body.String())
 	}
 
-	// Mark contacted again so snapshot_2 attributes acc_101 as contacted.
-	act3 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc101ID), url.Values{
+	// Mark contacted again so snapshot_2 attributes demo_001 as contacted.
+	act3 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc001ID), url.Values{
 		"status": {"contacted"},
 	}, true, "action-panel")
 	if act3.Code != http.StatusOK || !strings.Contains(act3.Body.String(), "Связались") {
 		t.Fatalf("second action contacted failed: status=%d", act3.Code)
 	}
 
-	// Quick skip on acc_105 from queue returns updated queue-row fragment.
-	skipRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc105ID), url.Values{
+	// Quick skip on demo_002 from queue returns updated queue-row fragment.
+	skipRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc002ID), url.Values{
 		"status": {"skipped"},
 		"source": {"queue"},
 		"tab":    {"work"},
-	}, true, fmt.Sprintf("queue-row-%d", acc105ID))
+	}, true, fmt.Sprintf("queue-row-%d", acc002ID))
 	if skipRec.Code != http.StatusOK {
 		t.Fatalf("quick skip status = %d, want 200; body=%s", skipRec.Code, skipRec.Body.String())
 	}
-	if !strings.Contains(skipRec.Body.String(), fmt.Sprintf(`id="queue-row-%d"`, acc105ID)) || !strings.Contains(skipRec.Body.String(), "Пропущен") {
+	if !strings.Contains(skipRec.Body.String(), fmt.Sprintf(`id="queue-row-%d"`, acc002ID)) || !strings.Contains(skipRec.Body.String(), "Пропущен") {
 		t.Errorf("quick skip response did not return updated queue row: %s", skipRec.Body.String())
 	}
 
 	// Verify server logs never captured customer PII or action note.
 	logs := logBuf.String()
-	for _, pii := range []string{"alpha@example.test", "ООО Альфа", secretNote} {
+	for _, pii := range []string{"it@severlog.example.test", "ООО «СеверЛогистик»", secretNote} {
 		if strings.Contains(logs, pii) {
 			t.Errorf("server logs leaked PII %q", pii)
 		}
@@ -379,11 +388,11 @@ func TestDemoFullLifecycle(t *testing.T) {
 	if step2Rec.Code != http.StatusOK {
 		t.Fatalf("POST /demo/load step=2 status = %d, want 200; body=%s", step2Rec.Code, step2Rec.Body.String())
 	}
-	if !strings.Contains(step2Rec.Body.String(), "продлено — <strong>2</strong>, ушло — <strong>2</strong>") {
+	if !strings.Contains(step2Rec.Body.String(), "08.12.2026") || !strings.Contains(step2Rec.Body.String(), "Новые назначения: work — 0, control — 0") {
 		t.Errorf("step=2 summary mismatch: %s", step2Rec.Body.String())
 	}
 
-	// 8. Report matches expected.json numbers (work ITT vs control + work breakdown + low sample warning).
+	// 8. Report matches enriched demo expectations (work ITT vs control + work breakdown + low sample warning).
 	repRec := getPage(t, srv, cookie, "/report?window=30&min_loss=0", false, "")
 	if repRec.Code != http.StatusOK {
 		t.Fatalf("GET /report status = %d, want 200", repRec.Code)
@@ -392,11 +401,12 @@ func TestDemoFullLifecycle(t *testing.T) {
 	for _, want := range []string{
 		`data-testid="low-sample-warning"`,
 		"менее 20 клиентов с исходами",
-		"9 000,00 ₽", // work ITT renewed revenue
-		"5 000,00 ₽", // contacted renewed revenue
-		"4 000,00 ₽", // skipped renewed revenue (acc_105 mixed)
-		"50.0%",      // work ITT renewed/resolved (1/2)
-		"+50.0 п.п.", // delta work (50%) - control (0%)
+		"67 100,00 ₽", // work ITT renewed revenue
+		"37 000,00 ₽", // contacted renewed revenue (demo_001)
+		"14 500,00 ₽", // skipped renewed revenue (demo_002 mixed)
+		"66.7%",       // work ITT renewed/resolved (4/6)
+		"33.3%",       // control renewed/resolved (1/3)
+		"+33.3 п.п.",  // delta work (66.7%) - control (33.3%)
 	} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report missing %q", want)

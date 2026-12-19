@@ -577,3 +577,44 @@ func TestGetCustomerDetail_ActionLogsLimit200(t *testing.T) {
 		t.Errorf("oldest returned log note = %v, want note-006", detail.ActionLogs[199].Note)
 	}
 }
+
+func TestListQueueLowRiskTab(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 30, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db)
+
+	f, err := os.Open(fixturePath("snapshot_1.csv"))
+	if err != nil {
+		t.Fatalf("open snapshot_1.csv: %v", err)
+	}
+	defer f.Close()
+
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: f,
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snapshot_1.csv: %v", err)
+	}
+
+	qLow, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabLowRisk})
+	if err != nil {
+		t.Fatalf("ListQueue(low_risk): %v", err)
+	}
+	if qLow.TabCounts.LowRisk != 1 {
+		t.Fatalf("TabCounts.LowRisk = %d, want 1", qLow.TabCounts.LowRisk)
+	}
+	if len(qLow.Items) != 1 || qLow.Items[0].ExternalID != "acc_103" {
+		t.Fatalf("low_risk items = %+v, want [acc_103]", qLow.Items)
+	}
+	if qLow.Items[0].RiskScore == nil || *qLow.Items[0].RiskScore != 28 {
+		t.Errorf("acc_103 risk_score = %v, want 28", qLow.Items[0].RiskScore)
+	}
+	if qLow.Summary.WorkTotal != 2 || qLow.Summary.WorkPending != 2 || qLow.Summary.WorkHandled != 0 {
+		t.Errorf("unexpected summary: %+v", qLow.Summary)
+	}
+	if qLow.Summary.FirstPendingAccountID == nil {
+		t.Error("expected non-nil FirstPendingAccountID")
+	}
+}

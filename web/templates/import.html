@@ -1,125 +1,61 @@
 {{define "content"}}
-<div class="stack">
+<div class="ant-page-header">
+  <div class="ant-page-header-row">
+    <div class="ant-page-header-main">
+      <h1>Импорт снимка</h1>
+      <p class="page-subtitle">
+        {{if .DemoMode}}
+        Пройдите полный цикл удержания на синтетических снимках: расчёт риска, A/B-сплит, фиксация контактов и сравнение продлений.
+        {{else}}
+        Загрузите выгрузку клиентов и услуг из BILLmanager или CSV для расчёта риска оттока и фиксации событий продления.
+        {{end}}
+      </p>
+    </div>
+    <a class="btn" href="/demo/template.csv" data-testid="download-template-link">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3.5v9"/>
+        <path d="m6.5 9.5 3.5 3.5 3.5-3.5"/>
+        <path d="M4 15.5h12"/>
+      </svg>
+      <span>Скачать шаблон CSV</span>
+    </a>
+  </div>
+</div>
+
+<div class="ant-page-body">
+  {{if .DemoMode}}
+  {{template "demo_card" .}}
+  {{else}}
   <section class="card">
-    <div class="page-header">
-      <div>
-        <h1>Импорт снимка</h1>
-        <p class="page-subtitle">
-          {{if .DemoMode}}
-          Пройдите полный цикл удержания на синтетических снимках: расчёт риска, A/B-сплит, фиксация контактов и сравнение продлений.
-          {{else}}
-          Загрузите выгрузку клиентов и услуг из BILLmanager или CSV для расчёта риска оттока и фиксации событий продления.
-          {{end}}
-        </p>
-      </div>
-      <a class="btn btn-sm" href="/demo/template.csv" data-testid="download-template-link">
-        <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M10 3.5v9"/>
-          <path d="m6.5 9.5 3.5 3.5 3.5-3.5"/>
-          <path d="M4 15.5h12"/>
-        </svg>
-        <span>Скачать шаблон CSV</span>
-      </a>
-    </div>
-
-    {{if .DemoMode}}
-    <ol class="stepper" aria-label="Маршрут демо-сценария">
-      <li class="step-card">
-        <span class="step-num">1</span>
-        <span class="step-title">День 1 · Стартовый срез</span>
-        <span class="step-desc">Загрузите снимок 1: клиенты получат скор риска и распределятся в work / control.</span>
-      </li>
-      <li class="step-card">
-        <span class="step-num">2</span>
-        <span class="step-title">Отработать очередь</span>
-        <span class="step-desc">Откройте <a href="/queue">Очередь</a>, скопируйте черновик и отметьте <code>contacted</code> / <code>skipped</code>.</span>
-      </li>
-      <li class="step-card">
-        <span class="step-num">3</span>
-        <span class="step-title">День 8 · Второй срез</span>
-        <span class="step-desc">Загрузите снимок 2: система рассчитает diff услуг (продления и уходы).</span>
-      </li>
-      <li class="step-card">
-        <span class="step-num">4</span>
-        <span class="step-title">Открыть A/B-отчёт</span>
-        <span class="step-desc">Перейдите в <a href="/report">Отчёт</a>, чтобы сравнить долю продлений <code>work (ITT)</code> vs <code>control</code>.</span>
-      </li>
-    </ol>
-
-    <div class="alert-warn mb-md" role="status" data-testid="demo-upload-disabled">
-      <div class="alert-title">
-        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
-          <path d="M10 7.2v3.6"/>
-          <path d="M10 13.6h.01"/>
-        </svg>
-        <span>152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена.</span>
-      </div>
-      <p>Не загружайте реальные персональные данные в публичный стенд — используйте встроенные синтетические снимки ниже.</p>
-    </div>
-
-    <div class="demo-controls-bar" data-testid="demo-controls">
-      <div class="actions-row">
-        <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <input type="hidden" name="step" value="1">
-          <button type="submit" class="btn btn-primary" data-testid="demo-load-step-1">
-            <span class="spinner htmx-indicator" aria-hidden="true"></span>
-            <span>1. Загрузить демо-снимок 1 (День 1)</span>
-          </button>
-        </form>
-
-        <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <input type="hidden" name="step" value="2">
-          <button type="submit" class="btn btn-secondary-accent" data-testid="demo-load-step-2">
-            <span class="spinner htmx-indicator" aria-hidden="true"></span>
-            <span>2. Загрузить демо-снимок 2 (День 8)</span>
-          </button>
-        </form>
-      </div>
-
-      <div class="actions-row">
-        <form method="post" action="/demo/reset" hx-post="/demo/reset" hx-target="#import-result" hx-swap="outerHTML">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <button type="submit" class="btn btn-danger-outline" data-testid="demo-reset">
-            <span class="spinner htmx-indicator" aria-hidden="true"></span>
-            <span>Сбросить демо</span>
-          </button>
-        </form>
-      </div>
-    </div>
-    {{else}}
     <form method="post" action="/import" enctype="multipart/form-data"
           hx-post="/import" hx-encoding="multipart/form-data" hx-target="#import-result" hx-swap="outerHTML"
-          data-testid="csv-upload-form">
+          class="stack" data-testid="csv-upload-form">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
       <div class="field">
         <label for="csv-file">CSV-файл выгрузки</label>
-        <div class="file-dropzone" data-dropzone="true">
-          <div class="file-dropzone-head">
-            <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M6 2.5h5.5L15.5 6.5V16a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 16V4A1.5 1.5 0 0 1 6 2.5Z"/>
-              <path d="M11.5 2.5v4h4"/>
-            </svg>
-            <span>Выберите файл или перетащите CSV сюда</span>
-          </div>
+        <div class="ant-upload-dragger" data-dropzone="true">
+          <svg class="ant-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 16V4"/>
+            <path d="m7.5 8.5 4.5-4.5 4.5 4.5"/>
+            <path d="M4 16.5v1.8A1.7 1.7 0 0 0 5.7 20h12.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
+          </svg>
+          <div class="ant-upload-title">Выберите файл или перетащите CSV сюда</div>
           <span id="csv-file-hint" class="field-hint">
             Кодировка UTF-8 или Windows-1251, разделитель <code>,</code> или <code>;</code>, до 20 МБ и 100 000 строк.
           </span>
-          <input id="csv-file" name="file" type="file" accept=".csv,text/csv" aria-describedby="csv-file-hint" data-file-meta="csv-file-meta" required>
+          <input id="csv-file" name="file" type="file" accept=".csv,text/csv" aria-describedby="csv-file-hint" data-file-meta="csv-file-meta" class="ant-upload-input" required>
           <div id="csv-file-meta" class="file-selected-meta" aria-live="polite"></div>
         </div>
       </div>
 
       <div class="inline-form">
-        <div class="field">
+        <div class="field field-inline-sm">
           <label for="as-of">Дата среза (опционально)</label>
           <input id="as-of" name="as_of" type="date">
         </div>
 
-        <div class="field">
+        <div class="field field-inline-sm">
           <label for="price-unit">Единицы цены и баланса</label>
           <select id="price-unit" name="unit">
             <option value="rub" selected>Рубли (по умолчанию)</option>
@@ -133,16 +69,137 @@
         </button>
       </div>
     </form>
-    {{end}}
   </section>
+  {{end}}
 
   {{template "import_result" .ImportResult}}
 
   {{template "runs_history" .}}
+
+  <details class="help-disclosure">
+    <summary class="help-disclosure-summary">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="M10 9v4.5"/>
+        <path d="M10 6.5h.01"/>
+      </svg>
+      <span>Справка по колонкам CSV и выгрузке из BILLmanager</span>
+    </summary>
+    <div class="help-disclosure-body">
+      <div class="help-grid">
+        <div>
+          <h3>Обязательные колонки</h3>
+          <ul class="help-list">
+            <li><code>account_id</code> — постоянный идентификатор клиента в биллинге.</li>
+            <li><code>service_id</code> — уникальный идентификатор услуги.</li>
+            <li><code>service_status</code> — <code>active</code>, <code>suspended</code>, <code>cancelled</code> или <code>deleted</code>.</li>
+            <li><code>price</code> — стоимость ближайшего платежа (рубли или копейки, задаётся переключателем).</li>
+            <li><code>expires_at</code> — дата окончания оплаченного периода (<code>ГГГГ-ММ-ДД</code>).</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Рекомендуемые колонки и защита</h3>
+          <ul class="help-list">
+            <li><code>account_name</code>, <code>email</code>, <code>balance</code>, <code>plan_name</code>, <code>payment_term</code>, <code>auto_prolong</code> — усиливают точность скоринга и черновика обращения.</li>
+            <li>Нехватка обязательных полей не превращается в <code>0</code>: клиент получает явный статус «Нет оценки».</li>
+            <li>Если в новом снимке пропало более 20% активных услуг, импорт остановится и попросит подтверждение.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </details>
 </div>
 {{end}}
 
+{{define "demo_card"}}
+<section id="demo-card" class="card card-compact demo-card"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
+  <ol class="ant-steps" aria-label="Маршрут демо-сценария">
+    <li class="ant-step{{if ge .DemoStage 1}} is-done{{else}} is-current{{end}}">
+      <span class="ant-step-icon" aria-hidden="true">
+        {{if ge .DemoStage 1}}
+        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
+        {{else}}1{{end}}
+      </span>
+      <div class="ant-step-content">
+        <div class="ant-step-title">День 1 · Срез 1</div>
+        <p class="ant-step-desc">Расчёт риска и A/B-сплит work / control.</p>
+      </div>
+    </li>
+    <li class="ant-step{{if gt .DemoActionsCount 0}} is-done{{else if eq .DemoStage 1}} is-current{{end}}">
+      <span class="ant-step-icon" aria-hidden="true">
+        {{if gt .DemoActionsCount 0}}
+        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
+        {{else}}2{{end}}
+      </span>
+      <div class="ant-step-content">
+        <div class="ant-step-title">Очередь</div>
+        <p class="ant-step-desc">В <a href="/queue">Очереди</a> отметьте <code>contacted</code> / <code>skipped</code>{{if gt .DemoActionsCount 0}} ({{.DemoActionsCount}}){{end}}.</p>
+      </div>
+    </li>
+    <li class="ant-step{{if ge .DemoStage 2}} is-done{{else if and (eq .DemoStage 1) (gt .DemoActionsCount 0)}} is-current{{end}}">
+      <span class="ant-step-icon" aria-hidden="true">
+        {{if ge .DemoStage 2}}
+        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
+        {{else}}3{{end}}
+      </span>
+      <div class="ant-step-content">
+        <div class="ant-step-title">День 8 · Срез 2</div>
+        <p class="ant-step-desc">Сравнение услуг: продления и уходы.</p>
+      </div>
+    </li>
+    <li class="ant-step{{if ge .DemoStage 2}} is-current{{end}}">
+      <span class="ant-step-icon" aria-hidden="true">4</span>
+      <div class="ant-step-content">
+        <div class="ant-step-title">A/B-отчёт</div>
+        <p class="ant-step-desc">В <a href="/report">Отчёте</a> сравните <code>work (ITT)</code> vs <code>control</code>.</p>
+      </div>
+    </li>
+  </ol>
+
+  <div class="demo-policy-note" role="status" data-testid="demo-upload-disabled">
+    <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="4" y="9" width="12" height="8" rx="2"/>
+      <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+    </svg>
+    <span>152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена. Используйте встроенные синтетические снимки ниже.</span>
+  </div>
+
+  <div class="demo-controls-bar" data-testid="demo-controls">
+    <div class="actions-row">
+      <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="step" value="1">
+        <button type="submit" class="btn{{if eq .DemoStage 0}} btn-primary{{end}}" data-testid="demo-load-step-1">
+          <span class="spinner htmx-indicator" aria-hidden="true"></span>
+          <span>1. Загрузить демо-снимок 1 (День 1)</span>
+        </button>
+      </form>
+
+      <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <input type="hidden" name="step" value="2">
+        <button type="submit" class="btn{{if eq .DemoStage 1}} btn-primary{{end}}" data-testid="demo-load-step-2">
+          <span class="spinner htmx-indicator" aria-hidden="true"></span>
+          <span>2. Загрузить демо-снимок 2 (День 8)</span>
+        </button>
+      </form>
+    </div>
+
+    <div class="demo-reset-slot">
+      <form method="post" action="/demo/reset" hx-post="/demo/reset" hx-target="#import-result" hx-swap="outerHTML">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <button type="submit" class="btn btn-danger-outline" data-testid="demo-reset">
+          <span class="spinner htmx-indicator" aria-hidden="true"></span>
+          <span>Сбросить демо</span>
+        </button>
+      </form>
+    </div>
+  </div>
+</section>
+{{end}}
+
 {{define "import_htmx"}}
+{{if .DemoMode}}{{template "demo_card" .}}{{end}}
 {{template "import_result" .ImportResult}}
 {{template "runs_history" .}}
 {{end}}
@@ -164,7 +221,7 @@
       <span>События diff: продлено — <strong>{{.RenewedEvents}}</strong>, ушло — <strong>{{.ChurnedEvents}}</strong>.</span>
     </p>
     {{if .NextStepHint}}
-    <p>{{.NextStepHint}}</p>
+    <p class="muted">{{.NextStepHint}}</p>
     {{end}}
     <div class="actions-row mt-sm">
       <a class="btn btn-primary btn-sm" href="/queue" data-testid="import-go-queue">Перейти в очередь →</a>
@@ -215,22 +272,36 @@
   </section>
   {{else if eq .Kind "error"}}
   <section class="alert-error" role="alert" data-testid="import-error">
-    <div class="alert-title">Ошибка импорта</div>
+    <div class="alert-title">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="m7.5 7.5 5 5"/>
+        <path d="m12.5 7.5-5 5"/>
+      </svg>
+      <span>Ошибка импорта</span>
+    </div>
     <p>{{.Message}}</p>
   </section>
   {{else if eq .Kind "info"}}
   <section class="alert-info" role="status" data-testid="import-info">
-    <p>{{.Message}}</p>
+    <div class="alert-inline-main">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="M10 9v4.5"/>
+        <path d="M10 6.5h.01"/>
+      </svg>
+      <span>{{.Message}}</span>
+    </div>
   </section>
   {{end}}
 </div>
 {{end}}
 
 {{define "runs_history"}}
-<section id="runs-history" class="card" data-testid="runs-history"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
-  <div class="card-header">
+<section id="runs-history" class="card card-table" data-testid="runs-history"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
+  <div class="card-head">
     <h2>История последних прогонов</h2>
-    {{if .Runs}}<span class="badge">{{len .Runs}} последних</span>{{end}}
+    {{if .Runs}}<span class="ant-tag ant-tag-neutral">{{len .Runs}} последних</span>{{end}}
   </div>
   {{if .Runs}}
   <div tabindex="0" role="region" aria-label="История последних прогонов импорта" class="table-wrapper">
@@ -252,9 +323,11 @@
         {{range .Runs}}
         <tr>
           <td class="mono">#{{.ID}}</td>
-          <td><span class="badge">{{runSourceRU .Source}}</span></td>
+          <td><span class="ant-tag ant-tag-neutral">{{runSourceRU .Source}}</span></td>
           <td class="mono">{{formatDateRU .AsOf}}</td>
-          <td><span class="badge badge-run-{{.Status}}">{{runStatusRU .Status}}</span></td>
+          <td>
+            <span class="ant-status-dot{{if eq .Status "completed"}} ant-status-dot-success{{else if eq .Status "awaiting_confirm"}} ant-status-dot-warning{{else if or (eq .Status "rejected") (eq .Status "failed")}} ant-status-dot-error{{else}} ant-status-dot-default{{end}}">{{runStatusRU .Status}}</span>
+          </td>
           <td class="num">{{.AccountsTotal}}</td>
           <td class="num">{{.ScoredCount}}</td>
           <td class="num">{{.NoScoreCount}}</td>
@@ -267,6 +340,13 @@
   </div>
   {{else}}
   <div class="empty-state" data-testid="runs-empty">
+    <div class="empty-state-icon" aria-hidden="true">
+      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 14.5v-9Z"/>
+        <path d="M7.5 9h5"/>
+        <path d="M7.5 12h3"/>
+      </svg>
+    </div>
     <div class="empty-state-title">Загруженных снимков пока нет</div>
     <p class="empty-state-desc">
       {{if .DemoMode}}Нажмите «1. Загрузить демо-снимок 1 (День 1)» выше, чтобы сформировать первую очередь приоритетов.{{else}}Загрузите первую CSV-выгрузку из биллинга или скачайте шаблон CSV для проверки формата колонок.{{end}}

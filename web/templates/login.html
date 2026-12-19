@@ -1,44 +1,50 @@
 {{define "content"}}
 <div class="auth-shell">
-  <section class="card auth-card">
-    <div class="auth-brand">
+  <div class="auth-header">
+    <div class="auth-brand-row">
       <span class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
           <path d="M7.2 10.2 9.1 12l3.8-4"/>
         </svg>
       </span>
-      <div>
-        <div class="auth-brand-title">
-          <span>NoRisk</span>
-          {{if .DemoMode}}<span class="demo-pill">DEMO</span>{{end}}
-        </div>
-        <div class="auth-brand-sub">Анализатор рисков оттока · On-prem</div>
-      </div>
+      <span class="auth-brand-name">NoRisk</span>
+      {{if .DemoMode}}<span class="ant-tag ant-tag-warning">DEMO</span>{{end}}
     </div>
+    <p class="auth-brand-sub">Анализатор рисков оттока · On-prem</p>
+  </div>
 
+  <section class="card auth-card">
     <h1>Вход в рабочую панель</h1>
 
     {{if .Error}}
-    <div class="alert-error mb-md" role="alert">{{.Error}}</div>
+    <div class="alert-error" role="alert">{{.Error}}</div>
     {{end}}
 
     {{if .DemoMode}}
-    <div class="auth-demo-box" role="status">
-      <strong>Войти в демо в 1 клик</strong>
-      Демо-режим активен — пароль не требуется. Работа идёт на встроенных синтетических снимках без реальных ПДн.
+    <div class="alert-info" role="status">
+      <div class="alert-title">
+        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5"/>
+          <path d="M10 9v4.5"/>
+          <path d="M10 6.5h.01"/>
+        </svg>
+        <span>Войти в демо в 1 клик</span>
+      </div>
+      <p class="muted text-sm">Демо-режим активен — пароль не требуется. Работа идёт на встроенных синтетических снимках без реальных ПДн.</p>
     </div>
-    <form method="post" action="/login">
+
+    <form method="post" action="/login" class="auth-form">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <div class="field">
         <label for="operator_name">Имя оператора</label>
         <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{if .OperatorInput}}{{.OperatorInput}}{{else}}Демо-оператор{{end}}" required autocomplete="username">
       </div>
-      <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm">Войти в демо</button>
+      <button type="submit" class="btn btn-primary btn-lg btn-block">Войти в демо</button>
     </form>
     {{else}}
-    <p class="muted text-sm mb-md">Введите имя оператора для журнала контактов и пароль экземпляра.</p>
-    <form method="post" action="/login">
+    <p class="text-tertiary">Введите имя оператора для журнала контактов и пароль экземпляра.</p>
+    <form method="post" action="/login" class="auth-form">
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <div class="field">
         <label for="operator_name">Имя оператора</label>
@@ -51,17 +57,17 @@
           <button type="button" class="input-action-btn" data-toggle-password="password" aria-pressed="false" aria-label="Показать пароль">Показать</button>
         </div>
       </div>
-      <button type="submit" class="btn btn-primary btn-lg btn-block mt-sm">Войти в панель</button>
+      <button type="submit" class="btn btn-primary btn-lg btn-block">Войти в панель</button>
     </form>
     {{end}}
-
-    <div class="auth-footnote">
-      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="4" y="9" width="12" height="8" rx="2"/>
-        <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
-      </svg>
-      <span>Локальный контур 152-ФЗ · данные не покидают ваш сервер</span>
-    </div>
   </section>
+
+  <div class="auth-footnote">
+    <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="4" y="9" width="12" height="8" rx="2"/>
+      <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+    </svg>
+    <span>Локальный контур 152-ФЗ · данные не покидают ваш сервер</span>
+  </div>
 </div>
 {{end}}

@@ -1,7 +1,51 @@
 account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong
-acc_101,srv_1001,ООО Альфа,alpha@example.test,0.00,VPS Pro,5000.00,month,active,2026-11-01,2026-12-04,0
-acc_102,srv_1002,ИП Бета,beta@example.test,1000.00,VPS Start,2000.00,month,suspended,2025-01-01,2026-12-10,1
-acc_103,srv_1003,Гамма,gamma@example.test,,Dedicated Lite,3000.00,month,active,,2026-12-06,
-acc_104,srv_1004,Дельта,delta@example.test,0.00,Shared S,1000.00,month,deleted,2025-02-01,2026-11-20,0
-acc_105,srv_1005a,Эпсилон,epsilon@example.test,0.00,VPS Cluster,4000.00,month,active,2025-05-01,2026-12-03,0
-acc_105,srv_1005b,Эпсилон,epsilon@example.test,0.00,Backup 1TB,1000.00,month,active,2025-05-01,2026-12-07,0
+demo_001,ds_001a,ООО «СеверЛогистик»,it@severlog.example.test,0.00,Dedicated Xeon E,25000.00,month,active,2025-03-15,2026-12-03,0
+demo_001,ds_001b,ООО «СеверЛогистик»,it@severlog.example.test,0.00,S3 Backup 10TB,12000.00,month,active,2025-03-15,2026-12-05,0
+demo_002,ds_002a,АО «ТехноПромСнаб»,ops@tehnoprom.example.test,0.00,Cloud K8s Cluster,14500.00,month,suspended,2026-10-15,2026-12-02,0
+demo_002,ds_002b,АО «ТехноПромСнаб»,ops@tehnoprom.example.test,0.00,Managed DB PG,4500.00,month,active,2026-10-15,2026-12-06,0
+demo_003,ds_003a,ООО «ФинУчёт Онлайн»,billing@finuchet.example.test,0.00,1С-сервер Про,12000.00,month,active,2026-11-01,2026-12-04,0
+demo_004,ds_004a,ООО «МаркетПлюс»,admin@marketplus.example.test,0.00,VPS HighLoad,9500.00,month,active,2026-11-05,2026-12-03,0
+demo_005,ds_005a,ООО «Вектор-Мед»,it@vectormed.example.test,0.00,VPS Pro,5000.00,month,active,2026-11-01,2026-12-04,0
+demo_006,ds_006a,ИП Соколов А.В.,sokolov@ip-sokolov.example.test,1400.00,VPS Business,2800.00,month,suspended,2025-01-10,2026-12-10,1
+demo_007,ds_007a,Студия «ПиксельКрафт»,dev@pixelcraft.example.test,0.00,VPS Dev Team,4200.00,month,suspended,2025-06-20,2026-12-05,0
+demo_008,ds_008a,ООО «АгроТрейд Юг»,support@agrotrade.example.test,0.00,Почтовый сервер,3600.00,month,active,2024-09-12,2026-12-02,0
+demo_009,ds_009a,ИП Морозова Е.С.,morozova@example.test,0.00,VPS Start,1100.00,month,active,2026-11-10,2026-12-03,0
+demo_010,ds_010a,ООО «СмартКофе»,owner@smartcoffee.example.test,0.00,Shared Business,950.00,month,suspended,2025-04-01,2026-12-11,0
+demo_011,ds_011a,ООО «СибСтрой»,sys@sibstroy.example.test,0.00,VPS Standard,3200.00,month,active,2025-02-18,2026-12-07,0
+demo_011,ds_011b,ООО «СибСтрой»,sys@sibstroy.example.test,0.00,S3 Backup 1TB,800.00,month,active,2025-02-18,2026-12-10,0
+demo_012,ds_012a,АО «ЭнергоСервис»,it@energoservice.example.test,0.00,1С-сервер Старт,6400.00,month,active,2024-11-01,2026-12-06,1
+demo_013,ds_013a,ООО «ЛигаЛогистик»,noc@ligalog.example.test,0.00,VPS Pro,4800.00,month,active,2025-07-07,2026-12-08,0
+demo_014,ds_014a,ИП Орлов Д.М.,orlov@example.test,0.00,Dedicated Lite,7500.00,month,active,2026-10-20,2026-12-12,0
+demo_015,ds_015a,ООО «НордФарм»,it@nordpharm.example.test,1500.00,VPS Business,3000.00,month,active,2025-03-03,2026-12-07,0
+demo_016,ds_016a,ООО «АвтоДеталь Про»,it@avtodetal.example.test,0.00,Managed DB Lite,2600.00,month,active,2025-05-14,2026-12-09,0
+demo_017,ds_017a,ООО «УралТех»,admin@uraltech.example.test,18000.00,Dedicated Xeon E,18000.00,month,active,2023-08-10,2027-01-15,1
+demo_017,ds_017b,ООО «УралТех»,admin@uraltech.example.test,18000.00,S3 Backup 2TB,1500.00,month,active,2023-08-10,2027-02-01,1
+demo_018,ds_018a,АО «БалтПорт IT»,infra@baltport.example.test,45000.00,Colocation 2U,22000.00,month,active,2022-05-19,2027-01-20,1
+demo_018,ds_018b,АО «БалтПорт IT»,infra@baltport.example.test,45000.00,Cloud K8s Node,9000.00,month,active,2024-01-12,2027-01-25,1
+demo_019,ds_019a,ООО «Кристалл Вода»,it@kristall.example.test,6000.00,VPS Standard,2400.00,month,active,2024-06-01,2027-01-10,1
+demo_020,ds_020a,ИП Кузнецова О.И.,kuznetsova@example.test,3000.00,Shared S,450.00,month,active,2023-11-11,2027-03-01,1
+demo_021,ds_021a,ООО «МегаСвет»,dev@megasvet.example.test,12000.00,1С-сервер Про,11000.00,quarter,active,2024-03-05,2027-02-15,1
+demo_021,ds_021b,ООО «МегаСвет»,dev@megasvet.example.test,12000.00,Почтовый сервер,1800.00,month,active,2024-03-05,2027-01-12,1
+demo_022,ds_022a,ООО «ДомоСтрой Плюс»,admin@domostroy.example.test,,Dedicated Lite,6200.00,month,active,,2026-12-06,
+demo_023,ds_023a,Студия «Форма и Код»,team@formacode.example.test,8500.00,VPS Pro,3800.00,month,active,2024-09-22,2027-01-08,1
+demo_024,ds_024a,ООО «ПолиграфЦентр»,it@polygraph.example.test,4000.00,VPS Start,1200.00,month,active,2025-01-30,2027-01-18,1
+demo_025,ds_025a,АО «ВостокГазПроект»,noc@vostokgaz.example.test,90000.00,Colocation 4U,34000.00,month,active,2021-10-01,2027-01-28,1
+demo_025,ds_025b,АО «ВостокГазПроект»,noc@vostokgaz.example.test,90000.00,S3 Backup 10TB,11500.00,month,active,2022-04-15,2027-02-10,1
+demo_026,ds_026a,ООО «ЭкоПак»,office@ecopack.example.test,5000.00,Shared Business,1100.00,year,active,2024-12-01,2027-09-15,1
+demo_027,ds_027a,ИП Волков С.П.,volkov@example.test,2500.00,VPS Start,950.00,month,active,2025-05-05,2026-12-22,1
+demo_028,ds_028a,ООО «ТрансАвто»,it@transavto.example.test,15000.00,VPS HighLoad,7800.00,month,active,2024-02-14,2026-12-29,1
+demo_028,ds_028b,ООО «ТрансАвто»,it@transavto.example.test,15000.00,Managed DB PG,4200.00,month,active,2024-02-14,2027-01-05,1
+demo_029,ds_029a,ООО «Академия Курс»,tech@academykurs.example.test,,VPS Standard,2900.00,month,active,,2026-12-12,
+demo_030,ds_030a,ООО «ФлораМаркет»,admin@floramarket.example.test,3200.00,Shared S,650.00,month,active,2024-07-01,2027-01-14,1
+demo_031,ds_031a,АО «СтальИнвест»,sec@stalinvest.example.test,60000.00,Dedicated Xeon E,24000.00,quarter,active,2022-08-20,2027-03-10,1
+demo_031,ds_031b,АО «СтальИнвест»,sec@stalinvest.example.test,60000.00,S3 Backup 5TB,4500.00,month,active,2023-02-10,2027-01-22,1
+demo_032,ds_032a,ИП Новикова Т.А.,novikova@example.test,1800.00,VPS Start,890.00,month,active,2025-06-18,2026-12-27,1
+demo_033,ds_033a,ООО «РемБытСервис»,it@rembyt.example.test,7000.00,1С-сервер Старт,5500.00,month,active,2024-04-11,2027-01-09,1
+demo_034,ds_034a,ООО «ВебПортал»,dev@webportal.example.test,10000.00,Cloud K8s Node,8200.00,month,active,2026-11-02,2026-12-28,1
+demo_035,ds_035a,ООО «Казанский Хлеб»,admin@kazanhleb.example.test,9500.00,Почтовый сервер,2100.00,year,active,2023-05-03,2027-06-01,1
+demo_036,ds_036a,ИП Громов И.В.,gromov@example.test,,Shared Business,900.00,month,active,2025-03-20,2026-12-14,
+demo_037,ds_037a,ООО «ГрандОтель»,it@grandhotel.example.test,25000.00,VPS Business,4600.00,month,active,2024-01-25,2027-01-19,1
+demo_037,ds_037b,ООО «ГрандОтель»,it@grandhotel.example.test,25000.00,S3 Backup 1TB,900.00,month,active,2024-01-25,2027-01-19,1
+demo_038,ds_038a,ООО «ДентаКлиник»,office@dentaclinic.example.test,11000.00,VPS Standard,2700.00,month,active,2024-10-10,2027-02-05,1
+demo_039,ds_039a,ООО «АрхивПроект»,old@archivpro.example.test,0.00,Shared S,700.00,month,deleted,2024-01-15,2026-11-10,0
+demo_040,ds_040a,ИП Лебедев К.Н.,lebedev@example.test,0.00,VPS Start,1200.00,month,cancelled,2024-08-20,2026-11-22,0

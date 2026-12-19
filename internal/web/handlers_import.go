@@ -55,9 +55,11 @@ type importResultView struct {
 
 type importPageData struct {
 	basePageData
-	ImportResult importResultView
-	Runs         []scoreRunRow
-	OOB          bool
+	ImportResult     importResultView
+	Runs             []scoreRunRow
+	OOB              bool
+	DemoStage        int // 0: no completed runs, 1: snapshot 1 loaded, 2: snapshot 2+ loaded
+	DemoActionsCount int
 }
 
 func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
@@ -77,10 +79,13 @@ func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	demoStage, demoActions := s.loadDemoProgress(r.Context())
 	s.renderPage(w, http.StatusOK, "import.html", importPageData{
-		basePageData: s.baseData(sess, "Импорт", "import"),
-		ImportResult: resView,
-		Runs:         runs,
+		basePageData:     s.baseData(sess, "Импорт", "import"),
+		ImportResult:     resView,
+		Runs:             runs,
+		DemoStage:        demoStage,
+		DemoActionsCount: demoActions,
 	})
 }
 
@@ -470,11 +475,14 @@ func (s *Server) renderImportOutcome(w http.ResponseWriter, r *http.Request, ses
 		s.logger.Error("load recent runs after import failed", "err", err)
 	}
 
+	demoStage, demoActions := s.loadDemoProgress(r.Context())
 	data := importPageData{
-		basePageData: s.baseData(sess, "Импорт", "import"),
-		ImportResult: resView,
-		Runs:         runs,
-		OOB:          isHTMX(r),
+		basePageData:     s.baseData(sess, "Импорт", "import"),
+		ImportResult:     resView,
+		Runs:             runs,
+		OOB:              isHTMX(r),
+		DemoStage:        demoStage,
+		DemoActionsCount: demoActions,
 	}
 
 	if isHTMX(r) {
@@ -522,6 +530,28 @@ func (s *Server) loadRecentRuns(ctx context.Context, limit int) ([]scoreRunRow, 
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *Server) loadDemoProgress(ctx context.Context) (stage int, actions int) {
+	if s.db == nil || !s.cfg.DemoMode {
+		return 0, 0
+	}
+	var completed int
+	var latestAsOf string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(1), COALESCE(MAX(as_of), '')
+		FROM score_runs
+		WHERE status = 'completed'
+	`).Scan(&completed, &latestAsOf)
+	if err != nil || completed == 0 {
+		return 0, 0
+	}
+	stage = 1
+	if latestAsOf >= "2026-12-08T00:00:00Z" || completed >= 2 {
+		stage = 2
+	}
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM action_logs`).Scan(&actions)
+	return stage, actions
 }
 
 func parseOptionalAsOf(raw string) (time.Time, error) {

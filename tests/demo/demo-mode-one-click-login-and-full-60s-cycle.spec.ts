@@ -62,8 +62,8 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
 
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('01.12.2026');
-    await expect(importResult).toContainText('Клиентов: 5 (оценено: 4, без оценки: 1)');
-    await expect(importResult).toContainText('Новые назначения: work — 2, control — 1');
+    await expect(importResult).toContainText('Клиентов: 40 (оценено: 38, без оценки: 2)');
+    await expect(importResult).toContainText('Новые назначения: work — 7, control — 3');
     await expect(importResult).toContainText('События diff: продлено — 0, ушло — 0');
 
     const historyRow = page
@@ -73,18 +73,33 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     await expect(historyRow).toContainText('Демо');
     await expect(historyRow).toContainText('Завершён');
 
-    // 5. Перейти по «Перейти в очередь →», пропустить acc_105 и отметить contacted для acc_101.
+    // 5. Перейти по «Перейти в очередь →», проверить вкладку «Низкий риск (< 70)», пропустить demo_002 и отметить contacted для demo_001.
     await importResult.getByRole('link', { name: 'Перейти в очередь →' }).click();
     await expect(page).toHaveURL(/\/queue/);
+
+    const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
+    await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 7' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Контроль (только чтение) 3' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 28' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Без оценки 2' })).toBeVisible();
+
+    await tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 28' }).click();
+    await expect(page).toHaveURL(/tab=low_risk/);
+    await expect(page.locator('#queue-table')).toContainText('ООО «СибСтрой»');
+    await expect(page.locator('#queue-table')).toContainText('ООО «УралТех»');
+    await expect(page.locator('#queue-table tbody tr').first().getByRole('button')).toHaveCount(0);
+
+    await tabsNav.getByRole('link', { name: 'Рабочая очередь 7' }).click();
+    await expect(page).toHaveURL(/tab=work/);
 
     const skipPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Пропустить Эпсилон' }).click();
+    await page.getByRole('button', { name: 'Пропустить АО «ТехноПромСнаб»' }).click();
     expect((await skipPromise).status()).toBe(200);
-    await expect(page.locator('tbody tr', { hasText: 'acc_105' })).toContainText('Пропущен');
+    await expect(page.locator('tbody tr', { hasText: 'demo_002' })).toContainText('Пропущен');
 
-    await page.getByRole('link', { name: 'ООО Альфа', exact: true }).click();
+    await page.getByRole('link', { name: 'ООО «СеверЛогистик»', exact: true }).click();
     await expect(page).toHaveURL(/\/customers\/\d+/);
 
     const contactedPromise = page.waitForResponse(
@@ -98,7 +113,7 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     const actionPanel = page.locator('#action-panel');
     await expect(actionPanel).toContainText('Статус: Связались');
     await expect(actionPanel.getByRole('listitem').first()).toContainText('Оператор: Демо-оператор');
-    await expect(actionPanel.getByRole('listitem').first()).toContainText('Риск: 75');
+    await expect(actionPanel.getByRole('listitem').first()).toContainText('Риск: 74');
 
     // 6. Перейти в «Импорт» (/import) и нажать «2. Загрузить демо-снимок 2 (День 8)».
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();
@@ -111,8 +126,8 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     expect((await load2Promise).status()).toBe(200);
 
     await expect(importResult).toContainText('08.12.2026');
-    await expect(importResult).toContainText('Клиентов: 5 (оценено: 3, без оценки: 2)');
-    await expect(importResult).toContainText('События diff: продлено — 2, ушло — 2');
+    await expect(importResult).toContainText('Клиентов: 40 (оценено: 35, без оценки: 5)');
+    await expect(importResult).toContainText('Новые назначения: work — 0, control — 0');
 
     // 7. Перейти по «Открыть отчёт →» на /report.
     await importResult.getByRole('link', { name: 'Открыть отчёт →' }).click();
@@ -121,15 +136,15 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     const reportBody = page.locator('#report-body');
     await expect(reportBody.getByRole('status')).toContainText('Внимание: предварительный результат');
     await expect(reportBody.getByRole('status')).toContainText('менее 20 клиентов с исходами');
-    await expect(reportBody.getByText('+50.0 п.п.')).toHaveCount(2);
+    await expect(reportBody.getByText('+33.3 п.п.')).toHaveCount(1);
 
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Рабочая (work, ITT)' }).locator('td'),
-    ).toHaveText(['2', '2', '1', '0', '1', '50.0%', '50.0%', '9 000,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['7', '6', '4', '1', '1', '66.7%', '57.1%', '67 100,00 ₽', '1 (1 усл.)']);
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Контрольная (control)' }).locator('td'),
-    ).toHaveText(['1', '1', '0', '1', '0', '0.0%', '0.0%', '0,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['3', '3', '1', '2', '0', '33.3%', '33.3%', '950,00 ₽', '0 (0 усл.)']);
 
     // 8. Вернуться на /import и нажать «Сбросить демо».
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();

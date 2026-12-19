@@ -1,71 +1,112 @@
 {{define "content"}}
-<div class="stack">
-  <section class="card">
-    <div class="page-header">
-      <div>
-        <h1>Отчёт: рабочая vs контрольная группа (ITT)</h1>
-        <p class="page-subtitle">
-          Сравнение по уникальным клиентам за выбранное окно наблюдения. События без активного назначения (<code>unassigned</code>) исключены; фильтр <code>min_loss</code> применяется одинаково к <code>work</code>, <code>control</code> и <code>vip_work</code>.
-        </p>
+<div class="ant-page-header">
+  <div class="ant-page-header-row">
+    <div class="ant-page-header-main">
+      <h1>Отчёт: рабочая vs контрольная группа (ITT)</h1>
+      <p class="page-subtitle">
+        Сравнение по уникальным клиентам за выбранное окно наблюдения. События без активного назначения (<code>unassigned</code>) исключены; фильтр <code>min_loss</code> применяется одинаково к <code>work</code>, <code>control</code> и <code>vip_work</code>.
+      </p>
+    </div>
+  </div>
+</div>
+
+<div class="ant-page-body">
+  {{template "report_body" .}}
+
+  <details class="help-disclosure">
+    <summary class="help-disclosure-summary">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="M10 9v4.5"/>
+        <path d="M10 6.5h.01"/>
+      </svg>
+      <span>Словарь показателей отчёта</span>
+    </summary>
+    <div class="help-disclosure-body">
+      <div class="help-grid">
+        <div>
+          <h3>Методика сравнения</h3>
+          <ul class="help-list">
+            <li><strong>ITT (Intention-to-Treat)</strong> — сравнивается <em>вся</em> рабочая группа с контрольной, включая клиентов без контакта или пропущенных. Это защищает от завышенного результата.</li>
+            <li><strong>С исходом (resolved)</strong> — клиенты, по которым за окно зафиксировано продление, уход или смешанный результат.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Статусы клиентов и услуг</h3>
+          <ul class="help-list">
+            <li><strong>Смешанные (mixed)</strong> — клиент продлил одни услуги, но не продлил или отключил другие за то же окно.</li>
+            <li><strong>Просроченные suspended</strong> — клиенты с приостановленными услугами, срок оплаты которых уже истёк; учитываются отдельно как незакрытый риск.</li>
+          </ul>
+        </div>
       </div>
     </div>
-
-    {{template "report_body" .}}
-  </section>
+  </details>
 </div>
 {{end}}
 
 {{define "report_body"}}
 <div id="report-body" class="stack" data-testid="report-body" aria-live="polite">
-  <search class="filter-bar" aria-label="Фильтры отчёта">
-    <div class="segmented" role="group" aria-label="Период отчёта">
-      <a class="btn btn-sm{{if eq .WindowDays 30}} active{{end}}"
-         href="/report?window=30&min_loss={{.MinLossRub}}"
-         hx-get="/report?window=30&min_loss={{.MinLossRub}}"
-         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
-         {{if eq .WindowDays 30}}aria-current="true"{{end}}
-         data-testid="window-30">30 дней</a>
-      <a class="btn btn-sm{{if eq .WindowDays 60}} active{{end}}"
-         href="/report?window=60&min_loss={{.MinLossRub}}"
-         hx-get="/report?window=60&min_loss={{.MinLossRub}}"
-         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
-         {{if eq .WindowDays 60}}aria-current="true"{{end}}
-         data-testid="window-60">60 дней</a>
-      <a class="btn btn-sm{{if eq .WindowDays 90}} active{{end}}"
-         href="/report?window=90&min_loss={{.MinLossRub}}"
-         hx-get="/report?window=90&min_loss={{.MinLossRub}}"
-         hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
-         {{if eq .WindowDays 90}}aria-current="true"{{end}}
-         data-testid="window-90">90 дней</a>
-    </div>
+  <section class="card card-compact">
+    <search class="report-filter-bar" aria-label="Фильтры отчёта">
+      <div class="report-filter-left">
+        <div class="field">
+          <span class="field-label">Окно наблюдения</span>
+          <div class="ant-segmented" role="group" aria-label="Период отчёта">
+            <a class="ant-segmented-item{{if eq .WindowDays 30}} active{{end}}"
+               href="/report?window=30&min_loss={{.MinLossRub}}"
+               hx-get="/report?window=30&min_loss={{.MinLossRub}}"
+               hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .WindowDays 30}}aria-current="true"{{end}}
+               data-testid="window-30">30 дней</a>
+            <a class="ant-segmented-item{{if eq .WindowDays 60}} active{{end}}"
+               href="/report?window=60&min_loss={{.MinLossRub}}"
+               hx-get="/report?window=60&min_loss={{.MinLossRub}}"
+               hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .WindowDays 60}}aria-current="true"{{end}}
+               data-testid="window-60">60 дней</a>
+            <a class="ant-segmented-item{{if eq .WindowDays 90}} active{{end}}"
+               href="/report?window=90&min_loss={{.MinLossRub}}"
+               hx-get="/report?window=90&min_loss={{.MinLossRub}}"
+               hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .WindowDays 90}}aria-current="true"{{end}}
+               data-testid="window-90">90 дней</a>
+          </div>
+        </div>
 
-    <form class="inline-form" method="get" action="/report"
-          hx-get="/report" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
-          data-testid="report-filter-form">
-      <input type="hidden" name="window" value="{{.WindowDays}}">
-      <div class="field field-compact">
-        <label for="report-min-loss">Мин. потери (₽)</label>
-        <input id="report-min-loss" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
+        <form class="inline-form" method="get" action="/report"
+              hx-get="/report" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+              data-testid="report-filter-form">
+          <input type="hidden" name="window" value="{{.WindowDays}}">
+          <div class="field field-compact">
+            <label for="report-min-loss">Мин. потери (₽)</label>
+            <input id="report-min-loss" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
+          </div>
+          <button type="submit" class="btn">
+            <span class="spinner htmx-indicator" aria-hidden="true"></span>
+            <span>Применить</span>
+          </button>
+        </form>
       </div>
-      <button type="submit" class="btn btn-sm">
-        <span class="spinner htmx-indicator" aria-hidden="true"></span>
-        <span>Применить</span>
-      </button>
-    </form>
-  </search>
+    </search>
+
+    {{if .Report.HasData}}
+    <div class="report-period-meta" data-testid="report-period-meta">
+      <span class="meta-inline-item">Окно: <strong>{{formatDateRU .Report.WindowStartAt}} — {{formatDateRU .Report.AsOf}}</strong> ({{.Report.WindowDays}} дн.)</span>
+      <span class="meta-inline-sep" aria-hidden="true"></span>
+      <span class="meta-inline-item">Порог потерь: <strong>{{.MinLossRub}} ₽</strong></span>
+    </div>
+    {{end}}
+  </section>
 
   {{if not .Report.HasData}}
-  <div class="empty-state" data-testid="report-no-data">
-    <div class="empty-state-title">Нет завершённых снимков для расчёта отчёта</div>
-    <p class="empty-state-desc">Загрузите два последовательных снимка, чтобы зафиксировать продления и сравнить рабочую и контрольную группы.</p>
-    <a class="btn btn-primary btn-sm" href="/import">Загрузить снимок →</a>
-  </div>
+  <section class="card">
+    <div class="empty-state" data-testid="report-no-data">
+      <div class="empty-state-title">Нет завершённых снимков для расчёта отчёта</div>
+      <p class="empty-state-desc">Загрузите два последовательных снимка, чтобы зафиксировать продления и сравнить рабочую и контрольную группы.</p>
+      <a class="btn btn-primary" href="/import">Загрузить снимок →</a>
+    </div>
+  </section>
   {{else}}
-  <div class="meta-bar" data-testid="report-period-meta">
-    <span class="meta-chip">Окно: <strong>{{formatDateRU .Report.WindowStartAt}} — {{formatDateRU .Report.AsOf}}</strong> ({{.Report.WindowDays}} дн.)</span>
-    <span class="meta-chip">Порог потерь: <strong>{{.MinLossRub}} ₽</strong></span>
-  </div>
-
   {{if .Report.LowSampleWarning}}
   <div class="alert-warn" role="status" data-testid="low-sample-warning">
     <div class="alert-title">
@@ -82,53 +123,87 @@
 
   {{if not .Report.HasOutcomes}}
   <div class="alert-info" role="status" data-testid="report-no-outcomes">
-    <div class="actions-row row-between">
-      <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
+    <div class="alert-inline-row">
+      <div class="alert-inline-main">
+        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.5"/>
+          <path d="M10 9v4.5"/>
+          <path d="M10 6.5h.01"/>
+        </svg>
+        <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
+      </div>
       <a class="btn btn-sm" href="/import">Перейти к импорту →</a>
     </div>
   </div>
   {{end}}
 
-  <div class="kpi-grid-report" data-testid="itt-delta">
-    <div class="kpi-box kpi-box-surface kpi-box-work">
-      <span class="kpi-label"><span class="cohort-dot cohort-dot-work" aria-hidden="true"></span>Рабочая группа (work, ITT)</span>
-      <span class="kpi-value">
+  <section class="report-takeaway" aria-label="Резюме сравнения">
+    <div class="report-takeaway-label">Что показывает сравнение</div>
+    <p class="report-takeaway-text">
+      {{if not .Report.HasOutcomes}}
+      Первый снимок загружен, но исходов продления или ухода ещё нет. Загрузите следующий снимок, чтобы увидеть разницу между рабочей и контрольной группами.
+      {{else if .HasResolvedDelta}}
+        {{if gt .DeltaResolvedPP 0.05}}
+        В рабочей группе доля продлений среди клиентов с исходом сейчас <strong>выше, чем в контрольной</strong> (точные дельты — в карточках ниже).
+        {{else if lt .DeltaResolvedPP -0.05}}
+        В текущем окне рабочая группа <strong>отстаёт от контрольной</strong> по доле продлений. Проверьте охват контактов в разбивке ниже.
+        {{else}}
+        Заметной разницы между рабочей и контрольной группами пока нет — доли продлений практически совпадают.
+        {{end}}
+        {{if .Report.LowSampleWarning}} Выборка пока мала — воспринимайте вывод как предварительный ориентир.{{end}}
+      {{else}}
+      Для расчёта разницы нужны клиенты с исходами в обеих группах (рабочей и контрольной).
+      {{end}}
+    </p>
+  </section>
+
+  <div class="ant-stat-grid-4" data-testid="itt-delta">
+    <div class="ant-stat-card">
+      <span class="ant-stat-human">Доля продлений в работе</span>
+      <span class="ant-stat-title"><span class="ant-status-dot ant-status-dot-processing" aria-hidden="true"></span>Рабочая группа (work, ITT)</span>
+      <span class="ant-stat-value">
         {{if gt .Report.Work.CustomersResolved 0}}{{formatPct .Report.Work.RenewedOfResolvedRate}}{{else}}—{{end}}
       </span>
-      <span class="kpi-sub">
+      <span class="ant-stat-footer">
         Продлили {{.Report.Work.Renewed}} из {{.Report.Work.CustomersResolved}} с исходом · <span class="nowrap">{{formatMoney .Report.Work.RenewedRevenueMinor "RUB"}}</span>
       </span>
     </div>
 
-    <div class="kpi-box kpi-box-surface kpi-box-control">
-      <span class="kpi-label"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Контрольная группа (control)</span>
-      <span class="kpi-value">
+    <div class="ant-stat-card">
+      <span class="ant-stat-human">Базовый уровень без звонков</span>
+      <span class="ant-stat-title"><span class="ant-status-dot ant-status-dot-default" aria-hidden="true"></span>Контрольная группа (control)</span>
+      <span class="ant-stat-value">
         {{if gt .Report.Control.CustomersResolved 0}}{{formatPct .Report.Control.RenewedOfResolvedRate}}{{else}}—{{end}}
       </span>
-      <span class="kpi-sub">
+      <span class="ant-stat-footer">
         Продлили {{.Report.Control.Renewed}} из {{.Report.Control.CustomersResolved}} с исходом · <span class="nowrap">{{formatMoney .Report.Control.RenewedRevenueMinor "RUB"}}</span>
       </span>
     </div>
 
-    <div class="kpi-box {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}kpi-box-positive{{else if lt .DeltaResolvedPP -0.05}}kpi-box-negative{{else}}kpi-box-surface{{end}}{{else}}kpi-box-surface{{end}}">
-      <span class="kpi-label">Дельта renewed / resolved</span>
-      <span class="kpi-value {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}kpi-value-positive{{else if lt .DeltaResolvedPP -0.05}}kpi-value-negative{{end}}{{end}}">
+    <div class="ant-stat-card">
+      <span class="ant-stat-human">Эффект среди клиентов с исходом</span>
+      <span class="ant-stat-title">Дельта renewed / resolved</span>
+      <span class="ant-stat-value{{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}} ant-stat-value-positive{{else if lt .DeltaResolvedPP -0.05}} ant-stat-value-negative{{end}}{{end}}">
         {{if .HasResolvedDelta}}{{if gt .DeltaResolvedPP 0.05}}+{{end}}{{formatPP .DeltaResolvedPP}}{{else}}—{{end}}
       </span>
-      <span class="kpi-sub">work − control (по клиентам с исходом)</span>
+      <span class="ant-stat-footer">work − control (по клиентам с исходом)</span>
     </div>
 
-    <div class="kpi-box {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}kpi-box-positive{{else if lt .DeltaAssignedPP -0.05}}kpi-box-negative{{else}}kpi-box-surface{{end}}{{else}}kpi-box-surface{{end}}">
-      <span class="kpi-label">Дельта renewed / assigned_total</span>
-      <span class="kpi-value {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}kpi-value-positive{{else if lt .DeltaAssignedPP -0.05}}kpi-value-negative{{end}}{{end}}">
+    <div class="ant-stat-card">
+      <span class="ant-stat-human">Эффект по всей когорте</span>
+      <span class="ant-stat-title">Дельта renewed / assigned_total</span>
+      <span class="ant-stat-value{{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}} ant-stat-value-positive{{else if lt .DeltaAssignedPP -0.05}} ant-stat-value-negative{{end}}{{end}}">
         {{if .HasAssignedDelta}}{{if gt .DeltaAssignedPP 0.05}}+{{end}}{{formatPP .DeltaAssignedPP}}{{else}}—{{end}}
       </span>
-      <span class="kpi-sub">work − control (по всем назначенным)</span>
+      <span class="ant-stat-footer">work − control (по всем назначенным)</span>
     </div>
   </div>
 
-  <section class="report-section">
-    <h2>Основное сравнение: вся группа work (ITT) vs control</h2>
+  <section class="card card-table">
+    <div class="card-head">
+      <h2>Основное сравнение: вся группа work (ITT) vs control</h2>
+    </div>
+    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Сравнение рабочей и контрольной групп" class="table-wrapper table-sticky-col">
       <table class="table-report" data-testid="itt-table">
         <thead>
@@ -147,7 +222,7 @@
         </thead>
         <tbody>
           <tr data-testid="row-work-itt">
-            <th scope="row"><span class="cohort-dot cohort-dot-work" aria-hidden="true"></span>Рабочая (work, ITT)</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-processing">Рабочая (work, ITT)</span></th>
             <td class="num">{{.Report.Work.AssignedTotal}}</td>
             <td class="num">{{.Report.Work.CustomersResolved}}</td>
             <td class="num{{if gt .Report.Work.Renewed 0}} num-positive{{end}}">{{.Report.Work.Renewed}}</td>
@@ -159,7 +234,7 @@
             <td class="num{{if gt .Report.Work.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.Work.OverdueSuspendedCustomers}} ({{.Report.Work.OverdueSuspendedServices}} усл.)</td>
           </tr>
           <tr data-testid="row-control">
-            <th scope="row"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Контрольная (control)</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-default">Контрольная (control)</span></th>
             <td class="num">{{.Report.Control.AssignedTotal}}</td>
             <td class="num">{{.Report.Control.CustomersResolved}}</td>
             <td class="num{{if gt .Report.Control.Renewed 0}} num-positive{{end}}">{{.Report.Control.Renewed}}</td>
@@ -175,8 +250,11 @@
     </div>
   </section>
 
-  <section class="report-section">
-    <h2>Диагностическая разбивка внутри рабочей группы (work)</h2>
+  <section class="card card-table">
+    <div class="card-head">
+      <h2>Диагностическая разбивка внутри рабочей группы (work)</h2>
+    </div>
+    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Разбивка рабочей группы по статусу контакта" class="table-wrapper table-sticky-col">
       <table class="table-report" data-testid="work-breakdown-table">
         <thead>
@@ -195,7 +273,7 @@
         </thead>
         <tbody>
           <tr data-testid="row-work-contacted">
-            <th scope="row"><span class="cohort-dot cohort-dot-success" aria-hidden="true"></span>Связались (contacted)</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-success">Связались (contacted)</span></th>
             <td class="num">{{.Report.WorkBreakdown.Contacted.AssignedTotal}}</td>
             <td class="num">{{.Report.WorkBreakdown.Contacted.CustomersResolved}}</td>
             <td class="num{{if gt .Report.WorkBreakdown.Contacted.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.Contacted.Renewed}}</td>
@@ -207,7 +285,7 @@
             <td class="num{{if gt .Report.WorkBreakdown.Contacted.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.WorkBreakdown.Contacted.OverdueSuspendedCustomers}} ({{.Report.WorkBreakdown.Contacted.OverdueSuspendedServices}} усл.)</td>
           </tr>
           <tr data-testid="row-work-skipped">
-            <th scope="row"><span class="cohort-dot cohort-dot-warn" aria-hidden="true"></span>Пропущены (skipped)</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-warning">Пропущены (skipped)</span></th>
             <td class="num">{{.Report.WorkBreakdown.Skipped.AssignedTotal}}</td>
             <td class="num">{{.Report.WorkBreakdown.Skipped.CustomersResolved}}</td>
             <td class="num{{if gt .Report.WorkBreakdown.Skipped.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.Skipped.Renewed}}</td>
@@ -219,7 +297,7 @@
             <td class="num{{if gt .Report.WorkBreakdown.Skipped.OverdueSuspendedCustomers 0}} num-warn{{end}}">{{.Report.WorkBreakdown.Skipped.OverdueSuspendedCustomers}} ({{.Report.WorkBreakdown.Skipped.OverdueSuspendedServices}} усл.)</td>
           </tr>
           <tr data-testid="row-work-none">
-            <th scope="row"><span class="cohort-dot cohort-dot-control" aria-hidden="true"></span>Без контакта (none)</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-default">Без контакта (none)</span></th>
             <td class="num">{{.Report.WorkBreakdown.NoAction.AssignedTotal}}</td>
             <td class="num">{{.Report.WorkBreakdown.NoAction.CustomersResolved}}</td>
             <td class="num{{if gt .Report.WorkBreakdown.NoAction.Renewed 0}} num-positive{{end}}">{{.Report.WorkBreakdown.NoAction.Renewed}}</td>
@@ -236,11 +314,12 @@
   </section>
 
   {{if or (gt .Report.VIPWork.AssignedTotal 0) (gt .Report.VIPWork.CustomersResolved 0)}}
-  <section class="report-section report-section-vip" data-testid="vip-report-section">
-    <div class="actions-row">
-      <h2 class="mb-xs">VIP вне A/B (<code>vip_work</code>)</h2>
-      <span class="badge badge-vip">Отдельно от ITT</span>
+  <section class="card card-table" data-testid="vip-report-section">
+    <div class="card-head">
+      <h2>VIP вне A/B (<code>vip_work</code>)</h2>
+      <span class="ant-tag ant-tag-vip">Отдельно от ITT</span>
     </div>
+    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Показатели VIP вне A/B" class="table-wrapper table-sticky-col">
       <table class="table-report">
         <thead>
@@ -259,7 +338,7 @@
         </thead>
         <tbody>
           <tr data-testid="row-vip-work">
-            <th scope="row"><span class="cohort-dot cohort-dot-vip" aria-hidden="true"></span>VIP вне A/B</th>
+            <th scope="row"><span class="ant-status-dot ant-status-dot-vip">VIP вне A/B</span></th>
             <td class="num">{{.Report.VIPWork.AssignedTotal}}</td>
             <td class="num">{{.Report.VIPWork.CustomersResolved}}</td>
             <td class="num{{if gt .Report.VIPWork.Renewed 0}} num-positive{{end}}">{{.Report.VIPWork.Renewed}}</td>
