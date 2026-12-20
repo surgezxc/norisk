@@ -618,3 +618,254 @@ func TestListQueueLowRiskTab(t *testing.T) {
 		t.Error("expected non-nil FirstPendingAccountID")
 	}
 }
+
+func TestNormalizeAndEffectiveQueueSort(t *testing.T) {
+	// Source: task specification (whitelist & per-tab defaults).
+	validSorts := []string{
+		cohort.SortLossDesc,
+		cohort.SortLossAsc,
+		cohort.SortRiskDesc,
+		cohort.SortRiskAsc,
+		cohort.SortClientAsc,
+		cohort.SortClientDesc,
+		cohort.SortStatusAsc,
+		cohort.SortStatusDesc,
+	}
+	for _, s := range validSorts {
+		if got := cohort.NormalizeQueueSort(s); got != s {
+			t.Errorf("NormalizeQueueSort(%q) = %q, want %q", s, got, s)
+		}
+		if got := cohort.NormalizeQueueSort("  " + s + " "); got != s {
+			t.Errorf("NormalizeQueueSort(trimmed %q) = %q, want %q", s, got, s)
+		}
+	}
+
+	for _, bad := range []string{"", "unknown", "loss", "risk_desc; DROP TABLE accounts", "1=1 ORDER BY id"} {
+		if got := cohort.NormalizeQueueSort(bad); got != cohort.SortDefault {
+			t.Errorf("NormalizeQueueSort(%q) = %q, want %q", bad, got, cohort.SortDefault)
+		}
+	}
+
+	cases := []struct {
+		tab  string
+		sort string
+		want string
+	}{
+		{cohort.TabWork, "", cohort.SortLossDesc},
+		{cohort.TabWork, "risk_desc; DROP TABLE accounts", cohort.SortLossDesc},
+		{cohort.TabWork, cohort.SortStatusAsc, cohort.SortStatusAsc},
+		{cohort.TabWork, cohort.SortStatusDesc, cohort.SortStatusDesc},
+		{cohort.TabControl, "", cohort.SortLossDesc},
+		{cohort.TabControl, cohort.SortStatusAsc, cohort.SortLossDesc},
+		{cohort.TabControl, cohort.SortStatusDesc, cohort.SortLossDesc},
+		{cohort.TabControl, cohort.SortRiskAsc, cohort.SortRiskAsc},
+		{cohort.TabLowRisk, "", cohort.SortRiskDesc},
+		{cohort.TabLowRisk, cohort.SortStatusAsc, cohort.SortRiskDesc},
+		{cohort.TabLowRisk, cohort.SortLossAsc, cohort.SortLossAsc},
+		{cohort.TabNoScore, "", cohort.SortDefault},
+		{cohort.TabNoScore, cohort.SortLossDesc, cohort.SortDefault},
+		{cohort.TabNoScore, cohort.SortRiskDesc, cohort.SortDefault},
+		{cohort.TabNoScore, cohort.SortStatusAsc, cohort.SortDefault},
+		{cohort.TabNoScore, cohort.SortClientAsc, cohort.SortClientAsc},
+		{cohort.TabNoScore, cohort.SortClientDesc, cohort.SortClientDesc},
+	}
+	for _, tc := range cases {
+		if got := cohort.EffectiveQueueSort(tc.tab, tc.sort); got != tc.want {
+			t.Errorf("EffectiveQueueSort(%q, %q) = %q, want %q", tc.tab, tc.sort, got, tc.want)
+		}
+	}
+}
+
+func TestListQueue_AllSortModesAcrossTabs(t *testing.T) {
+	// Source: docs/adr/003-rules-snapshot-diff-and-cohort-freeze.md (scoring & deterministic 50/50 split).
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 50, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db)
+
+	snap := strings.Join([]string{
+		"account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong",
+		// High-risk candidates in mid bucket (100_000..499_999); 50/50 split alternates work/control by external_id ASC:
+		// acc_01 -> work (score=70, loss=280000, display="Gamma")
+		"acc_01,srv_01,Gamma,c1@example.test,0,VPS,4000,month,active,2025-01-01,2026-12-03,0",
+		// acc_02 -> control (score=75, loss=150000, display="alpha")
+		"acc_02,srv_02,alpha,c2@example.test,0,VPS,2000,month,active,2026-11-15,2026-12-03,0",
+		// acc_03 -> work (score=95, loss=190000, display="" -> fallback "acc_03")
+		"acc_03,srv_03,,c3@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		// acc_04 -> control (score=100, loss=400000, display="Zulu")
+		"acc_04,srv_04,Zulu,c4@example.test,0,VPS,4000,month,suspended,2026-11-15,2026-12-03,0",
+		// acc_05 -> work (score=75, loss=225000, display="beta")
+		"acc_05,srv_05,beta,c5@example.test,0,VPS,3000,month,active,2026-11-15,2026-12-03,0",
+		// acc_06 -> control (score=70, loss=210000, display="Mike")
+		"acc_06,srv_06,Mike,c6@example.test,0,VPS,3000,month,active,2025-01-01,2026-12-03,0",
+		// Low-risk (<70):
+		// acc_07 (score=48, loss=48000, display="charlie")
+		"acc_07,srv_07,charlie,c7@example.test,0,VPS,1000,month,active,2025-01-01,2026-12-06,1",
+		// acc_08 (score=36, loss=180000, display="Bravo")
+		"acc_08,srv_08,Bravo,c8@example.test,0,VPS,5000,month,active,2025-01-01,2026-12-10,1",
+		// acc_09 (score=30, loss=90000, display="alpha_low")
+		"acc_09,srv_09,alpha_low,c9@example.test,0,VPS,3000,month,active,2025-01-01,2026-12-20,0",
+		// No-score:
+		"acc_10,srv_10,Zebra,c10@example.test,0,VPS,1000,month,deleted,2025-01-01,2026-12-03,0",
+		"acc_11,srv_11,alpha_ns,c11@example.test,0,VPS,1000,month,deleted,2025-01-01,2026-12-03,0",
+		"acc_12,srv_12,,c12@example.test,0,VPS,1000,month,deleted,2025-01-01,2026-12-03,0",
+	}, "\n")
+
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap: %v", err)
+	}
+
+	// Set distinct action statuses in work: acc_01=contacted, acc_05=skipped, acc_03=none.
+	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  lookupAccountID(t, db, "acc_01"),
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusContacted,
+	}); err != nil {
+		t.Fatalf("RecordAction acc_01: %v", err)
+	}
+	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  lookupAccountID(t, db, "acc_05"),
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusSkipped,
+	}); err != nil {
+		t.Fatalf("RecordAction acc_05: %v", err)
+	}
+
+	assertOrder := func(tab, sortKey string, want []string) {
+		t.Helper()
+		res, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: tab, Sort: sortKey})
+		if err != nil {
+			t.Fatalf("ListQueue(tab=%q, sort=%q): %v", tab, sortKey, err)
+		}
+		got := make([]string, len(res.Items))
+		for i, it := range res.Items {
+			got[i] = it.ExternalID
+		}
+		if len(got) != len(want) {
+			t.Fatalf("ListQueue(tab=%q, sort=%q) len=%d (%v), want %d (%v)", tab, sortKey, len(got), got, len(want), want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("ListQueue(tab=%q, sort=%q) = %v, want %v", tab, sortKey, got, want)
+			}
+		}
+	}
+
+	// Work tab: default = loss_desc.
+	assertOrder(cohort.TabWork, cohort.SortDefault, []string{"acc_01", "acc_05", "acc_03"})
+	assertOrder(cohort.TabWork, cohort.SortLossDesc, []string{"acc_01", "acc_05", "acc_03"})
+	assertOrder(cohort.TabWork, cohort.SortLossAsc, []string{"acc_03", "acc_05", "acc_01"})
+	assertOrder(cohort.TabWork, cohort.SortRiskDesc, []string{"acc_03", "acc_05", "acc_01"})
+	assertOrder(cohort.TabWork, cohort.SortRiskAsc, []string{"acc_01", "acc_05", "acc_03"})
+	assertOrder(cohort.TabWork, cohort.SortClientAsc, []string{"acc_03", "acc_05", "acc_01"})
+	assertOrder(cohort.TabWork, cohort.SortClientDesc, []string{"acc_01", "acc_05", "acc_03"})
+	assertOrder(cohort.TabWork, cohort.SortStatusAsc, []string{"acc_03", "acc_01", "acc_05"})
+	assertOrder(cohort.TabWork, cohort.SortStatusDesc, []string{"acc_05", "acc_01", "acc_03"})
+	assertOrder(cohort.TabWork, "risk_desc; DROP TABLE accounts", []string{"acc_01", "acc_05", "acc_03"})
+
+	// Control tab: default = loss_desc; status_* falls back to loss_desc.
+	assertOrder(cohort.TabControl, cohort.SortDefault, []string{"acc_04", "acc_06", "acc_02"})
+	assertOrder(cohort.TabControl, cohort.SortLossDesc, []string{"acc_04", "acc_06", "acc_02"})
+	assertOrder(cohort.TabControl, cohort.SortLossAsc, []string{"acc_02", "acc_06", "acc_04"})
+	assertOrder(cohort.TabControl, cohort.SortRiskDesc, []string{"acc_04", "acc_02", "acc_06"})
+	assertOrder(cohort.TabControl, cohort.SortRiskAsc, []string{"acc_06", "acc_02", "acc_04"})
+	assertOrder(cohort.TabControl, cohort.SortClientAsc, []string{"acc_02", "acc_06", "acc_04"})
+	assertOrder(cohort.TabControl, cohort.SortClientDesc, []string{"acc_04", "acc_06", "acc_02"})
+	assertOrder(cohort.TabControl, cohort.SortStatusAsc, []string{"acc_04", "acc_06", "acc_02"})
+	assertOrder(cohort.TabControl, cohort.SortStatusDesc, []string{"acc_04", "acc_06", "acc_02"})
+
+	// Low-risk tab: default = risk_desc; status_* falls back to risk_desc.
+	assertOrder(cohort.TabLowRisk, cohort.SortDefault, []string{"acc_07", "acc_08", "acc_09"})
+	assertOrder(cohort.TabLowRisk, cohort.SortRiskDesc, []string{"acc_07", "acc_08", "acc_09"})
+	assertOrder(cohort.TabLowRisk, cohort.SortRiskAsc, []string{"acc_09", "acc_08", "acc_07"})
+	assertOrder(cohort.TabLowRisk, cohort.SortLossDesc, []string{"acc_08", "acc_09", "acc_07"})
+	assertOrder(cohort.TabLowRisk, cohort.SortLossAsc, []string{"acc_07", "acc_09", "acc_08"})
+	assertOrder(cohort.TabLowRisk, cohort.SortClientAsc, []string{"acc_09", "acc_08", "acc_07"})
+	assertOrder(cohort.TabLowRisk, cohort.SortClientDesc, []string{"acc_07", "acc_08", "acc_09"})
+	assertOrder(cohort.TabLowRisk, cohort.SortStatusAsc, []string{"acc_07", "acc_08", "acc_09"})
+
+	// No-score tab: default = external_id ASC; only client_asc/client_desc supported.
+	assertOrder(cohort.TabNoScore, cohort.SortDefault, []string{"acc_10", "acc_11", "acc_12"})
+	assertOrder(cohort.TabNoScore, cohort.SortClientAsc, []string{"acc_12", "acc_11", "acc_10"})
+	assertOrder(cohort.TabNoScore, cohort.SortClientDesc, []string{"acc_10", "acc_11", "acc_12"})
+	assertOrder(cohort.TabNoScore, cohort.SortRiskDesc, []string{"acc_10", "acc_11", "acc_12"})
+}
+
+func TestListQueue_CyrillicAndYoClientSorting(t *testing.T) {
+	// Source: Unicode case-folding + Russian 'ё' == 'е' collation requirement.
+	// Expected client_asc order for {"Яндекс", "альфа", "Ёлка", "Ель", "Бета", "ёжик", "Елка"}:
+	//   "альфа" < "Бета" < "ёжик" ("ежик") < "Ёлка" ("елка", tie-break external_id ASC) < "Елка" ("елка") < "Ель" ("ель") < "Яндекс" ("яндекс").
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db)
+
+	snap := strings.Join([]string{
+		"account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong",
+		// Work tab (high risk: score >= 70).
+		"wk_01,swk_01,Яндекс,w1@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_02,swk_02,альфа,w2@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_03,swk_03,Ёлка,w3@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_04,swk_04,Ель,w4@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_05,swk_05,Бета,w5@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_06,swk_06,ёжик,w6@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"wk_07,swk_07,Елка,w7@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		// Low-risk tab (score < 70).
+		"lr_01,slr_01,Яндекс,l1@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_02,slr_02,альфа,l2@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_03,slr_03,Ёлка,l3@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_04,slr_04,Ель,l4@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_05,slr_05,Бета,l5@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_06,slr_06,ёжик,l6@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		"lr_07,slr_07,Елка,l7@example.test,0,VPS,2000,month,active,2025-01-01,2026-12-20,0",
+		// No-score tab.
+		"ns_01,sns_01,Яндекс,n1@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_02,sns_02,альфа,n2@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_03,sns_03,Ёлка,n3@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_04,sns_04,Ель,n4@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_05,sns_05,Бета,n5@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_06,sns_06,ёжик,n6@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+		"ns_07,sns_07,Елка,n7@example.test,0,VPS,2000,month,deleted,2025-01-01,2026-12-03,0",
+	}, "\n")
+
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap: %v", err)
+	}
+
+	assertTab := func(tab, sortKey string, want []string) {
+		t.Helper()
+		res, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: tab, Sort: sortKey})
+		if err != nil {
+			t.Fatalf("ListQueue(tab=%q, sort=%q): %v", tab, sortKey, err)
+		}
+		got := make([]string, len(res.Items))
+		for i, it := range res.Items {
+			got[i] = it.ExternalID
+		}
+		if len(got) != len(want) {
+			t.Fatalf("ListQueue(tab=%q, sort=%q) len=%d (%v), want %d (%v)", tab, sortKey, len(got), got, len(want), want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("ListQueue(tab=%q, sort=%q) = %v, want %v", tab, sortKey, got, want)
+			}
+		}
+	}
+
+	assertTab(cohort.TabWork, cohort.SortClientAsc, []string{"wk_02", "wk_05", "wk_06", "wk_03", "wk_07", "wk_04", "wk_01"})
+	assertTab(cohort.TabWork, cohort.SortClientDesc, []string{"wk_01", "wk_04", "wk_07", "wk_03", "wk_06", "wk_05", "wk_02"})
+
+	assertTab(cohort.TabLowRisk, cohort.SortClientAsc, []string{"lr_02", "lr_05", "lr_06", "lr_03", "lr_07", "lr_04", "lr_01"})
+	assertTab(cohort.TabLowRisk, cohort.SortClientDesc, []string{"lr_01", "lr_04", "lr_07", "lr_03", "lr_06", "lr_05", "lr_02"})
+
+	assertTab(cohort.TabNoScore, cohort.SortClientAsc, []string{"ns_02", "ns_05", "ns_06", "ns_03", "ns_07", "ns_04", "ns_01"})
+	assertTab(cohort.TabNoScore, cohort.SortClientDesc, []string{"ns_01", "ns_04", "ns_07", "ns_03", "ns_06", "ns_05", "ns_02"})
+}

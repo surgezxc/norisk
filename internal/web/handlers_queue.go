@@ -12,11 +12,19 @@ import (
 	"norisk/internal/cohort"
 )
 
+// QueueSortOption describes one available sort option for the queue toolbar dropdown.
+type QueueSortOption struct {
+	Value    string
+	Label    string
+	Selected bool
+}
+
 type queueRowView struct {
 	Item       cohort.QueueItem
 	Tab        string
 	MinLossRub int64
 	Status     string
+	Sort       string
 	CSRFToken  string
 }
 
@@ -25,6 +33,9 @@ type queuePageData struct {
 	Tab              string
 	MinLossRub       int64
 	Status           string
+	Sort             string
+	EffectiveSort    string
+	SortOptions      []QueueSortOption
 	HasRuns          bool
 	ErasedFlash      bool
 	NoControlMode    bool
@@ -33,6 +44,126 @@ type queuePageData struct {
 	ConfigVIPLossRub int64
 	Queue            cohort.QueueResult
 	Rows             []queueRowView
+}
+
+// QueueURL builds a canonical /queue URL preserving min_loss, valid sort for the target tab, status (for work), and page > 1.
+func (d queuePageData) QueueURL(tab, status, sort string, page int) string {
+	targetTab := strings.TrimSpace(tab)
+	if targetTab != cohort.TabWork && targetTab != cohort.TabControl && targetTab != cohort.TabLowRisk && targetTab != cohort.TabNoScore {
+		targetTab = d.Tab
+	}
+	if targetTab != cohort.TabWork && targetTab != cohort.TabControl && targetTab != cohort.TabLowRisk && targetTab != cohort.TabNoScore {
+		targetTab = cohort.TabWork
+	}
+
+	params := url.Values{}
+	params.Set("tab", targetTab)
+	params.Set("min_loss", strconv.FormatInt(d.MinLossRub, 10))
+	if targetTab == cohort.TabWork {
+		st := strings.TrimSpace(status)
+		if st == cohort.StatusFilterAll || st == cohort.StatusFilterPending || st == cohort.StatusFilterContacted || st == cohort.StatusFilterSkipped {
+			params.Set("status", st)
+		}
+	}
+	if validSort := normalizeSortForTab(targetTab, sort); validSort != "" {
+		params.Set("sort", validSort)
+	}
+	if page > 1 {
+		params.Set("page", strconv.Itoa(page))
+	}
+	return "/queue?" + params.Encode()
+}
+
+// ColumnSortURL returns the /queue URL that activates or toggles sorting by the given table column ("client", "risk", "loss", "status").
+func (d queuePageData) ColumnSortURL(col string) string {
+	effective := d.EffectiveSort
+	if effective == "" && d.Tab != cohort.TabNoScore {
+		effective = cohort.EffectiveQueueSort(d.Tab, d.Sort)
+	}
+
+	var nextSort string
+	switch col {
+	case "client":
+		if effective == cohort.SortClientAsc {
+			nextSort = cohort.SortClientDesc
+		} else {
+			nextSort = cohort.SortClientAsc
+		}
+	case "risk":
+		if effective == cohort.SortRiskDesc {
+			nextSort = cohort.SortRiskAsc
+		} else {
+			nextSort = cohort.SortRiskDesc
+		}
+	case "loss":
+		if effective == cohort.SortLossDesc {
+			nextSort = cohort.SortLossAsc
+		} else {
+			nextSort = cohort.SortLossDesc
+		}
+	case "status":
+		if effective == cohort.SortStatusAsc {
+			nextSort = cohort.SortStatusDesc
+		} else {
+			nextSort = cohort.SortStatusAsc
+		}
+	default:
+		nextSort = d.Sort
+	}
+
+	return d.QueueURL(d.Tab, d.Status, nextSort, 1)
+}
+
+// ColumnSortDir returns "asc", "desc", or "" if col is not the active sort column.
+func (d queuePageData) ColumnSortDir(col string) string {
+	effective := d.EffectiveSort
+	if effective == "" && d.Tab != cohort.TabNoScore {
+		effective = cohort.EffectiveQueueSort(d.Tab, d.Sort)
+	}
+
+	switch col {
+	case "client":
+		switch effective {
+		case cohort.SortClientAsc:
+			return "asc"
+		case cohort.SortClientDesc:
+			return "desc"
+		}
+	case "risk":
+		switch effective {
+		case cohort.SortRiskAsc:
+			return "asc"
+		case cohort.SortRiskDesc:
+			return "desc"
+		}
+	case "loss":
+		switch effective {
+		case cohort.SortLossAsc:
+			return "asc"
+		case cohort.SortLossDesc:
+			return "desc"
+		}
+	case "status":
+		switch effective {
+		case cohort.SortStatusAsc:
+			return "asc"
+		case cohort.SortStatusDesc:
+			return "desc"
+		}
+	}
+	return ""
+}
+
+// ColumnAriaSort returns "ascending", "descending", or "none" for table header aria-sort attributes.
+func (d queuePageData) ColumnAriaSort(col string) string {
+	switch d.ColumnSortDir(col) {
+	case "asc":
+		return "ascending"
+	case "desc":
+		return "descending"
+	default:
+		return "none"
+	}
 }
 
 type customerPageData struct {
@@ -66,10 +197,13 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		page = p
 	}
 
+	sortParam := normalizeSortForTab(tab, q.Get("sort"))
+
 	res, err := s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 		Tab:          tab,
 		MinLossMinor: minLossRub * 100,
 		Status:       status,
+		Sort:         sortParam,
 		Page:         page,
 		PageSize:     cohort.DefaultPageSize,
 	})
@@ -83,10 +217,12 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	noControlMode := activeControlPercent == 0 && res.TabCounts.Control == 0
 	if noControlMode && tab == cohort.TabControl {
 		tab = cohort.TabWork
+		sortParam = normalizeSortForTab(tab, sortParam)
 		res, err = s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 			Tab:          tab,
 			MinLossMinor: minLossRub * 100,
 			Status:       status,
+			Sort:         sortParam,
 			Page:         page,
 			PageSize:     cohort.DefaultPageSize,
 		})
@@ -96,6 +232,10 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	sortParam = normalizeSortForTab(res.Tab, sortParam)
+	effectiveSort := cohort.EffectiveQueueSort(res.Tab, sortParam)
+	sortOptions := buildQueueSortOptions(res.Tab, effectiveSort)
 
 	hasRuns := false
 	if s.db != nil {
@@ -112,6 +252,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 			Tab:        res.Tab,
 			MinLossRub: minLossRub,
 			Status:     status,
+			Sort:       sortParam,
 			CSRFToken:  sess.CSRFToken,
 		})
 	}
@@ -121,6 +262,9 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		Tab:              res.Tab,
 		MinLossRub:       minLossRub,
 		Status:           status,
+		Sort:             sortParam,
+		EffectiveSort:    effectiveSort,
+		SortOptions:      sortOptions,
 		HasRuns:          hasRuns,
 		ErasedFlash:      q.Get("erased") == "1",
 		NoControlMode:    noControlMode,
@@ -203,6 +347,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		filterStatus = cohort.StatusFilterAll
 	}
 	minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
+	sortParam := normalizeSortForTab(tab, r.FormValue("sort"))
 
 	_, err := s.cohortSvc.RecordAction(r.Context(), cohort.ActionRequest{
 		AccountID:  accountID,
@@ -256,6 +401,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				Tab:        tab,
 				MinLossRub: minLossRub,
 				Status:     filterStatus,
+				Sort:       sortParam,
 				CSRFToken:  sess.CSRFToken,
 			})
 			return
@@ -274,6 +420,9 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		params.Set("tab", tab)
 		params.Set("min_loss", strconv.FormatInt(minLossRub, 10))
 		params.Set("status", filterStatus)
+		if sortParam != "" {
+			params.Set("sort", sortParam)
+		}
 		http.Redirect(w, r, "/queue?"+params.Encode(), http.StatusSeeOther)
 		return
 	}
@@ -440,4 +589,70 @@ func parsePositiveID(raw string) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+func normalizeSortForTab(tab, rawSort string) string {
+	s := cohort.NormalizeQueueSort(rawSort)
+	if s == "" {
+		return ""
+	}
+	switch tab {
+	case cohort.TabNoScore:
+		if s == cohort.SortClientAsc || s == cohort.SortClientDesc {
+			return s
+		}
+		return ""
+	case cohort.TabControl, cohort.TabLowRisk:
+		if s == cohort.SortStatusAsc || s == cohort.SortStatusDesc {
+			return ""
+		}
+		return s
+	default:
+		return s
+	}
+}
+
+func buildQueueSortOptions(tab, effectiveSort string) []QueueSortOption {
+	var opts []QueueSortOption
+	switch tab {
+	case cohort.TabNoScore:
+		opts = []QueueSortOption{
+			{Value: cohort.SortDefault, Label: "По умолчанию"},
+			{Value: cohort.SortClientAsc, Label: "Клиент: А–Я"},
+			{Value: cohort.SortClientDesc, Label: "Клиент: Я–А"},
+		}
+	case cohort.TabLowRisk:
+		opts = []QueueSortOption{
+			{Value: cohort.SortRiskDesc, Label: "Сначала высокий риск"},
+			{Value: cohort.SortRiskAsc, Label: "Сначала низкий риск"},
+			{Value: cohort.SortLossDesc, Label: "Сначала большие потери"},
+			{Value: cohort.SortLossAsc, Label: "Сначала меньшие потери"},
+			{Value: cohort.SortClientAsc, Label: "Клиент: А–Я"},
+			{Value: cohort.SortClientDesc, Label: "Клиент: Я–А"},
+		}
+	case cohort.TabControl:
+		opts = []QueueSortOption{
+			{Value: cohort.SortLossDesc, Label: "Сначала большие потери"},
+			{Value: cohort.SortLossAsc, Label: "Сначала меньшие потери"},
+			{Value: cohort.SortRiskDesc, Label: "Сначала высокий риск"},
+			{Value: cohort.SortRiskAsc, Label: "Сначала низкий риск"},
+			{Value: cohort.SortClientAsc, Label: "Клиент: А–Я"},
+			{Value: cohort.SortClientDesc, Label: "Клиент: Я–А"},
+		}
+	default:
+		opts = []QueueSortOption{
+			{Value: cohort.SortLossDesc, Label: "Сначала большие потери"},
+			{Value: cohort.SortLossAsc, Label: "Сначала меньшие потери"},
+			{Value: cohort.SortRiskDesc, Label: "Сначала высокий риск"},
+			{Value: cohort.SortRiskAsc, Label: "Сначала низкий риск"},
+			{Value: cohort.SortStatusAsc, Label: "Сначала не отработаны"},
+			{Value: cohort.SortStatusDesc, Label: "Сначала пропущенные и отработанные"},
+			{Value: cohort.SortClientAsc, Label: "Клиент: А–Я"},
+			{Value: cohort.SortClientDesc, Label: "Клиент: Я–А"},
+		}
+	}
+	for i := range opts {
+		opts[i].Selected = opts[i].Value == effectiveSort
+	}
+	return opts
 }

@@ -139,8 +139,24 @@
     }
   }
 
+  const INTERACTIVE_ROW_SELECTOR =
+    'a, button, input, select, textarea, label, form, .table-actions, [role="button"], [role="link"]';
+
+  function isSafeRelativeHref(href) {
+    if (typeof href !== 'string' || !href.startsWith('/') || href.startsWith('//') || href.includes('\\')) {
+      return false;
+    }
+    try {
+      return new URL(href, window.location.origin).origin === window.location.origin;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Non-blocking click handler: never prevents default or stops HTMX hx-post.
   document.addEventListener('click', function (event) {
+    if (!(event.target instanceof Element)) return;
+
     const copyBtn = event.target.closest('[data-copy-target]');
     if (copyBtn) {
       try {
@@ -162,7 +178,40 @@
       pwdToggle.setAttribute('aria-label', reveal ? 'Скрыть пароль' : 'Показать пароль');
       pwdToggle.textContent = reveal ? 'Скрыть' : 'Показать';
       input.focus();
+      return;
     }
+
+    if (event.defaultPrevented || event.button !== 0 || event.shiftKey || event.altKey) return;
+    const row = event.target.closest('tr[data-href]');
+    if (!row) return;
+    if (event.target.closest(INTERACTIVE_ROW_SELECTOR)) return;
+
+    const selection = window.getSelection ? window.getSelection() : null;
+    if (selection && selection.toString().trim() !== '') return;
+
+    const href = row.getAttribute('data-href');
+    if (!isSafeRelativeHref(href)) return;
+
+    if (event.metaKey || event.ctrlKey) {
+      window.open(href, '_blank', 'noopener');
+    } else {
+      window.location.assign(href);
+    }
+  });
+
+  // Middle-click opens full-row customer link in a new tab without interfering with interactive controls.
+  document.addEventListener('auxclick', function (event) {
+    if (!(event.target instanceof Element)) return;
+    if (event.defaultPrevented || event.button !== 1) return;
+    const row = event.target.closest('tr[data-href]');
+    if (!row) return;
+    if (event.target.closest(INTERACTIVE_ROW_SELECTOR)) return;
+
+    const href = row.getAttribute('data-href');
+    if (!isSafeRelativeHref(href)) return;
+
+    event.preventDefault();
+    window.open(href, '_blank', 'noopener');
   });
 
   function syncAllFileInputs() {

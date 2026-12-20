@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"norisk/internal/cohort"
 	"norisk/internal/config"
 	"norisk/internal/domain"
 	"norisk/internal/ingest"
@@ -934,5 +935,263 @@ func TestImportHTTP_StalePending409_OutOfOrder409_AndNoteTooLong400(t *testing.T
 	}, true, "action-panel")
 	if noteRec.Code != http.StatusBadRequest {
 		t.Fatalf("overlong note status = %d, want 400; body=%s", noteRec.Code, noteRec.Body.String())
+	}
+}
+
+func extractQueueRowOrder(body string) []string {
+	re := regexp.MustCompile(`data-testid="queue-row-([^"]+)"`)
+	matches := re.FindAllStringSubmatch(body, -1)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) == 2 {
+			out = append(out, m[1])
+		}
+	}
+	return out
+}
+
+func TestQueueSortingHTTPAndActionRedirect(t *testing.T) {
+	// Source: docs/adr/003-rules-snapshot-diff-and-cohort-freeze.md & docs/routes-and-ui.md.
+	cfg := defaultTestConfig()
+	cfg.ControlPercent = 50
+	srv, _ := newTestServerWithLogs(t, cfg)
+	cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
+
+	csvData := strings.Join([]string{
+		"account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong",
+		// 50/50 split in mid bucket: acc_01 -> work (score=70, loss=280000), acc_02 -> control, acc_03 -> work (score=95, loss=190000), acc_04 -> control, acc_05 -> work (score=75, loss=225000).
+		"acc_01,srv_01,Gamma,c1@example.test,0,VPS,4000,month,active,2025-01-01,2026-12-03,0",
+		"acc_02,srv_02,alpha,c2@example.test,0,VPS,2000,month,active,2026-11-15,2026-12-03,0",
+		"acc_03,srv_03,Delta,c3@example.test,0,VPS,2000,month,suspended,2025-01-01,2026-12-03,0",
+		"acc_04,srv_04,Zulu,c4@example.test,0,VPS,4000,month,suspended,2026-11-15,2026-12-03,0",
+		"acc_05,srv_05,beta,c5@example.test,0,VPS,3000,month,active,2026-11-15,2026-12-03,0",
+		// Low-risk (<70): acc_07 (score=48), acc_08 (score=36).
+		"acc_07,srv_07,charlie,c7@example.test,0,VPS,1000,month,active,2025-01-01,2026-12-06,1",
+		"acc_08,srv_08,Bravo,c8@example.test,0,VPS,5000,month,active,2025-01-01,2026-12-10,1",
+		// No-score: acc_10 ("Zebra"), acc_11 ("alpha_ns").
+		"acc_10,srv_10,Zebra,c10@example.test,0,VPS,1000,month,deleted,2025-01-01,2026-12-03,0",
+		"acc_11,srv_11,alpha_ns,c11@example.test,0,VPS,1000,month,deleted,2025-01-01,2026-12-03,0",
+	}, "\n")
+
+	impRec := postMultipartCSV(t, srv, cookie, csrf, "snap.csv", []byte(csvData), map[string]string{"as_of": "2026-12-01"}, true)
+	if impRec.Code != http.StatusOK {
+		t.Fatalf("POST /import status = %d, want 200; body=%s", impRec.Code, impRec.Body.String())
+	}
+
+	cases := []struct {
+		name string
+		path string
+		want []string
+	}{
+		{"default work (loss_desc)", "/queue", []string{"acc_01", "acc_05", "acc_03"}},
+		{"work risk_asc", "/queue?sort=risk_asc", []string{"acc_01", "acc_05", "acc_03"}},
+		{"work risk_desc", "/queue?sort=risk_desc", []string{"acc_03", "acc_05", "acc_01"}},
+		{"work loss_asc", "/queue?sort=loss_asc", []string{"acc_03", "acc_05", "acc_01"}},
+		{"low_risk risk_asc", "/queue?tab=low_risk&sort=risk_asc", []string{"acc_08", "acc_07"}},
+		{"no_score client_desc", "/queue?tab=no_score&sort=client_desc", []string{"acc_10", "acc_11"}},
+		{"invalid sql injection ignored", "/queue?sort=bad;sql", []string{"acc_01", "acc_05", "acc_03"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := getPage(t, srv, cookie, tc.path, false, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", tc.path, rec.Code)
+			}
+			body := rec.Body.String()
+			got := extractQueueRowOrder(body)
+			if len(got) != len(tc.want) {
+				t.Fatalf("GET %s rows = %v, want %v", tc.path, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("GET %s rows = %v, want %v", tc.path, got, tc.want)
+				}
+			}
+		})
+	}
+
+	t.Run("work rows have data-href and status_desc selects option", func(t *testing.T) {
+		rec := getPage(t, srv, cookie, "/queue?tab=work&sort=status_desc", false, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /queue?tab=work&sort=status_desc status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, `<option value="status_desc" selected>`) {
+			t.Fatalf("expected <option value=\"status_desc\" selected> in #queue-sort HTML")
+		}
+		acc01ID := lookupAccountID(t, srv.db, "acc_01")
+		wantHref := fmt.Sprintf(`data-href="/customers/%d?min_loss=`, acc01ID)
+		if !strings.Contains(body, wantHref) {
+			t.Fatalf("expected row data-href containing %q in queue table", wantHref)
+		}
+	})
+
+	t.Run("no_score hides risk and loss sort links", func(t *testing.T) {
+		rec := getPage(t, srv, cookie, "/queue?tab=no_score", false, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /queue?tab=no_score status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, forbidden := range []string{"sort=risk_", "sort=loss_", `data-testid="sort-col-risk"`, `data-testid="sort-col-loss"`} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("unexpected %q in tab=no_score HTML", forbidden)
+			}
+		}
+		acc10ID := lookupAccountID(t, srv.db, "acc_10")
+		wantHref := fmt.Sprintf(`data-href="/customers/%d?min_loss=`, acc10ID)
+		if !strings.Contains(body, wantHref) {
+			t.Fatalf("expected row data-href containing %q in no_score queue table", wantHref)
+		}
+	})
+
+	// Non-HTMX POST /customers/{id}/actions preserves valid sort in redirect Location.
+	acc01ID := lookupAccountID(t, srv.db, "acc_01")
+	actRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc01ID), url.Values{
+		"status":        {"skipped"},
+		"source":        {"queue"},
+		"tab":           {"work"},
+		"min_loss":      {"0"},
+		"filter_status": {"all"},
+		"sort":          {"risk_desc"},
+	}, false, "")
+	if actRec.Code != http.StatusSeeOther {
+		t.Fatalf("POST /actions status = %d, want 303", actRec.Code)
+	}
+	loc := actRec.Header().Get("Location")
+	parsedLoc, err := url.Parse(loc)
+	if err != nil {
+		t.Fatalf("parse redirect Location %q: %v", loc, err)
+	}
+	if parsedLoc.Path != "/queue" || parsedLoc.Query().Get("sort") != "risk_desc" || parsedLoc.Query().Get("tab") != "work" {
+		t.Fatalf("redirect Location = %q, want /queue with sort=risk_desc and tab=work", loc)
+	}
+
+	// Invalid sort in form is stripped from redirect Location.
+	actBadSort := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc01ID), url.Values{
+		"status": {"undone"},
+		"source": {"queue"},
+		"tab":    {"work"},
+		"sort":   {"risk_desc; DROP TABLE accounts"},
+	}, false, "")
+	if actBadSort.Code != http.StatusSeeOther {
+		t.Fatalf("POST /actions (bad sort) status = %d, want 303", actBadSort.Code)
+	}
+	if strings.Contains(actBadSort.Header().Get("Location"), "sort=") {
+		t.Fatalf("invalid sort leaked into redirect Location: %q", actBadSort.Header().Get("Location"))
+	}
+}
+
+func TestQueueViewModelSortHelpers(t *testing.T) {
+	dWorkDefault := queuePageData{
+		Tab:           cohort.TabWork,
+		MinLossRub:    500,
+		Status:        cohort.StatusFilterPending,
+		Sort:          "",
+		EffectiveSort: cohort.EffectiveQueueSort(cohort.TabWork, ""),
+	}
+
+	// ColumnAriaSort & ColumnSortDir on work default (loss_desc).
+	if got := dWorkDefault.ColumnSortDir("loss"); got != "desc" {
+		t.Errorf("ColumnSortDir(loss) = %q, want desc", got)
+	}
+	if got := dWorkDefault.ColumnAriaSort("loss"); got != "descending" {
+		t.Errorf("ColumnAriaSort(loss) = %q, want descending", got)
+	}
+	if got := dWorkDefault.ColumnSortDir("risk"); got != "" {
+		t.Errorf("ColumnSortDir(risk) = %q, want empty", got)
+	}
+	if got := dWorkDefault.ColumnAriaSort("risk"); got != "none" {
+		t.Errorf("ColumnAriaSort(risk) = %q, want none", got)
+	}
+
+	// ColumnSortURL toggles active loss_desc -> loss_asc, starts risk -> risk_desc, client -> client_asc, status -> status_asc, resets page=1.
+	assertURLQuery := func(rawURL string, want map[string]string, absent ...string) {
+		t.Helper()
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", rawURL, err)
+		}
+		if u.Path != "/queue" {
+			t.Fatalf("path = %q, want /queue", u.Path)
+		}
+		q := u.Query()
+		for k, v := range want {
+			if q.Get(k) != v {
+				t.Errorf("%s: query[%q] = %q, want %q", rawURL, k, q.Get(k), v)
+			}
+		}
+		for _, k := range absent {
+			if q.Has(k) {
+				t.Errorf("%s: expected query[%q] to be absent, got %q", rawURL, k, q.Get(k))
+			}
+		}
+	}
+
+	assertURLQuery(dWorkDefault.ColumnSortURL("loss"), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "loss_asc",
+	}, "page")
+	assertURLQuery(dWorkDefault.ColumnSortURL("risk"), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "risk_desc",
+	}, "page")
+	assertURLQuery(dWorkDefault.ColumnSortURL("client"), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "client_asc",
+	}, "page")
+	assertURLQuery(dWorkDefault.ColumnSortURL("status"), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "status_asc",
+	}, "page")
+
+	// QueueURL: omits page when <= 1, includes page when > 1, drops status on non-work tabs, drops invalid sort on target tab.
+	assertURLQuery(dWorkDefault.QueueURL(cohort.TabWork, cohort.StatusFilterPending, cohort.SortStatusAsc, 1), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "status_asc",
+	}, "page")
+	assertURLQuery(dWorkDefault.QueueURL(cohort.TabWork, cohort.StatusFilterPending, cohort.SortRiskAsc, 3), map[string]string{
+		"tab": "work", "min_loss": "500", "status": "pending", "sort": "risk_asc", "page": "3",
+	})
+	assertURLQuery(dWorkDefault.QueueURL(cohort.TabControl, cohort.StatusFilterPending, cohort.SortStatusAsc, 2), map[string]string{
+		"tab": "control", "min_loss": "500", "page": "2",
+	}, "status", "sort")
+	assertURLQuery(dWorkDefault.QueueURL(cohort.TabNoScore, cohort.StatusFilterPending, cohort.SortRiskDesc, 1), map[string]string{
+		"tab": "no_score", "min_loss": "500",
+	}, "status", "sort", "page")
+	assertURLQuery(dWorkDefault.QueueURL(cohort.TabNoScore, "", cohort.SortClientDesc, 2), map[string]string{
+		"tab": "no_score", "min_loss": "500", "sort": "client_desc", "page": "2",
+	}, "status")
+
+	// Toggling asc -> desc for client and status.
+	dClientAsc := queuePageData{Tab: cohort.TabNoScore, Sort: cohort.SortClientAsc, EffectiveSort: cohort.SortClientAsc}
+	if dClientAsc.ColumnAriaSort("client") != "ascending" || dClientAsc.ColumnSortDir("client") != "asc" {
+		t.Errorf("unexpected client_asc state: dir=%q aria=%q", dClientAsc.ColumnSortDir("client"), dClientAsc.ColumnAriaSort("client"))
+	}
+	assertURLQuery(dClientAsc.ColumnSortURL("client"), map[string]string{"tab": "no_score", "sort": "client_desc"})
+
+	// SortOptions per tab.
+	workOpts := buildQueueSortOptions(cohort.TabWork, cohort.SortLossDesc)
+	if len(workOpts) != 8 || !workOpts[0].Selected || workOpts[0].Value != cohort.SortLossDesc {
+		t.Errorf("unexpected work SortOptions: %+v", workOpts)
+	}
+	workStatusDescOpts := buildQueueSortOptions(cohort.TabWork, cohort.SortStatusDesc)
+	foundStatusDesc := false
+	for _, opt := range workStatusDescOpts {
+		if opt.Value == cohort.SortStatusDesc {
+			foundStatusDesc = opt.Selected
+		} else if opt.Selected {
+			t.Errorf("expected only status_desc selected, but %+v is also selected", opt)
+		}
+	}
+	if !foundStatusDesc {
+		t.Errorf("expected status_desc option selected in work SortOptions: %+v", workStatusDescOpts)
+	}
+	ctrlOpts := buildQueueSortOptions(cohort.TabControl, cohort.SortLossDesc)
+	if len(ctrlOpts) != 6 {
+		t.Errorf("control SortOptions len = %d, want 6", len(ctrlOpts))
+	}
+	lowOpts := buildQueueSortOptions(cohort.TabLowRisk, cohort.SortRiskDesc)
+	if len(lowOpts) != 6 || lowOpts[0].Value != cohort.SortRiskDesc || !lowOpts[0].Selected {
+		t.Errorf("unexpected low_risk SortOptions: %+v", lowOpts)
+	}
+	nsOpts := buildQueueSortOptions(cohort.TabNoScore, cohort.SortDefault)
+	if len(nsOpts) != 3 || nsOpts[0].Value != cohort.SortDefault || !nsOpts[0].Selected {
+		t.Errorf("unexpected no_score SortOptions: %+v", nsOpts)
 	}
 }

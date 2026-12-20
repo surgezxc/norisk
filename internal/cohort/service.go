@@ -28,6 +28,16 @@ const (
 	StatusFilterContacted = "contacted"
 	StatusFilterSkipped   = "skipped"
 
+	SortDefault    = ""
+	SortLossDesc   = "loss_desc"
+	SortLossAsc    = "loss_asc"
+	SortRiskDesc   = "risk_desc"
+	SortRiskAsc    = "risk_asc"
+	SortClientAsc  = "client_asc"
+	SortClientDesc = "client_desc"
+	SortStatusAsc  = "status_asc"
+	SortStatusDesc = "status_desc"
+
 	DefaultPageSize    = 50
 	MaxPageSize        = 200
 	MaxNoteRunes       = 1000
@@ -49,8 +59,65 @@ type QueueFilter struct {
 	Tab          string
 	MinLossMinor int64
 	Status       string
+	Sort         string
 	Page         int
 	PageSize     int
+}
+
+// NormalizeQueueSort validates raw against the queue sort whitelist and returns "" for unknown/empty values.
+func NormalizeQueueSort(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case SortLossDesc:
+		return SortLossDesc
+	case SortLossAsc:
+		return SortLossAsc
+	case SortRiskDesc:
+		return SortRiskDesc
+	case SortRiskAsc:
+		return SortRiskAsc
+	case SortClientAsc:
+		return SortClientAsc
+	case SortClientDesc:
+		return SortClientDesc
+	case SortStatusAsc:
+		return SortStatusAsc
+	case SortStatusDesc:
+		return SortStatusDesc
+	default:
+		return SortDefault
+	}
+}
+
+// EffectiveQueueSort resolves the effective SQL sort key for the given tab and requested sort.
+func EffectiveQueueSort(tab, sort string) string {
+	s := NormalizeQueueSort(sort)
+	switch tab {
+	case TabNoScore:
+		if s == SortClientAsc || s == SortClientDesc {
+			return s
+		}
+		return SortDefault
+	case TabLowRisk:
+		if s != "" && s != SortStatusAsc && s != SortStatusDesc {
+			return s
+		}
+		return SortRiskDesc
+	case TabControl:
+		if s != "" && s != SortStatusAsc && s != SortStatusDesc {
+			return s
+		}
+		return SortLossDesc
+	case TabWork:
+		if s != "" {
+			return s
+		}
+		return SortLossDesc
+	default:
+		if s != "" {
+			return s
+		}
+		return SortLossDesc
+	}
 }
 
 // QueueTabCounts summarizes account counts across tabs for the active min_loss filter.
@@ -250,21 +317,22 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 
 	var totalCount int
 	var items []QueueItem
+	effectiveSort := EffectiveQueueSort(tab, filter.Sort)
 
 	switch tab {
 	case TabNoScore:
 		totalCount = tabCounts.NoScore
-		items, err = queryNoScoreQueueTx(ctx, tx, page, pageSize)
+		items, err = queryNoScoreQueueTx(ctx, tx, effectiveSort, page, pageSize)
 	case TabLowRisk:
 		totalCount = tabCounts.LowRisk
-		items, err = queryLowRiskQueueTx(ctx, tx, page, pageSize)
+		items, err = queryLowRiskQueueTx(ctx, tx, effectiveSort, page, pageSize)
 	case TabControl:
 		totalCount = tabCounts.Control
-		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, page, pageSize)
+		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, effectiveSort, page, pageSize)
 	default:
 		totalCount, err = countWorkQueueTx(ctx, tx, minLoss, status)
 		if err == nil {
-			items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, page, pageSize)
+			items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, effectiveSort, page, pageSize)
 		}
 	}
 	if err != nil {
@@ -915,7 +983,23 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 	return s, nil
 }
 
-func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, page, pageSize int) ([]QueueItem, error) {
+func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	var orderBy string
+	switch effectiveSort {
+	case SortRiskAsc:
+		orderBy = `COALESCE(a.risk_score, 999999) ASC, COALESCE(a.expected_loss_minor, 0) DESC, a.external_id ASC`
+	case SortLossDesc:
+		orderBy = `COALESCE(a.expected_loss_minor, 0) DESC, COALESCE(a.risk_score, -1) DESC, a.external_id ASC`
+	case SortLossAsc:
+		orderBy = `COALESCE(a.expected_loss_minor, 0) ASC, COALESCE(a.risk_score, -1) DESC, a.external_id ASC`
+	case SortClientAsc:
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, a.external_id ASC`
+	case SortClientDesc:
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
+	default:
+		orderBy = `COALESCE(a.risk_score, -1) DESC, COALESCE(a.expected_loss_minor, 0) DESC, a.external_id ASC`
+	}
+
 	rows, err := tx.QueryContext(ctx, `
 		SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
 		       a.score_status, a.risk_score, a.expected_loss_minor, a.risk_reason, a.updated_at
@@ -926,9 +1010,7 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, page, pageSize int) ([
 		      SELECT 1 FROM work_assignments wa
 		      WHERE wa.account_id = a.id AND wa.is_active = 1
 		  )
-		ORDER BY COALESCE(a.risk_score, -1) DESC,
-		         COALESCE(a.expected_loss_minor, 0) DESC,
-		         a.external_id ASC
+		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?
 	`, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -1010,7 +1092,7 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 	return count, nil
 }
 
-func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter string, page, pageSize int) ([]QueueItem, error) {
+func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
 	cohortClause := "wa.cohort IN ('work', 'vip_work')"
 	actionStatusExpr := `COALESCE(
 		           (SELECT CASE al.status
@@ -1064,10 +1146,36 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		args = append(args, targetStatus)
 	}
 
+	var orderBy string
+	switch effectiveSort {
+	case SortLossAsc:
+		orderBy = `expected_loss_minor ASC, risk_score ASC, external_id ASC`
+	case SortRiskDesc:
+		orderBy = `risk_score DESC, expected_loss_minor DESC, external_id ASC`
+	case SortRiskAsc:
+		orderBy = `risk_score ASC, expected_loss_minor DESC, external_id ASC`
+	case SortClientAsc:
+		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, external_id ASC`
+	case SortClientDesc:
+		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, external_id DESC`
+	case SortStatusAsc:
+		if tab == TabWork {
+			orderBy = `CASE action_status WHEN 'none' THEN 0 WHEN 'contacted' THEN 1 ELSE 2 END ASC, expected_loss_minor DESC, risk_score DESC, external_id ASC`
+		} else {
+			orderBy = `expected_loss_minor DESC, risk_score DESC, external_id ASC`
+		}
+	case SortStatusDesc:
+		if tab == TabWork {
+			orderBy = `CASE action_status WHEN 'none' THEN 0 WHEN 'contacted' THEN 1 ELSE 2 END DESC, expected_loss_minor DESC, risk_score DESC, external_id ASC`
+		} else {
+			orderBy = `expected_loss_minor DESC, risk_score DESC, external_id ASC`
+		}
+	default:
+		orderBy = `expected_loss_minor DESC, risk_score DESC, external_id ASC`
+	}
+
 	query += `
-		ORDER BY expected_loss_minor DESC,
-		         risk_score DESC,
-		         external_id ASC
+		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
 	`
 	args = append(args, pageSize, (page-1)*pageSize)
@@ -1119,12 +1227,22 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 	return items, rows.Err()
 }
 
-func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, page, pageSize int) ([]QueueItem, error) {
+func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	var orderBy string
+	switch effectiveSort {
+	case SortClientAsc:
+		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, external_id ASC`
+	case SortClientDesc:
+		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, external_id DESC`
+	default:
+		orderBy = `external_id ASC`
+	}
+
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, external_id, display_name, email, currency, score_status, risk_reason, updated_at
 		FROM accounts
 		WHERE erased_at IS NULL AND score_status = 'no_score'
-		ORDER BY external_id ASC
+		ORDER BY `+orderBy+`
 		LIMIT ? OFFSET ?
 	`, pageSize, (page-1)*pageSize)
 	if err != nil {

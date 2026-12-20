@@ -13,9 +13,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
 
 const (
@@ -23,7 +24,26 @@ const (
 	MetaKeyPIIHashSalt       = "pii_hash_salt"
 	SettingKeyControlPercent = "control_percent"
 	piiSaltByteLen           = 32
+	CollationRuNocase        = "norisk_ru_nocase"
 )
+
+var registerCollationsOnce sync.Once
+
+func init() {
+	registerSQLiteCollations()
+}
+
+func registerSQLiteCollations() {
+	registerCollationsOnce.Do(func() {
+		sqlite.MustRegisterCollationUtf8(CollationRuNocase, func(left, right string) int {
+			return strings.Compare(normalizeRuSortKey(left), normalizeRuSortKey(right))
+		})
+	})
+}
+
+func normalizeRuSortKey(s string) string {
+	return strings.ReplaceAll(strings.ToLower(s), "ё", "е")
+}
 
 //go:embed schema.sql
 var schemaSQL string
@@ -46,6 +66,8 @@ func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 			}
 		}
 	}
+
+	registerSQLiteCollations()
 
 	dsn := buildDSN(trimmed, isMemory)
 	db, err := sql.Open("sqlite", dsn)
