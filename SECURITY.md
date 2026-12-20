@@ -1,12 +1,13 @@
 # Самопроверка безопасности — NoRisk (MVP, история P1)
 
-- **Дата проверки:** 2026-12-19
-- **Охват:** Go HTTP/HTMX-сервер (`cmd/norisk`, `internal/`), шаблоны и статика (`web/`), демо-фикстуры (`web/demo/`, `docs/fixtures/`), конфиги (`Dockerfile`, `docker-compose.yml`, `deploy/Caddyfile.example`, `.gitignore`), история git (`git log --all`), Playwright E2E.
+- **Дата проверки:** 2026-12-20 (с учётом коммита `c176cc2`)
+- **Охват:** Go HTTP/HTMX-сервер и CLI `norisk backtest` (`cmd/norisk`, `internal/`), шаблоны и статика (`web/`), демо-фикстуры (`web/demo/`, `docs/fixtures/`), конфиги (`Dockerfile`, `docker-compose.yml`, `deploy/Caddyfile.example`, `.gitignore`), история git (`git log --all`), Playwright E2E.
 - **Итог аудита:** **ПРОЙДЕНО** — критических и высоких уязвимостей (`Critical` / `High`) не найдено.
 - **Команды проверки:**
   - `npm test` (все Go-тесты с `-race`, `go vet` и Playwright E2E-тесты в Chromium, включая XSS-проверку)
   - `npm audit --audit-level=moderate` — `0 vulnerabilities`
   - `git log --all --stat -- .env '*.env' '*secret*' '*key*'` — секретов в истории git нет
+- **CLI-поверхность `norisk backtest` (`cmd/norisk/main.go`, `internal/backtest/backtest.go`):** работает локально в изолированной in-memory SQLite без записи ПДн на диск, не открывает HTTP-порт, не требует `NORISK_ADMIN_PASSWORD`, отклоняет лишние позиционные аргументы без вывода сырых значений и не включает сырые ПДн в ошибки валидации (подтверждено тестами `TestRunInvalidCSVDoesNotLeakPII` и `TestRunBacktestUnexpectedPositionalArgs`).
 
 ---
 
