@@ -42,7 +42,7 @@
 
 ## Фаза 4 — Pre-Pilot (после веб-MVP)
 
-- [ ] **T018** Реализовать CLI-команду `norisk backtest` (`FR-006`) поверх пакетов `internal/domain` и `internal/ingest` для серии исторических CSV с явными датами `as_of`: вывод `events_total`, `base_churn_rate`, `high_churn_rate`, `lift` (и `--json`), `small_sample_warning` при `< 50` исходах + тест на синтетической истории.
+- [x] **T018** Реализовать CLI-команду `norisk backtest` (`FR-006`) поверх пакетов `internal/domain` и `internal/ingest` для серии исторических CSV с явными датами `as_of`: вывод `events_total`, `base_churn_rate`, `high_churn_rate`, `lift` (и `--json`), `small_sample_warning` при `< 50` исходах + тест на синтетической истории.
 
 ---
 

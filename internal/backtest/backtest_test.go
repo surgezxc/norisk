@@ -1,0 +1,429 @@
+package backtest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"norisk/internal/domain"
+)
+
+func TestParseSnapshotsFlag(t *testing.T) {
+	t.Run("valid YYYY-MM-DD and RFC3339", func(t *testing.T) {
+		specs, err := ParseSnapshotsFlag("snap1.csv:2026-10-01, snap2.csv:2026-11-01T12:30:00Z")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 2 {
+			t.Fatalf("expected 2 specs, got %d", len(specs))
+		}
+		if specs[0].Path != "snap1.csv" || specs[0].AsOf.Format(time.RFC3339) != "2026-10-01T00:00:00Z" {
+			t.Fatalf("unexpected spec[0]: %+v", specs[0])
+		}
+		if specs[1].Path != "snap2.csv" || specs[1].AsOf.Format(time.RFC3339) != "2026-11-01T12:30:00Z" {
+			t.Fatalf("unexpected spec[1]: %+v", specs[1])
+		}
+	})
+
+	t.Run("colons in path", func(t *testing.T) {
+		specs, err := ParseSnapshotsFlag(`C:\exports\snap1.csv:2026-10-01,dir:v1/snap2.csv:2026-11-01T12:00:00+03:00`)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(specs) != 2 {
+			t.Fatalf("expected 2 specs, got %d", len(specs))
+		}
+		if specs[0].Path != `C:\exports\snap1.csv` || specs[0].AsOf.Format(time.RFC3339) != "2026-10-01T00:00:00Z" {
+			t.Fatalf("unexpected spec[0]: %+v", specs[0])
+		}
+		if specs[1].Path != "dir:v1/snap2.csv" || specs[1].AsOf.Format(time.RFC3339) != "2026-11-01T09:00:00Z" {
+			t.Fatalf("unexpected spec[1]: %+v", specs[1])
+		}
+	})
+
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"empty", ""},
+		{"single snapshot", "snap1.csv:2026-10-01"},
+		{"empty entry", "snap1.csv:2026-10-01,"},
+		{"missing date", "snap1.csv,snap2.csv:2026-10-02"},
+		{"empty path", ":2026-10-01,snap2.csv:2026-10-02"},
+		{"bad date", "snap1.csv:not-a-date,snap2.csv:2026-10-02"},
+		{"descending dates", "snap1.csv:2026-11-01,snap2.csv:2026-10-01"},
+		{"equal dates", "snap1.csv:2026-10-01,snap2.csv:2026-10-01"},
+		{"equal instants different timezones", "snap1.csv:2026-10-01T00:00:00Z,snap2.csv:2026-10-01T03:00:00+03:00"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseSnapshotsFlag(tc.raw); err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.raw)
+			}
+		})
+	}
+}
+
+func TestRunFixtures(t *testing.T) {
+	ctx := context.Background()
+	snap1 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_1.csv")
+	snap2 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_2.csv")
+
+	res, err := Run(ctx, Options{
+		Snapshots: []SnapshotSpec{
+			{Path: snap1, AsOf: mustDate(t, "2026-12-01")},
+			{Path: snap2, AsOf: mustDate(t, "2026-12-08")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	if res.SnapshotsCount != 2 {
+		t.Fatalf("expected 2 snapshots, got %d", res.SnapshotsCount)
+	}
+	// acc_101 renewed (1), acc_102 deleted/churned (1), acc_105a renewed (1), acc_105b cancelled/churned (1).
+	// All three accounts (101, 102, 105) have prior risk_score >= 70.
+	if res.EventsTotal != 4 || res.RenewedTotal != 2 || res.ChurnedTotal != 2 {
+		t.Fatalf("unexpected totals: events=%d renewed=%d churned=%d", res.EventsTotal, res.RenewedTotal, res.ChurnedTotal)
+	}
+	if res.HighEventsTotal != 4 || res.HighChurnedTotal != 2 {
+		t.Fatalf("unexpected high totals: high_events=%d high_churned=%d", res.HighEventsTotal, res.HighChurnedTotal)
+	}
+	assertApprox(t, res.BaseChurnRate, 0.5, "base_churn_rate")
+	assertApprox(t, res.HighChurnRate, 0.5, "high_churn_rate")
+	if res.Lift == nil {
+		t.Fatalf("expected non-nil lift")
+	}
+	assertApprox(t, *res.Lift, 1.0, "lift")
+	if !res.SmallSampleWarning {
+		t.Fatalf("expected small_sample_warning=true for 4 events")
+	}
+}
+
+func TestRunSyntheticLiftAndNoFutureLeakage(t *testing.T) {
+	dir := t.TempDir()
+	// Build 3 snapshots:
+	// Transition 1 (Oct -> Nov): 15 high-risk (9 churned, 6 renewed) + 15 low-risk (1 churned, 14 renewed) = 30 events
+	// Transition 2 (Nov -> Dec): 15 high-risk (9 churned, 6 renewed) + 15 low-risk (2 churned, 13 renewed) = 30 events
+	// Total: 60 events, 21 churned (base=0.35), 30 high events, 18 high churned (high=0.60), lift = 0.60/0.35 = 12/7.
+	s1 := filepath.Join(dir, "s1.csv")
+	s2 := filepath.Join(dir, "s2.csv")
+	s3 := filepath.Join(dir, "s3.csv")
+
+	var b1, b2, b3 strings.Builder
+	const header = "account_id,service_id,balance,price,status,created_at,expires_at,auto_prolong\n"
+	b1.WriteString(header)
+	b2.WriteString(header)
+	b3.WriteString(header)
+
+	// Wave 1 (evaluated Oct 1 -> Nov 1)
+	for i := 1; i <= 15; i++ {
+		// High-risk: suspended (floor 70), expires soon, balance 0, auto_prolong 0 -> score >= 70.
+		b1.WriteString(fmt.Sprintf("w1_hi_%02d,w1_sh_%02d,0,1000,suspended,2026-09-15,2026-10-03,0\n", i, i))
+		if i <= 9 {
+			// Becomes deleted in s2 (would be no_score after import, must still count as prior high-risk).
+			b2.WriteString(fmt.Sprintf("w1_hi_%02d,w1_sh_%02d,0,1000,deleted,2026-09-15,2026-10-03,0\n", i, i))
+			b3.WriteString(fmt.Sprintf("w1_hi_%02d,w1_sh_%02d,0,1000,deleted,2026-09-15,2026-10-03,0\n", i, i))
+		} else {
+			// Renewed in s2 and kept far in the future so it does not trigger another event in s3.
+			b2.WriteString(fmt.Sprintf("w1_hi_%02d,w1_sh_%02d,5000,1000,active,2025-01-01,2027-02-01,1\n", i, i))
+			b3.WriteString(fmt.Sprintf("w1_hi_%02d,w1_sh_%02d,5000,1000,active,2025-01-01,2027-02-01,1\n", i, i))
+		}
+
+		// Low-risk: active, expires far ahead, balance covers price, auto_prolong 1 -> score 0.
+		b1.WriteString(fmt.Sprintf("w1_lo_%02d,w1_sl_%02d,5000,1000,active,2025-01-01,2026-12-15,1\n", i, i))
+		if i <= 1 {
+			b2.WriteString(fmt.Sprintf("w1_lo_%02d,w1_sl_%02d,5000,1000,cancelled,2025-01-01,2026-12-15,1\n", i, i))
+			b3.WriteString(fmt.Sprintf("w1_lo_%02d,w1_sl_%02d,5000,1000,cancelled,2025-01-01,2026-12-15,1\n", i, i))
+		} else {
+			b2.WriteString(fmt.Sprintf("w1_lo_%02d,w1_sl_%02d,5000,1000,active,2025-01-01,2027-02-15,1\n", i, i))
+			b3.WriteString(fmt.Sprintf("w1_lo_%02d,w1_sl_%02d,5000,1000,active,2025-01-01,2027-02-15,1\n", i, i))
+		}
+	}
+
+	// Wave 2 (introduced in s2, evaluated Nov 1 -> Dec 1)
+	for i := 1; i <= 15; i++ {
+		b2.WriteString(fmt.Sprintf("w2_hi_%02d,w2_sh_%02d,0,1000,suspended,2026-10-15,2026-11-03,0\n", i, i))
+		if i <= 9 {
+			b3.WriteString(fmt.Sprintf("w2_hi_%02d,w2_sh_%02d,0,1000,deleted,2026-10-15,2026-11-03,0\n", i, i))
+		} else {
+			b3.WriteString(fmt.Sprintf("w2_hi_%02d,w2_sh_%02d,5000,1000,active,2025-01-01,2027-03-01,1\n", i, i))
+		}
+
+		b2.WriteString(fmt.Sprintf("w2_lo_%02d,w2_sl_%02d,5000,1000,active,2025-01-01,2027-01-15,1\n", i, i))
+		if i <= 2 {
+			b3.WriteString(fmt.Sprintf("w2_lo_%02d,w2_sl_%02d,5000,1000,cancelled,2025-01-01,2027-01-15,1\n", i, i))
+		} else {
+			b3.WriteString(fmt.Sprintf("w2_lo_%02d,w2_sl_%02d,5000,1000,active,2025-01-01,2027-03-15,1\n", i, i))
+		}
+	}
+
+	writeTestFile(t, s1, b1.String())
+	writeTestFile(t, s2, b2.String())
+	writeTestFile(t, s3, b3.String())
+
+	res, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: s1, AsOf: mustDate(t, "2026-10-01")},
+			{Path: s2, AsOf: mustDate(t, "2026-11-01")},
+			{Path: s3, AsOf: mustDate(t, "2026-12-01")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	if res.EventsTotal != 60 || res.ChurnedTotal != 21 || res.RenewedTotal != 39 {
+		t.Fatalf("unexpected totals: %+v", res)
+	}
+	if res.HighEventsTotal != 30 || res.HighChurnedTotal != 18 {
+		t.Fatalf("unexpected high totals: high_events=%d high_churned=%d", res.HighEventsTotal, res.HighChurnedTotal)
+	}
+	assertApprox(t, res.BaseChurnRate, 0.35, "base_churn_rate")
+	assertApprox(t, res.HighChurnRate, 0.60, "high_churn_rate")
+	if res.Lift == nil {
+		t.Fatalf("expected non-nil lift")
+	}
+	assertApprox(t, *res.Lift, 12.0/7.0, "lift")
+	if res.SmallSampleWarning {
+		t.Fatalf("expected small_sample_warning=false for 60 events")
+	}
+	if len(res.Steps) != 3 {
+		t.Fatalf("expected 3 steps, got %d", len(res.Steps))
+	}
+	if res.Steps[1].EventsTotal != 30 || res.Steps[2].EventsTotal != 30 {
+		t.Fatalf("unexpected per-step counts: %+v", res.Steps)
+	}
+}
+
+func TestRunSmallSampleBoundary(t *testing.T) {
+	runWithCount := func(n int) Result {
+		t.Helper()
+		dir := t.TempDir()
+		s1 := filepath.Join(dir, "s1.csv")
+		s2 := filepath.Join(dir, "s2.csv")
+		var b1, b2 strings.Builder
+		b1.WriteString("account_id,service_id,price,status,expires_at\n")
+		b2.WriteString("account_id,service_id,price,status,expires_at\n")
+		for i := 1; i <= n; i++ {
+			b1.WriteString(fmt.Sprintf("a_%02d,s_%02d,1000,active,2026-10-10\n", i, i))
+			b2.WriteString(fmt.Sprintf("a_%02d,s_%02d,1000,active,2026-11-10\n", i, i))
+		}
+		writeTestFile(t, s1, b1.String())
+		writeTestFile(t, s2, b2.String())
+
+		res, err := Run(context.Background(), Options{
+			Snapshots: []SnapshotSpec{
+				{Path: s1, AsOf: mustDate(t, "2026-10-01")},
+				{Path: s2, AsOf: mustDate(t, "2026-10-20")},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Run(%d) failed: %v", n, err)
+		}
+		return res
+	}
+
+	r49 := runWithCount(49)
+	if r49.EventsTotal != 49 || !r49.SmallSampleWarning {
+		t.Fatalf("expected events=49 warning=true, got %+v", r49)
+	}
+	if r49.Lift != nil {
+		t.Fatalf("expected lift=nil when base_churn_rate==0, got %v", *r49.Lift)
+	}
+
+	var buf bytes.Buffer
+	if err := FormatJSON(&buf, r49); err != nil {
+		t.Fatalf("FormatJSON failed: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if val, ok := parsed["lift"]; !ok || val != nil {
+		t.Fatalf("expected json lift=null, got %#v (present=%v)", val, ok)
+	}
+
+	r50 := runWithCount(50)
+	if r50.EventsTotal != 50 || r50.SmallSampleWarning {
+		t.Fatalf("expected events=50 warning=false, got %+v", r50)
+	}
+}
+
+func TestRunDropGuardrail(t *testing.T) {
+	base := filepath.Join("..", "..", "docs", "fixtures", "snapshot_drop_base.csv")
+	drop := filepath.Join("..", "..", "docs", "fixtures", "snapshot_drop_30pct.csv")
+
+	_, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: base, AsOf: mustDate(t, "2026-12-01")},
+			{Path: drop, AsOf: mustDate(t, "2026-12-08")},
+		},
+		ConfirmDrop: false,
+	})
+	if !errors.Is(err, ErrDropConfirmationRequired) {
+		t.Fatalf("expected ErrDropConfirmationRequired, got %v", err)
+	}
+
+	res, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: base, AsOf: mustDate(t, "2026-12-01")},
+			{Path: drop, AsOf: mustDate(t, "2026-12-08")},
+		},
+		ConfirmDrop: true,
+	})
+	if err != nil {
+		t.Fatalf("expected success with ConfirmDrop=true, got %v", err)
+	}
+	// docs/fixtures/expected.json (drop_guardrail_g6): missing_active_count = 3.
+	if res.ChurnedTotal != 3 || res.RenewedTotal != 0 || res.EventsTotal != 3 {
+		t.Fatalf("expected 3 churned events (0 renewed, 3 total) after confirming drop, got %+v", res)
+	}
+}
+
+func TestRunInvalidCSVDoesNotLeakPII(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.csv")
+	valid := filepath.Join("..", "..", "docs", "fixtures", "snapshot_1.csv")
+	writeTestFile(t, bad, "account_id,service_id,email,price,status,expires_at\na1,s1,secret-pii@example.test,-10,active,2026-12-10\n")
+
+	_, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: valid, AsOf: mustDate(t, "2026-12-01")},
+			{Path: bad, AsOf: mustDate(t, "2026-12-08")},
+		},
+		PriceUnit: domain.PriceUnitRub,
+	})
+	if err == nil {
+		t.Fatalf("expected validation error, got nil")
+	}
+	if strings.Contains(err.Error(), "secret-pii@example.test") {
+		t.Fatalf("error leaked raw PII: %s", err.Error())
+	}
+}
+
+func TestRunRejectsNonStrictlyIncreasingAsOf(t *testing.T) {
+	snap1 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_1.csv")
+	snap2 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_2.csv")
+
+	t1UTC := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	plus3 := time.FixedZone("MSK", 3*3600)
+	t1Plus3 := time.Date(2026, 10, 1, 3, 0, 0, 0, plus3)
+
+	cases := []struct {
+		name string
+		a, b time.Time
+	}{
+		{"equal UTC dates", t1UTC, t1UTC},
+		{"equal instant different timezones", t1UTC, t1Plus3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Run(context.Background(), Options{
+				Snapshots: []SnapshotSpec{
+					{Path: snap1, AsOf: tc.a},
+					{Path: snap2, AsOf: tc.b},
+				},
+			})
+			if err == nil {
+				t.Fatalf("expected error for non-strictly increasing as_of, got nil")
+			}
+			if !strings.Contains(err.Error(), "must be strictly after") {
+				t.Fatalf("expected 'must be strictly after' in error, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunBaseChurnPositiveWithoutHighRiskEventsLiftNil(t *testing.T) {
+	dir := t.TempDir()
+	s1 := filepath.Join(dir, "s1.csv")
+	s2 := filepath.Join(dir, "s2.csv")
+
+	// Low-risk service (active, far expiry, balance >= price, auto_prolong=1 -> score 0 < 70)
+	// that cancels in s2: BaseChurnRate = 1.0 > 0, HighEventsTotal = 0 -> Lift must be nil.
+	writeTestFile(t, s1, "account_id,service_id,balance,price,status,created_at,expires_at,auto_prolong\na1,srv1,5000,1000,active,2025-01-01,2027-01-01,1\n")
+	writeTestFile(t, s2, "account_id,service_id,balance,price,status,created_at,expires_at,auto_prolong\na1,srv1,5000,1000,cancelled,2025-01-01,2027-01-01,1\n")
+
+	res, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: s1, AsOf: mustDate(t, "2026-10-01")},
+			{Path: s2, AsOf: mustDate(t, "2026-11-01")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.EventsTotal != 1 || res.ChurnedTotal != 1 || res.HighEventsTotal != 0 {
+		t.Fatalf("unexpected totals: %+v", res)
+	}
+	if res.BaseChurnRate <= 0 {
+		t.Fatalf("expected BaseChurnRate > 0, got %v", res.BaseChurnRate)
+	}
+	if res.Lift != nil {
+		t.Fatalf("expected Lift == nil when HighEventsTotal == 0, got %v", *res.Lift)
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := FormatJSON(&jsonBuf, res); err != nil {
+		t.Fatalf("FormatJSON failed: %v", err)
+	}
+	if !strings.Contains(jsonBuf.String(), `"lift": null`) {
+		t.Fatalf("expected JSON to contain %q, got:\n%s", `"lift": null`, jsonBuf.String())
+	}
+
+	var textBuf bytes.Buffer
+	if err := FormatText(&textBuf, res); err != nil {
+		t.Fatalf("FormatText failed: %v", err)
+	}
+	if !strings.Contains(textBuf.String(), "lift: n/a") {
+		t.Fatalf("expected text output to contain %q, got:\n%s", "lift: n/a", textBuf.String())
+	}
+}
+
+func TestFormatValidationErrorsTruncated(t *testing.T) {
+	valErr := &domain.ValidationError{
+		Errors: []domain.FieldError{
+			{Row: 2, Field: "price", Code: "invalid_number", Message: "bad value"},
+		},
+		Truncated: true,
+	}
+	got := formatValidationErrors(valErr)
+	wantSuffix := "; ... (truncated)"
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Fatalf("expected suffix %q, got %q", wantSuffix, got)
+	}
+}
+
+func mustDate(t *testing.T, s string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		t.Fatalf("parse date %q: %v", s, err)
+	}
+	return parsed.UTC()
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func assertApprox(t *testing.T, got, want float64, label string) {
+	t.Helper()
+	if math.Abs(got-want) > 1e-9 {
+		t.Fatalf("%s: got %.10f, want %.10f", label, got, want)
+	}
+}
