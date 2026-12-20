@@ -26,5 +26,9 @@ services:
       NORISK_MIN_LOSS_RUB: "${NORISK_MIN_LOSS_RUB:-0}"
       NORISK_VIP_LOSS_RUB: "${NORISK_VIP_LOSS_RUB:-0}"
       NORISK_WINDOW_DAYS: "${NORISK_WINDOW_DAYS:-30}"
+      # Публичный лендинг, авто-сид демо-снимка 1 и ссылка на внешнюю форму обратной связи (опционально)
+      NORISK_PUBLIC_LANDING: "${NORISK_PUBLIC_LANDING:-false}"
+      NORISK_DEMO_AUTOSEED: "${NORISK_DEMO_AUTOSEED:-false}"
+      NORISK_FEEDBACK_URL: "${NORISK_FEEDBACK_URL:-}"
     security_opt:
       - no-new-privileges:true

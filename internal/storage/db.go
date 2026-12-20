@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	currentSchemaVersion = 1
-	MetaKeyPIIHashSalt   = "pii_hash_salt"
-	piiSaltByteLen       = 32
+	currentSchemaVersion     = 1
+	MetaKeyPIIHashSalt       = "pii_hash_salt"
+	SettingKeyControlPercent = "control_percent"
+	piiSaltByteLen           = 32
 )
 
 //go:embed schema.sql
@@ -157,7 +159,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 			return fmt.Errorf("set user_version: %w", err)
 		}
 	} else {
-		// Ensure 152-FZ metadata/tombstone tables exist even on pre-existing v1 DBs.
+		// Ensure 152-FZ metadata/tombstone and Product Radar tables exist even on pre-existing v1 DBs.
 		if _, err := tx.ExecContext(ctx, `
 			CREATE TABLE IF NOT EXISTS app_meta (
 				key   TEXT PRIMARY KEY,
@@ -167,8 +169,29 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 				external_id_hash TEXT PRIMARY KEY,
 				erased_at        TEXT NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS product_events (
+				id            INTEGER PRIMARY KEY AUTOINCREMENT,
+				event_name    TEXT    NOT NULL CHECK (length(trim(event_name)) > 0 AND length(event_name) <= 64),
+				path          TEXT    NOT NULL DEFAULT '',
+				referrer_host TEXT    NOT NULL DEFAULT '',
+				utm_source    TEXT    NOT NULL DEFAULT '',
+				created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+			);
+			CREATE INDEX IF NOT EXISTS idx_product_events_name_time ON product_events (event_name, created_at);
+			CREATE TABLE IF NOT EXISTS feedback_entries (
+				id              INTEGER PRIMARY KEY AUTOINCREMENT,
+				role_or_contact TEXT    NOT NULL DEFAULT '',
+				message         TEXT    NOT NULL CHECK (length(trim(message)) > 0 AND length(message) <= 2000),
+				source_page     TEXT    NOT NULL DEFAULT '',
+				created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+			);
+			CREATE INDEX IF NOT EXISTS idx_feedback_entries_created ON feedback_entries (created_at);
+			CREATE TABLE IF NOT EXISTS app_settings (
+				key   TEXT PRIMARY KEY,
+				value TEXT NOT NULL
+			);
 		`); err != nil {
-			return fmt.Errorf("ensure 152-fz tables: %w", err)
+			return fmt.Errorf("ensure v1 extension tables: %w", err)
 		}
 	}
 
@@ -181,6 +204,102 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	}
 	tx = nil
 	return nil
+}
+
+// GetSetting reads a string setting from app_settings. Returns ("", false, nil) if absent.
+func GetSetting(ctx context.Context, db *sql.DB, key string) (string, bool, error) {
+	if db == nil {
+		return "", false, nil
+	}
+	var val string
+	err := db.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get setting %q: %w", key, err)
+	}
+	return val, true, nil
+}
+
+// GetSettingTx reads a string setting from app_settings inside tx. Returns ("", false, nil) if absent.
+func GetSettingTx(ctx context.Context, tx *sql.Tx, key string) (string, bool, error) {
+	var val string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get setting %q: %w", key, err)
+	}
+	return val, true, nil
+}
+
+// SetSetting upserts a string setting into app_settings.
+func SetSetting(ctx context.Context, db *sql.DB, key, value string) error {
+	if db == nil {
+		return errors.New("database is not initialized")
+	}
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, key, value); err != nil {
+		return fmt.Errorf("set setting %q: %w", key, err)
+	}
+	return nil
+}
+
+// SetSettingTx upserts a string setting into app_settings inside tx.
+func SetSettingTx(ctx context.Context, tx *sql.Tx, key, value string) error {
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO app_settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, key, value); err != nil {
+		return fmt.Errorf("set setting %q: %w", key, err)
+	}
+	return nil
+}
+
+// GetControlPercent returns the persisted active window control_percent (0..50), or fallback if unset.
+func GetControlPercent(ctx context.Context, db *sql.DB, fallback int) (int, error) {
+	raw, ok, err := GetSetting(ctx, db, SettingKeyControlPercent)
+	if err != nil || !ok {
+		return fallback, err
+	}
+	parsed, parseErr := strconv.Atoi(strings.TrimSpace(raw))
+	if parseErr != nil || parsed < 0 || parsed > 50 {
+		return fallback, nil
+	}
+	return parsed, nil
+}
+
+// GetControlPercentTx returns the persisted control_percent inside tx, or fallback if unset.
+func GetControlPercentTx(ctx context.Context, tx *sql.Tx, fallback int) (int, error) {
+	raw, ok, err := GetSettingTx(ctx, tx, SettingKeyControlPercent)
+	if err != nil || !ok {
+		return fallback, err
+	}
+	parsed, parseErr := strconv.Atoi(strings.TrimSpace(raw))
+	if parseErr != nil || parsed < 0 || parsed > 50 {
+		return fallback, nil
+	}
+	return parsed, nil
+}
+
+// SetControlPercent validates (0..50) and persists control_percent in app_settings.
+func SetControlPercent(ctx context.Context, db *sql.DB, percent int) error {
+	if percent < 0 || percent > 50 {
+		return fmt.Errorf("invalid control_percent %d: must be between 0 and 50", percent)
+	}
+	return SetSetting(ctx, db, SettingKeyControlPercent, strconv.Itoa(percent))
+}
+
+// SetControlPercentTx validates (0..50) and persists control_percent inside tx.
+func SetControlPercentTx(ctx context.Context, tx *sql.Tx, percent int) error {
+	if percent < 0 || percent > 50 {
+		return fmt.Errorf("invalid control_percent %d: must be between 0 and 50", percent)
+	}
+	return SetSettingTx(ctx, tx, SettingKeyControlPercent, strconv.Itoa(percent))
 }
 
 func isMemoryDSN(dsn string) bool {

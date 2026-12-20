@@ -234,3 +234,142 @@ func TestEmbeddedSchemaMatchesDocsSchema(t *testing.T) {
 		t.Fatal("internal/storage/schema.sql has drifted from docs/schema.sql")
 	}
 }
+
+func TestMigratePreExistingV1DBCreatesAppSettingsAndPreservesData(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-v1.db")
+
+	// Simulate an older v1 DB that has schema_migrations(version=1), PRAGMA user_version=1,
+	// core tables with existing data, and NO app_settings / product_events / feedback_entries tables.
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	_, err = rawDB.ExecContext(ctx, `
+		PRAGMA user_version = 1;
+		CREATE TABLE schema_migrations (
+			version    INTEGER PRIMARY KEY,
+			applied_at TEXT    NOT NULL
+		);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-12-01T00:00:00Z');
+		CREATE TABLE score_runs (
+			id             INTEGER PRIMARY KEY AUTOINCREMENT,
+			source         TEXT    NOT NULL,
+			as_of          TEXT    NOT NULL,
+			status         TEXT    NOT NULL,
+			accounts_total INTEGER NOT NULL DEFAULT 0,
+			scored_count   INTEGER NOT NULL DEFAULT 0,
+			no_score_count INTEGER NOT NULL DEFAULT 0,
+			note           TEXT    NOT NULL DEFAULT '',
+			created_at     TEXT    NOT NULL
+		);
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+		VALUES ('csv', '2026-12-01T00:00:00Z', 'completed', 5, 4, 1, 'legacy run', '2026-12-01T00:00:00Z');
+		CREATE TABLE accounts (
+			id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+			external_id         TEXT    NOT NULL UNIQUE,
+			display_name        TEXT,
+			email               TEXT,
+			balance_minor       INTEGER,
+			currency            TEXT    NOT NULL DEFAULT 'RUB',
+			score_status        TEXT    NOT NULL,
+			risk_score          INTEGER,
+			expected_loss_minor INTEGER,
+			risk_reason         TEXT    NOT NULL DEFAULT '',
+			last_run_id         INTEGER NOT NULL REFERENCES score_runs(id),
+			updated_at          TEXT    NOT NULL,
+			erased_at           TEXT
+		);
+		INSERT INTO accounts (external_id, display_name, score_status, risk_score, expected_loss_minor, last_run_id, updated_at)
+		VALUES ('acc_legacy', 'Legacy Client', 'scored', 80, 100000, 1, '2026-12-01T00:00:00Z');
+	`)
+	if err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed legacy v1 db: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(legacy v1 db) failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Verify app_settings and other v1 extension tables were created.
+	for _, tbl := range []string{"app_settings", "app_meta", "erased_external_ids", "product_events", "feedback_entries"} {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, tbl).Scan(&name); err != nil {
+			t.Fatalf("expected migrated table %q to exist: %v", tbl, err)
+		}
+	}
+
+	// Verify pre-existing data in score_runs and accounts is preserved.
+	var note string
+	if err := db.QueryRowContext(ctx, `SELECT note FROM score_runs WHERE id = 1`).Scan(&note); err != nil || note != "legacy run" {
+		t.Fatalf("legacy score_runs lost or modified: note=%q err=%v", note, err)
+	}
+	var extID string
+	if err := db.QueryRowContext(ctx, `SELECT external_id FROM accounts WHERE external_id = 'acc_legacy'`).Scan(&extID); err != nil {
+		t.Fatalf("legacy account lost: %v", err)
+	}
+}
+
+func TestSettingsAndControlPercentCRUDValidation(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenInMemory(ctx)
+	if err != nil {
+		t.Fatalf("OpenInMemory: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Missing key returns ("", false, nil) and fallback for GetControlPercent.
+	val, ok, err := GetSetting(ctx, db, "missing_key")
+	if err != nil || ok || val != "" {
+		t.Fatalf("GetSetting(missing) = (%q, %v, %v), want (\"\", false, nil)", val, ok, err)
+	}
+	pct, err := GetControlPercent(ctx, db, 25)
+	if err != nil || pct != 25 {
+		t.Fatalf("GetControlPercent(unset, fallback=25) = (%d, %v), want (25, nil)", pct, err)
+	}
+
+	// SetSetting + GetSetting upsert.
+	if err := SetSetting(ctx, db, "custom_key", "v1"); err != nil {
+		t.Fatalf("SetSetting v1: %v", err)
+	}
+	if err := SetSetting(ctx, db, "custom_key", "v2"); err != nil {
+		t.Fatalf("SetSetting v2: %v", err)
+	}
+	val, ok, err = GetSetting(ctx, db, "custom_key")
+	if err != nil || !ok || val != "v2" {
+		t.Fatalf("GetSetting(custom_key) = (%q, %v, %v), want (\"v2\", true, nil)", val, ok, err)
+	}
+
+	// SetControlPercent rejects < 0 and > 50, accepts 0..50.
+	for _, invalid := range []int{-1, -100, 51, 99} {
+		if err := SetControlPercent(ctx, db, invalid); err == nil {
+			t.Errorf("SetControlPercent(%d) succeeded, want validation error", invalid)
+		}
+	}
+	for _, valid := range []int{0, 20, 50} {
+		if err := SetControlPercent(ctx, db, valid); err != nil {
+			t.Fatalf("SetControlPercent(%d): %v", valid, err)
+		}
+		got, err := GetControlPercent(ctx, db, 30)
+		if err != nil || got != valid {
+			t.Fatalf("GetControlPercent after SetControlPercent(%d) = (%d, %v), want (%d, nil)", valid, got, err, valid)
+		}
+	}
+
+	// Out-of-range or non-numeric values directly in DB return fallback safely.
+	for _, badRaw := range []string{"abc", "-5", "75", ""} {
+		if err := SetSetting(ctx, db, SettingKeyControlPercent, badRaw); err != nil {
+			t.Fatalf("SetSetting(%q): %v", badRaw, err)
+		}
+		got, err := GetControlPercent(ctx, db, 30)
+		if err != nil || got != 30 {
+			t.Fatalf("GetControlPercent(raw=%q, fallback=30) = (%d, %v), want (30, nil)", badRaw, got, err)
+		}
+	}
+}

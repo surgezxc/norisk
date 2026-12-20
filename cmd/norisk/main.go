@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,6 +27,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "backtest" {
 		if err := runBacktest(context.Background(), os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "backtest failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "stats" {
+		if err := runStats(context.Background(), os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "stats failed: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -79,6 +88,240 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return backtest.FormatJSON(stdout, res)
 	}
 	return backtest.FormatText(stdout, res)
+}
+
+type statsReport struct {
+	Events     []eventCountStat    `json:"events"`
+	Referrers  []sourceCountStat   `json:"referrers"`
+	UTMSources []sourceCountStat   `json:"utm_sources"`
+	Feedback   []feedbackEntryStat `json:"feedback"`
+}
+
+type eventCountStat struct {
+	EventName string `json:"event_name"`
+	Total     int    `json:"total"`
+	Last7Days int    `json:"last_7_days"`
+}
+
+type sourceCountStat struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+type feedbackEntryStat struct {
+	ID            int64  `json:"id"`
+	CreatedAt     string `json:"created_at"`
+	SourcePage    string `json:"source_page"`
+	RoleOrContact string `json:"role_or_contact"`
+	Message       string `json:"message"`
+}
+
+func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	defaultDB := strings.TrimSpace(os.Getenv("NORISK_DB_PATH"))
+	if defaultDB == "" {
+		defaultDB = config.DefaultDBPath
+	}
+	dbPath := fs.String("db", defaultDB, "path to SQLite database")
+	asJSON := fs.Bool("json", false, "output result as JSON")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments (%d)", fs.NArg())
+	}
+
+	db, err := storage.Open(ctx, *dbPath)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	rep, err := collectStats(ctx, db, time.Now().UTC().Add(-7*24*time.Hour))
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	return formatStatsText(stdout, rep)
+}
+
+func collectStats(ctx context.Context, db *sql.DB, since7d time.Time) (statsReport, error) {
+	rep := statsReport{
+		Events:     []eventCountStat{},
+		Referrers:  []sourceCountStat{},
+		UTMSources: []sourceCountStat{},
+		Feedback:   []feedbackEntryStat{},
+	}
+
+	cutoff := since7d.UTC().Format(time.RFC3339)
+	eventRows, err := db.QueryContext(ctx, `
+		SELECT event_name,
+		       COUNT(1) AS total,
+		       COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS last_7_days
+		FROM product_events
+		GROUP BY event_name
+		ORDER BY total DESC, event_name ASC
+	`, cutoff)
+	if err != nil {
+		return rep, fmt.Errorf("query product_events: %w", err)
+	}
+	defer func() { _ = eventRows.Close() }()
+	for eventRows.Next() {
+		var row eventCountStat
+		if err := eventRows.Scan(&row.EventName, &row.Total, &row.Last7Days); err != nil {
+			return rep, fmt.Errorf("scan product_events: %w", err)
+		}
+		rep.Events = append(rep.Events, row)
+	}
+	if err := eventRows.Err(); err != nil {
+		return rep, err
+	}
+
+	refRows, err := db.QueryContext(ctx, `
+		SELECT referrer_host, COUNT(1) AS cnt
+		FROM product_events
+		WHERE referrer_host != ''
+		GROUP BY referrer_host
+		ORDER BY cnt DESC, referrer_host ASC
+		LIMIT 20
+	`)
+	if err != nil {
+		return rep, fmt.Errorf("query referrers: %w", err)
+	}
+	defer func() { _ = refRows.Close() }()
+	for refRows.Next() {
+		var row sourceCountStat
+		if err := refRows.Scan(&row.Value, &row.Count); err != nil {
+			return rep, fmt.Errorf("scan referrers: %w", err)
+		}
+		rep.Referrers = append(rep.Referrers, row)
+	}
+	if err := refRows.Err(); err != nil {
+		return rep, err
+	}
+
+	utmRows, err := db.QueryContext(ctx, `
+		SELECT utm_source, COUNT(1) AS cnt
+		FROM product_events
+		WHERE utm_source != ''
+		GROUP BY utm_source
+		ORDER BY cnt DESC, utm_source ASC
+		LIMIT 20
+	`)
+	if err != nil {
+		return rep, fmt.Errorf("query utm_sources: %w", err)
+	}
+	defer func() { _ = utmRows.Close() }()
+	for utmRows.Next() {
+		var row sourceCountStat
+		if err := utmRows.Scan(&row.Value, &row.Count); err != nil {
+			return rep, fmt.Errorf("scan utm_sources: %w", err)
+		}
+		rep.UTMSources = append(rep.UTMSources, row)
+	}
+	if err := utmRows.Err(); err != nil {
+		return rep, err
+	}
+
+	fbRows, err := db.QueryContext(ctx, `
+		SELECT id, created_at, source_page, role_or_contact, message
+		FROM feedback_entries
+		ORDER BY created_at DESC, id DESC
+	`)
+	if err != nil {
+		return rep, fmt.Errorf("query feedback_entries: %w", err)
+	}
+	defer func() { _ = fbRows.Close() }()
+	for fbRows.Next() {
+		var row feedbackEntryStat
+		if err := fbRows.Scan(&row.ID, &row.CreatedAt, &row.SourcePage, &row.RoleOrContact, &row.Message); err != nil {
+			return rep, fmt.Errorf("scan feedback_entries: %w", err)
+		}
+		rep.Feedback = append(rep.Feedback, row)
+	}
+	if err := fbRows.Err(); err != nil {
+		return rep, err
+	}
+
+	return rep, nil
+}
+
+func formatStatsText(w io.Writer, rep statsReport) error {
+	if _, err := fmt.Fprintln(w, "=== Воронка событий (Product Radar) ==="); err != nil {
+		return err
+	}
+	if len(rep.Events) == 0 {
+		if _, err := fmt.Fprintln(w, "(событий пока нет)"); err != nil {
+			return err
+		}
+	} else {
+		for _, e := range rep.Events {
+			if _, err := fmt.Fprintf(w, "- %s: всего=%d, за 7 дней=%d\n", e.EventName, e.Total, e.Last7Days); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\n=== Внешние источники (referrer_host) ==="); err != nil {
+		return err
+	}
+	if len(rep.Referrers) == 0 {
+		if _, err := fmt.Fprintln(w, "(нет данных)"); err != nil {
+			return err
+		}
+	} else {
+		for _, r := range rep.Referrers {
+			if _, err := fmt.Fprintf(w, "- %s: %d\n", r.Value, r.Count); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\n=== UTM-метки (utm_source) ==="); err != nil {
+		return err
+	}
+	if len(rep.UTMSources) == 0 {
+		if _, err := fmt.Fprintln(w, "(нет данных)"); err != nil {
+			return err
+		}
+	} else {
+		for _, u := range rep.UTMSources {
+			if _, err := fmt.Fprintf(w, "- %s: %d\n", u.Value, u.Count); err != nil {
+				return err
+			}
+		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\n=== Отзывы (feedback_entries) ==="); err != nil {
+		return err
+	}
+	if len(rep.Feedback) == 0 {
+		if _, err := fmt.Fprintln(w, "(отзывов пока нет)"); err != nil {
+			return err
+		}
+	} else {
+		for _, fb := range rep.Feedback {
+			contact := fb.RoleOrContact
+			if contact == "" {
+				contact = "—"
+			}
+			if _, err := fmt.Fprintf(w, "#%d [%s] (%s) %s: %s\n", fb.ID, fb.CreatedAt, fb.SourcePage, contact, fb.Message); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func run(logger *slog.Logger) error {

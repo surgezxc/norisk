@@ -32,6 +32,9 @@ type Config struct {
 	WindowDays     int
 	CookieSecure   bool
 	TrustedOrigins []string
+	PublicLanding  bool
+	DemoAutoSeed   bool
+	FeedbackURL    string
 }
 
 // MinLossMinor returns NORISK_MIN_LOSS_RUB converted to minor currency units.
@@ -115,6 +118,25 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, err
 		}
 		cfg.TrustedOrigins = origins
+	}
+
+	if cfg.PublicLanding, err = parseBoolEnv(lookup, "NORISK_PUBLIC_LANDING", false); err != nil {
+		return Config{}, err
+	}
+
+	if cfg.DemoAutoSeed, err = parseBoolEnv(lookup, "NORISK_DEMO_AUTOSEED", false); err != nil {
+		return Config{}, err
+	}
+
+	if v, ok := lookup("NORISK_FEEDBACK_URL"); ok {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			u, err := url.Parse(trimmed)
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				return Config{}, fmt.Errorf("NORISK_FEEDBACK_URL must be a valid https URL: %q", trimmed)
+			}
+			cfg.FeedbackURL = trimmed
+		}
 	}
 
 	if !cfg.DemoMode && strings.TrimSpace(cfg.AdminPassword) == "" {

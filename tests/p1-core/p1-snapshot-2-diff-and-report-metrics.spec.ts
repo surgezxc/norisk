@@ -16,7 +16,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить contacted' })
+      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
       .click();
     expect((await contactedResPromise).status()).toBe(200);
 
@@ -35,8 +35,8 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('08.12.2026');
     await expect(importResult).toContainText('Клиентов: 5 (оценено: 3, без оценки: 2)');
-    await expect(importResult).toContainText('Новые назначения: work — 0, control — 0');
-    await expect(importResult).toContainText('События diff: продлено — 2, ушло — 2');
+    await expect(importResult).toContainText('Новые назначения: рабочая группа — 0, контрольная группа — 0');
+    await expect(importResult).toContainText('События за период: продлено — 2, ушло — 2');
 
     // 2. Нажать «Открыть отчёт →» для перехода на /report (window=30, min_loss=0).
     await importResult.getByRole('link', { name: 'Открыть отчёт →' }).click();
@@ -52,12 +52,12 @@ test.describe('Главный сквозной сценарий P1 (обычны
       'Недостаточно данных для статистического вывода: менее 20 клиентов с исходами в рабочей или контрольной группе',
     );
 
-    await expect(reportBody).toContainText('Дельта renewed / resolved');
-    await expect(reportBody).toContainText('Дельта renewed / assigned_total');
+    await expect(reportBody).toContainText('Разница продлений среди клиентов с исходом');
+    await expect(reportBody).toContainText('Разница продлений по всей группе');
     await expect(reportBody.getByText('+50.0 п.п.')).toHaveCount(2);
 
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
-    const workRow = mainTable.locator('tbody tr', { hasText: 'Рабочая (work, ITT)' });
+    const workRow = mainTable.locator('tbody tr', { hasText: 'Рабочая группа' });
     await expect(workRow.locator('td')).toHaveText([
       '2',
       '2',
@@ -70,7 +70,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
       '0 (0 усл.)',
     ]);
 
-    const controlRow = mainTable.locator('tbody tr', { hasText: 'Контрольная (control)' });
+    const controlRow = mainTable.locator('tbody tr', { hasText: 'Контрольная группа' });
     await expect(controlRow.locator('td')).toHaveText([
       '1',
       '1',
@@ -86,7 +86,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const breakdownTable = page.getByRole('region', {
       name: 'Разбивка рабочей группы по статусу контакта',
     });
-    const contactedRow = breakdownTable.locator('tbody tr', { hasText: 'Связались (contacted)' });
+    const contactedRow = breakdownTable.locator('tbody tr', { hasText: 'Связались' });
     await expect(contactedRow.locator('td')).toHaveText([
       '1',
       '1',
@@ -99,7 +99,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
       '0 (0 усл.)',
     ]);
 
-    const skippedRow = breakdownTable.locator('tbody tr', { hasText: 'Пропущены (skipped)' });
+    const skippedRow = breakdownTable.locator('tbody tr', { hasText: 'Пропущены' });
     await expect(skippedRow.locator('td')).toHaveText([
       '1',
       '1',
@@ -112,7 +112,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
       '0 (0 усл.)',
     ]);
 
-    const noneRow = breakdownTable.locator('tbody tr', { hasText: 'Без контакта (none)' });
+    const noneRow = breakdownTable.locator('tbody tr', { hasText: 'Без контакта' });
     await expect(noneRow.locator('td')).toHaveText([
       '0',
       '0',
@@ -145,19 +145,19 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(reportBody).toContainText(/Порог потерь:\s*3\s?500 ₽/);
 
     await expect(
-      mainTable.locator('tbody tr', { hasText: 'Рабочая (work, ITT)' }).locator('td'),
+      mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
     ).toHaveText(['1', '1', '1', '0', '0', '100.0%', '100.0%', '5 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
-      mainTable.locator('tbody tr', { hasText: 'Контрольная (control)' }).locator('td'),
+      mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
     ).toHaveText(['0', '0', '0', '0', '0', '—', '—', '0,00 ₽', '0 (0 усл.)']);
 
     await expect(
-      breakdownTable.locator('tbody tr', { hasText: 'Связались (contacted)' }).locator('td'),
+      breakdownTable.locator('tbody tr', { hasText: 'Связались' }).locator('td'),
     ).toHaveText(['1', '1', '1', '0', '0', '100.0%', '100.0%', '5 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
-      breakdownTable.locator('tbody tr', { hasText: 'Пропущены (skipped)' }).locator('td'),
+      breakdownTable.locator('tbody tr', { hasText: 'Пропущены' }).locator('td'),
     ).toHaveText(['0', '0', '0', '0', '0', '—', '—', '0,00 ₽', '0 (0 усл.)']);
   });
 });

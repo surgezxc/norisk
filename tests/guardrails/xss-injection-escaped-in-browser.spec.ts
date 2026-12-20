@@ -35,7 +35,7 @@ test.describe('Негативные и защитные сценарии (обы
     const actionResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отметить contacted с заметкой' }).click();
+    await actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
     const actionRes = await actionResPromise;
     expect(actionRes.status()).toBe(200);
 

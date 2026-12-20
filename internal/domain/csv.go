@@ -646,7 +646,7 @@ func parseMoneyField(raw string, unit PriceUnit, allowNegative bool, required bo
 		if fracPart != "" {
 			for i := 0; i < len(fracPart); i++ {
 				if fracPart[i] != '0' {
-					return 0, "invalid_number", "для единиц minor дробная часть не допускается"
+					return 0, "invalid_number", "для копеек дробная часть не допускается"
 				}
 			}
 		}

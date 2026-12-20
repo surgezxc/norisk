@@ -34,12 +34,13 @@ type Options struct {
 
 // ImportRequest describes an incoming CSV snapshot import.
 type ImportRequest struct {
-	Reader      io.Reader
-	Source      string
-	AsOf        time.Time
-	PriceUnit   domain.PriceUnit
-	SessionID   string
-	ConfirmDrop bool
+	Reader         io.Reader
+	Source         string
+	AsOf           time.Time
+	PriceUnit      domain.PriceUnit
+	SessionID      string
+	ConfirmDrop    bool
+	ControlPercent *int
 }
 
 // ConfirmRequest confirms a previously paused (>20% drop) snapshot via one-time token.
@@ -135,6 +136,10 @@ func (imp *Importer) ImportCSV(ctx context.Context, req ImportRequest) (ImportRe
 	if priceUnit == "" {
 		priceUnit = domain.PriceUnitRub
 	}
+	if req.ControlPercent != nil && (*req.ControlPercent < 0 || *req.ControlPercent > 50) {
+		return ImportResult{}, fmt.Errorf("invalid control_percent %d: must be between 0 and 50", *req.ControlPercent)
+	}
+	controlPercentOverride := cloneIntPtr(req.ControlPercent)
 
 	snap, err := domain.ParseCSV(req.Reader, domain.CSVParseOptions{
 		PriceUnit: priceUnit,
@@ -157,7 +162,7 @@ func (imp *Importer) ImportCSV(ctx context.Context, req ImportRequest) (ImportRe
 		return ImportResult{}, err
 	}
 
-	return imp.importSnapshot(ctx, snap, source, asOf, req.SessionID, req.ConfirmDrop, nil)
+	return imp.importSnapshot(ctx, snap, source, asOf, req.SessionID, req.ConfirmDrop, nil, controlPercentOverride)
 }
 
 // ConfirmPending consumes a one-time pending_token bound to sessionID and commits the paused snapshot.
@@ -167,7 +172,7 @@ func (imp *Importer) ConfirmPending(ctx context.Context, req ConfirmRequest) (Im
 		return ImportResult{}, err
 	}
 	baseRunID := entry.BaseScoreRunID
-	return imp.importSnapshot(ctx, entry.Snapshot, entry.Source, entry.AsOf, req.SessionID, true, &baseRunID)
+	return imp.importSnapshot(ctx, entry.Snapshot, entry.Source, entry.AsOf, req.SessionID, true, &baseRunID, cloneIntPtr(entry.ControlPercent))
 }
 
 type existingServiceRow struct {
@@ -190,7 +195,7 @@ type activeAssignmentRow struct {
 func (imp *Importer) recordRejectedRun(ctx context.Context, source string, asOf time.Time, errCount int) (int64, error) {
 	nowStr := domain.FormatUTC(imp.now())
 	asOfStr := domain.FormatUTC(asOf)
-	note := fmt.Sprintf("validation_failed: %d errors", errCount)
+	note := fmt.Sprintf("Ошибки проверки файла: %d", errCount)
 
 	res, err := imp.db.ExecContext(ctx, `
 		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
@@ -210,6 +215,7 @@ func (imp *Importer) importSnapshot(
 	sessionID string,
 	confirmDrop bool,
 	expectedBaseRunID *int64,
+	controlPercentOverride *int,
 ) (ImportResult, error) {
 	tx, err := storage.BeginImmediate(ctx, imp.db)
 	if err != nil {
@@ -291,7 +297,7 @@ func (imp *Importer) importSnapshot(
 
 	// 2. Drop guardrail (FR-004): >20% missing active/suspended services when prev_active >= 5.
 	if !confirmDrop && prevActiveCount >= dropGuardrailMinActive && missingActiveCount*100 > prevActiveCount*dropGuardrailMaxDropPct {
-		note := fmt.Sprintf("missing_active=%d/%d", missingActiveCount, prevActiveCount)
+		note := fmt.Sprintf("Пропало активных услуг: %d из %d", missingActiveCount, prevActiveCount)
 		runRes, insErr := tx.ExecContext(ctx, `
 			INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
 			VALUES (?, ?, ?, 0, 0, 0, ?, ?)
@@ -317,6 +323,7 @@ func (imp *Importer) importSnapshot(
 			BaseScoreRunID:     latestCompletedRunID,
 			PrevActiveCount:    prevActiveCount,
 			MissingActiveCount: missingActiveCount,
+			ControlPercent:     cloneIntPtr(controlPercentOverride),
 		})
 		if putErr != nil {
 			return ImportResult{}, fmt.Errorf("store pending snapshot: %w", putErr)
@@ -336,7 +343,7 @@ func (imp *Importer) importSnapshot(
 	// 3. Create score_runs record inside the same transaction so FK references stay valid.
 	runNote := ""
 	if confirmDrop && missingActiveCount > 0 {
-		runNote = fmt.Sprintf("confirmed_drop=%d/%d", missingActiveCount, prevActiveCount)
+		runNote = fmt.Sprintf("Подтверждено пропавших услуг: %d из %d", missingActiveCount, prevActiveCount)
 	}
 	runRes, err := tx.ExecContext(ctx, `
 		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
@@ -615,13 +622,27 @@ func (imp *Importer) importSnapshot(
 	}
 
 	// 8. Deterministic stratified cohort assignment for eligible candidates without an active window.
+	controlPercent, err := storage.GetControlPercentTx(ctx, tx, imp.opts.ControlPercent)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if len(activeAssignments) == 0 && controlPercentOverride != nil {
+		if *controlPercentOverride < 0 || *controlPercentOverride > 50 {
+			return ImportResult{}, fmt.Errorf("invalid control_percent %d: must be between 0 and 50", *controlPercentOverride)
+		}
+		controlPercent = *controlPercentOverride
+		if err := storage.SetControlPercentTx(ctx, tx, controlPercent); err != nil {
+			return ImportResult{}, err
+		}
+	}
+
 	existingBucketCounts, err := loadActiveBucketCountsTx(ctx, tx)
 	if err != nil {
 		return ImportResult{}, err
 	}
 
 	assignments := domain.AssignCohorts(candidates, existingBucketCounts, domain.SplitOptions{
-		ControlPercent: imp.opts.ControlPercent,
+		ControlPercent: controlPercent,
 		MinLossMinor:   imp.opts.MinLossMinor,
 		VIPLossMinor:   imp.opts.VIPLossMinor,
 	})
@@ -831,4 +852,12 @@ func loadActiveBucketCountsTx(ctx context.Context, tx *sql.Tx) (map[string]domai
 		out[bucket] = domain.BucketCounts{Work: workCnt, Control: controlCnt}
 	}
 	return out, rows.Err()
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

@@ -283,7 +283,7 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 
 	if filter.NoControlMode {
 		rep.LowSampleWarning = true
-		rep.LowSampleReason = "Включён режим 100/0 без контрольной группы — A/B-сравнение недоступно"
+		rep.LowSampleReason = "Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено."
 	} else if rep.Work.CustomersResolved < SmallSampleThreshold || rep.Control.CustomersResolved < SmallSampleThreshold {
 		rep.LowSampleWarning = true
 		rep.LowSampleReason = fmt.Sprintf("Недостаточно данных для статистического вывода: менее %d клиентов с исходами в рабочей или контрольной группе", SmallSampleThreshold)

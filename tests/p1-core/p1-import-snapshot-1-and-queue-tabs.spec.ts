@@ -16,7 +16,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(priceUnits).toBeVisible();
     await expect(priceUnits.locator('option')).toHaveText([
       'Рубли (по умолчанию)',
-      'Копейки (minor)',
+      'Копейки',
     ]);
     await expect(page.getByRole('button', { name: 'Загрузить и рассчитать' })).toBeVisible();
     const templateLink = page.getByRole('link', { name: 'Скачать шаблон CSV' });
@@ -34,10 +34,11 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('01.12.2026');
     await expect(importResult).toContainText('Клиентов: 5 (оценено: 4, без оценки: 1)');
-    await expect(importResult).toContainText('Новые назначения: work — 2, control — 1');
-    await expect(importResult).toContainText('События diff: продлено — 0, ушло — 0');
+    await expect(importResult).toContainText('Новые назначения: рабочая группа — 2, контрольная группа — 1');
+    await expect(importResult).toContainText('События за период: продлено — 0, ушло — 0');
     await expect(importResult.getByRole('link', { name: 'Перейти в очередь →' })).toBeVisible();
     await expect(importResult.getByRole('link', { name: 'Открыть отчёт →' })).toBeVisible();
+    await expect(page.getByTestId('import-mode-locked')).toBeVisible();
 
     const historyRow = page
       .getByRole('region', { name: 'История последних прогонов импорта' })
@@ -55,13 +56,13 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await importResult.getByRole('link', { name: 'Перейти в очередь →' }).click();
     await expect(page).toHaveURL(/\/queue/);
 
-    await expect(page.locator('main')).toContainText('Сплит: 70/30');
+    await expect(page.locator('main')).toContainText('Разделение: 70/30');
     await expect(page.locator('main')).toContainText('Порог: 0 ₽');
-    await expect(page.locator('main')).toContainText('VIP вне A/B: отключён');
+    await expect(page.locator('main')).toContainText('VIP-клиенты: отключён');
 
     const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
     await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 2' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' })).toBeVisible();
     await expect(tabsNav.getByRole('link', { name: 'Без оценки 1' })).toBeVisible();
 
     const queueRows = page
@@ -100,7 +101,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     await expect(page).toHaveURL(/min_loss=3500/);
     await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 1' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контроль (только чтение) 0' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 0' })).toBeVisible();
     await expect(tabsNav.getByRole('link', { name: 'Без оценки 1' })).toBeVisible();
 
     await expect(queueRows).toHaveCount(1);
@@ -114,9 +115,9 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await page.getByRole('spinbutton', { name: 'Мин. потери (₽)' }).fill('0');
     await page.getByRole('button', { name: 'Применить' }).click();
     await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 2' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' })).toBeVisible();
 
-    await tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' }).click();
+    await tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' }).click();
     await expect(page).toHaveURL(/tab=control/);
 
     const controlNotice = page.getByRole('status');

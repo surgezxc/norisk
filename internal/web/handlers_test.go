@@ -251,7 +251,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 	for _, want := range []string{
 		`id="import-result"`,
 		"01.12.2026",
-		"work — 7, control — 3",
+		"рабочая группа — 52, контрольная группа — 22",
 		"Шаг 1 выполнен",
 		`href="/queue"`,
 		`hx-swap-oob="outerHTML"`,
@@ -388,25 +388,26 @@ func TestDemoFullLifecycle(t *testing.T) {
 	if step2Rec.Code != http.StatusOK {
 		t.Fatalf("POST /demo/load step=2 status = %d, want 200; body=%s", step2Rec.Code, step2Rec.Body.String())
 	}
-	if !strings.Contains(step2Rec.Body.String(), "08.12.2026") || !strings.Contains(step2Rec.Body.String(), "Новые назначения: work — 0, control — 0") {
+	if !strings.Contains(step2Rec.Body.String(), "08.12.2026") || !strings.Contains(step2Rec.Body.String(), "Новые назначения: рабочая группа — 0, контрольная группа — 0") {
 		t.Errorf("step=2 summary mismatch: %s", step2Rec.Body.String())
 	}
 
-	// 8. Report matches enriched demo expectations (work ITT vs control + work breakdown + low sample warning).
+	// 8. Report matches enriched demo expectations (work vs control + work breakdown, NO low sample warning because control >= 20).
 	repRec := getPage(t, srv, cookie, "/report?window=30&min_loss=0", false, "")
 	if repRec.Code != http.StatusOK {
 		t.Fatalf("GET /report status = %d, want 200", repRec.Code)
 	}
 	repHTML := repRec.Body.String()
+	if strings.Contains(repHTML, `data-testid="low-sample-warning"`) {
+		t.Errorf("GET /report must NOT show low-sample-warning on 170-account demo dataset (>=20 resolved in control)")
+	}
 	for _, want := range []string{
-		`data-testid="low-sample-warning"`,
-		"менее 20 клиентов с исходами",
-		"67 100,00 ₽", // work ITT renewed revenue
-		"37 000,00 ₽", // contacted renewed revenue (demo_001)
-		"14 500,00 ₽", // skipped renewed revenue (demo_002 mixed)
-		"66.7%",       // work ITT renewed/resolved (4/6)
-		"33.3%",       // control renewed/resolved (1/3)
-		"+33.3 п.п.",  // delta work (66.7%) - control (33.3%)
+		"233 270,00 ₽", // work renewed revenue
+		"37 000,00 ₽",  // contacted renewed revenue (demo_001)
+		"14 500,00 ₽",  // skipped renewed revenue (demo_002 mixed)
+		"70.8%",        // work renewed/resolved (34/48)
+		"47.6%",        // control renewed/resolved (10/21)
+		"+23.2 п.п.",   // delta work (70.8%) - control (47.6%)
 	} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report missing %q", want)
@@ -699,24 +700,29 @@ func TestErase152FZFlowAndReportPreservation(t *testing.T) {
 	}
 
 	// Missing/wrong confirm -> 400 Bad Request, customer untouched.
-	badErase := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", acc101ID), url.Values{
-		"confirm": {"delete"},
-	}, true, "erase-result")
-	if badErase.Code != http.StatusBadRequest {
-		t.Fatalf("POST /erase with wrong confirm status = %d, want 400", badErase.Code)
+	for _, badConfirm := range []string{"delete", "DELETE", "удалить", " УДАЛИТЬ "} {
+		badErase := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", acc101ID), url.Values{
+			"confirm": {badConfirm},
+		}, true, "erase-result")
+		if badErase.Code != http.StatusBadRequest {
+			t.Fatalf("POST /erase with confirm=%q status = %d, want 400", badConfirm, badErase.Code)
+		}
+		if !strings.Contains(badErase.Body.String(), "mt-md") {
+			t.Errorf("POST /erase 400 HTMX response for confirm=%q missing mt-md class: %s", badConfirm, badErase.Body.String())
+		}
 	}
 
-	// Valid confirm=DELETE via HTMX -> 200 with HX-Redirect: /queue?erased=1.
+	// Valid confirm=УДАЛИТЬ via HTMX -> 200 with HX-Redirect: /queue?erased=1.
 	eraseHTMX := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", acc101ID), url.Values{
-		"confirm": {"DELETE"},
+		"confirm": {"УДАЛИТЬ"},
 	}, true, "erase-result")
 	if eraseHTMX.Code != http.StatusOK || eraseHTMX.Header().Get("HX-Redirect") != "/queue?erased=1" {
 		t.Fatalf("HTMX POST /erase: status=%d HX-Redirect=%q, want 200 /queue?erased=1", eraseHTMX.Code, eraseHTMX.Header().Get("HX-Redirect"))
 	}
 
-	// Valid confirm=DELETE via non-HTMX on control account acc_102 -> 303 /queue?erased=1.
+	// Valid confirm=УДАЛИТЬ via non-HTMX on control account acc_102 -> 303 /queue?erased=1.
 	erasePlain := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", acc102ID), url.Values{
-		"confirm": {"DELETE"},
+		"confirm": {"УДАЛИТЬ"},
 	}, false, "")
 	if erasePlain.Code != http.StatusSeeOther || erasePlain.Header().Get("Location") != "/queue?erased=1" {
 		t.Fatalf("plain POST /erase: status=%d Location=%q, want 303 /queue?erased=1", erasePlain.Code, erasePlain.Header().Get("Location"))
@@ -802,7 +808,7 @@ func TestReportWindowsMinLossVIPAndNoControlMode(t *testing.T) {
 
 	// Queue displays VIP badge for acc_101.
 	qRec := getPage(t, srv, cookie, "/queue", false, "")
-	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "VIP · вне A/B") {
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "VIP-клиенты") {
 		t.Fatalf("queue missing VIP badge: status=%d", qRec.Code)
 	}
 
@@ -848,8 +854,12 @@ func TestReportWindowsMinLossVIPAndNoControlMode(t *testing.T) {
 		t.Fatalf("100/0 import s1 status=%d", rec.Code)
 	}
 	ncRep := getPage(t, noCtrlSrv, ncCookie, "/report?window=30", false, "")
-	if ncRep.Code != http.StatusOK || !strings.Contains(ncRep.Body.String(), "100/0") {
-		t.Fatalf("expected 100/0 warning on report in NoControlMode: status=%d", ncRep.Code)
+	ncHTML := ncRep.Body.String()
+	if ncRep.Code != http.StatusOK || !strings.Contains(ncHTML, `data-testid="no-control-notice"`) || !strings.Contains(ncHTML, "Включён режим без контрольной группы") {
+		t.Fatalf("expected calm no-control-notice on report in NoControlMode: status=%d", ncRep.Code)
+	}
+	if strings.Contains(ncHTML, `data-testid="low-sample-warning"`) || strings.Contains(ncHTML, `data-testid="row-control"`) {
+		t.Fatalf("NoControlMode report must hide low-sample-warning and control row")
 	}
 }
 

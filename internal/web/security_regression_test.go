@@ -458,7 +458,7 @@ func TestActionPanelPreservedOn400_ProgressiveEnhancement_AndErased409(t *testin
 	for _, want := range []string{
 		"<!DOCTYPE html>",
 		`data-testid="erase-error"`,
-		"Для подтверждения обезличивания введите ровно DELETE.",
+		"Для подтверждения обезличивания введите ровно УДАЛИТЬ.",
 		`data-testid="erase-form"`,
 	} {
 		if !strings.Contains(eraseHTML, want) {

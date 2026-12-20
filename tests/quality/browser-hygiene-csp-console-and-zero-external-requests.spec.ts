@@ -19,7 +19,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
     await expect(page).toHaveURL(/\/queue/);
 
     const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
-    await tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' }).click();
+    await tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' }).click();
     await expect(page).toHaveURL(/tab=control/);
 
     await tabsNav.getByRole('link', { name: 'Без оценки 1' }).click();
@@ -36,7 +36,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить contacted' })
+      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
       .click();
     expect((await contactedPromise).status()).toBe(200);
     await expect(page.locator('#action-panel')).toContainText('Статус: Связались');

@@ -44,7 +44,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить contacted' })
+      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
       .click();
     expect((await contactedPromise).status()).toBe(200);
 
@@ -132,7 +132,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
         vp.width,
       );
       await assertFitsHorizontallyInViewport(
-        page.getByRole('button', { name: 'Скопировать черновик и отметить contacted' }),
+        page.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }),
         vp.width,
       );
 
@@ -162,7 +162,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
       await assertNoHorizontalOverflow(page, vp.width);
       await assertFitsHorizontallyInViewport(
         page.getByRole('heading', {
-          name: 'Отчёт: рабочая vs контрольная группа (ITT)',
+          name: 'Отчёт: сравнение рабочей и контрольной групп',
           level: 1,
         }),
         vp.width,

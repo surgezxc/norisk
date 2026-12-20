@@ -35,6 +35,7 @@ type PendingImport struct {
 	BaseScoreRunID     int64
 	PrevActiveCount    int
 	MissingActiveCount int
+	ControlPercent     *int
 	CreatedAt          time.Time
 	ExpiresAt          time.Time
 }

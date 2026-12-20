@@ -15,7 +15,7 @@ test.describe('Негативные и защитные сценарии (обы
 
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('Клиентов: 10 (оценено: 10, без оценки: 0)');
-    await expect(importResult).toContainText('События diff: продлено — 0, ушло — 0');
+    await expect(importResult).toContainText('События за период: продлено — 0, ушло — 0');
 
     // 2. Загрузить снимок docs/fixtures/snapshot_drop_30pct.csv (пропало 3 из 10 -> 30.0% > 20%) с датой среза 2026-12-08.
     const dropRes = await importCsvSnapshot(page, 'snapshot_drop_30pct.csv', '2026-12-08');
@@ -27,7 +27,7 @@ test.describe('Негативные и защитные сценарии (обы
       'Предохранитель импорта: пропало более 20% активных услуг (30.0%)',
     );
     await expect(alertBox).toContainText(
-      'Из 10 ранее активных/приостановленных услуг в новом снимке отсутствует 3 (30.0%). Автоматическая запись исходов churned заблокирована, база не изменена',
+      'Из 10 ранее активных/приостановленных услуг в новом снимке отсутствует 3 (30.0%). Автоматическая фиксация уходов заблокирована, база не изменена',
     );
 
     const pendingTokenInput = importResult.locator('input[name="pending_token"]');
@@ -48,7 +48,7 @@ test.describe('Негативные и защитные сценарии (обы
       .locator('tbody tr')
       .first();
     await expect(historyFirstRow).toContainText('Ждёт подтверждения');
-    await expect(historyFirstRow).toContainText('missing_active=3/10');
+    await expect(historyFirstRow).toContainText('Пропало активных услуг: 3 из 10');
 
     // 3. Нажать кнопку «Подтвердить пропажу и завершить импорт».
     const confirmResPromise = page.waitForResponse(
@@ -60,6 +60,6 @@ test.describe('Негативные и защитные сценарии (обы
 
     await expect(importResult).toContainText('08.12.2026');
     await expect(importResult).toContainText('Клиентов: 7 (оценено: 7, без оценки: 0)');
-    await expect(importResult).toContainText('События diff: продлено — 0, ушло — 3');
+    await expect(importResult).toContainText('События за период: продлено — 0, ушло — 3');
   });
 });

@@ -153,3 +153,30 @@ CREATE TABLE IF NOT EXISTS erased_external_ids (
     external_id_hash TEXT PRIMARY KEY,
     erased_at        TEXT NOT NULL
 );
+
+-- 9. Обезличенная продуктовая аналитика воронки (Product Radar, без ПДн/IP/cookie)
+CREATE TABLE IF NOT EXISTS product_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_name    TEXT    NOT NULL CHECK (length(trim(event_name)) > 0 AND length(event_name) <= 64),
+    path          TEXT    NOT NULL DEFAULT '',
+    referrer_host TEXT    NOT NULL DEFAULT '',
+    utm_source    TEXT    NOT NULL DEFAULT '',
+    created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_product_events_name_time ON product_events (event_name, created_at);
+
+-- 10. Встроенная форма обратной связи с лендинга/демо
+CREATE TABLE IF NOT EXISTS feedback_entries (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_or_contact TEXT    NOT NULL DEFAULT '',
+    message         TEXT    NOT NULL CHECK (length(trim(message)) > 0 AND length(message) <= 2000),
+    source_page     TEXT    NOT NULL DEFAULT '',
+    created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_entries_created ON feedback_entries (created_at);
+
+-- 11. Настройки активного окна / режима приложения (например, control_percent)
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);

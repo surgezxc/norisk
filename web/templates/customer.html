@@ -15,11 +15,11 @@
         <h1>{{derefStr .Detail.DisplayName .Detail.ExternalID}}</h1>
         {{if .Detail.Assignment}}
           {{if eq .Detail.Assignment.Cohort "vip_work"}}
-          <span class="ant-tag ant-tag-vip" data-testid="cohort-badge">VIP · вне A/B</span>
+          <span class="ant-tag ant-tag-vip" data-testid="cohort-badge">VIP-клиенты</span>
           {{else if eq .Detail.Assignment.Cohort "work"}}
-          <span class="ant-tag ant-tag-primary" data-testid="cohort-badge">Рабочая (work)</span>
+          <span class="ant-tag ant-tag-primary" data-testid="cohort-badge">Рабочая группа</span>
           {{else if eq .Detail.Assignment.Cohort "control"}}
-          <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Контроль (control)</span>
+          <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Контрольная группа</span>
           {{end}}
         {{else}}
         <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Без назначения</span>
@@ -98,6 +98,7 @@
           {{if .Detail.Services}}<span class="ant-tag ant-tag-neutral">{{len .Detail.Services}} усл.</span>{{end}}
         </div>
         {{if .Detail.Services}}
+        <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
         <div tabindex="0" role="region" aria-label="Таблица услуг клиента" class="table-wrapper">
           <table class="table-compact">
             <thead>
@@ -169,18 +170,17 @@
         {{end}}
         <p class="muted">
           Клиент закреплён в контрольной группе (окно наблюдения до <strong>{{formatDateRU .Detail.Assignment.WindowEndAt}}</strong>).
-          Для чистоты A/B-измерения черновик обращения и фиксация контактов недоступны.
+          Для чистоты замера черновик обращения и фиксация контактов недоступны.
         </p>
       </section>
       {{else if .Detail.CanAct}}
       <section class="card card-compact" data-testid="draft-section">
-        <div class="step-eyebrow">Шаг 1 · Подготовка</div>
         <div class="card-head-plain card-head-nowrap">
           <div class="card-head-copy">
             <h2>Черновик обращения</h2>
             <p class="text-tertiary text-sm">Скопируйте в тикет, почту или мессенджер.</p>
           </div>
-          <button type="button" class="btn btn-sm"
+          <button type="button" class="btn btn-text btn-sm btn-copy-quiet"
                   data-copy-target="draft-text" data-copy-status="copy-status">
             <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="7" y="7" width="9" height="10" rx="1.5"/>
@@ -191,7 +191,7 @@
         </div>
         <div class="field">
           <label for="draft-text" class="visually-hidden">Текст обращения</label>
-          <textarea id="draft-text" class="draft-textarea" readonly rows="6" data-testid="draft-text">{{.Detail.DraftText}}</textarea>
+          <textarea id="draft-text" class="draft-textarea" readonly rows="5" data-testid="draft-text">{{.Detail.DraftText}}</textarea>
         </div>
         <div id="copy-status" class="copy-status" role="status" aria-live="polite" data-testid="copy-status"></div>
       </section>
@@ -228,7 +228,6 @@
 
   <div class="danger-zone-wrap">
     <section class="card card-compact danger-zone" data-testid="erase-section">
-      <div class="danger-zone-eyebrow">Опасная зона · необратимо</div>
       <h2 class="danger-zone-title">
         <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M10 3 2.5 16.5h15L10 3Z"/>
@@ -239,7 +238,7 @@
       </h2>
       <p class="muted text-sm mb-md">
         Удаляет имя, email, внешний идентификатор клиента и заметки в журнале действий, убирает клиента из очереди.
-        Обезличенные агрегаты A/B-отчёта сохраняются. Действие необратимо.
+        Обезличенные агрегаты отчёта сохраняются. Действие необратимо.
       </p>
       <form method="post" action="/customers/{{.Detail.AccountID}}/erase"
             hx-post="/customers/{{.Detail.AccountID}}/erase"
@@ -248,8 +247,8 @@
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
         <div class="field field-inline-md">
-          <label for="erase-confirm">Введите <code>DELETE</code> для подтверждения</label>
-          <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="DELETE" required data-testid="erase-confirm-input">
+          <label for="erase-confirm">Введите <code>УДАЛИТЬ</code> для подтверждения</label>
+          <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="УДАЛИТЬ" required data-testid="erase-confirm-input">
         </div>
         <button type="submit" class="btn {{if .Detail.CanAct}}btn-danger{{else}}btn-danger-outline{{end}}" data-testid="erase-submit">
           <span class="spinner htmx-indicator" aria-hidden="true"></span>
@@ -268,28 +267,18 @@
 
 {{define "action_panel"}}
 <section id="action-panel" class="card card-compact" data-testid="action-panel" aria-live="polite">
-  <div class="step-eyebrow">Шаг 2 · Результат контакта</div>
-  <div class="card-head-plain card-head-wrap">
-    <div class="card-head-copy">
-      <h2 class="mb-xs">Зафиксировать результат</h2>
-      <div class="text-sm muted status-line">
-        <span>Статус:</span>
-        {{if eq .Detail.ActionStatus "contacted"}}
-        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-success" data-testid="current-action-status">Связались</span>
-        {{else if eq .Detail.ActionStatus "skipped"}}
-        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-warning" data-testid="current-action-status">Пропущен</span>
-        {{else}}
-        <span class="ant-status-dot ant-status-dot-sm ant-status-dot-default" data-testid="current-action-status">Не отработан</span>
-        {{end}}
-      </div>
+  <div class="action-panel-head">
+    <h2>Зафиксировать результат</h2>
+    <div class="text-sm muted status-line">
+      <span>Статус:</span>
+      {{if eq .Detail.ActionStatus "contacted"}}
+      <span class="ant-status-dot ant-status-dot-sm ant-status-dot-success" data-testid="current-action-status">Связались</span>
+      {{else if eq .Detail.ActionStatus "skipped"}}
+      <span class="ant-status-dot ant-status-dot-sm ant-status-dot-warning" data-testid="current-action-status">Пропущен</span>
+      {{else}}
+      <span class="ant-status-dot ant-status-dot-sm ant-status-dot-default" data-testid="current-action-status">Не отработан</span>
+      {{end}}
     </div>
-    {{if .Detail.NextAccountID}}
-    <a class="btn btn-sm btn-next-link{{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}} btn-next-ready{{end}}" href="/customers/{{derefInt64 .Detail.NextAccountID}}?min_loss={{.MinLossRub}}" data-testid="next-in-queue-link">
-      Следующий в очереди →
-    </a>
-    {{else}}
-    <span class="text-tertiary text-sm" data-testid="next-in-queue-empty">Очередь завершена</span>
-    {{end}}
   </div>
 
   {{if .ActionError}}
@@ -305,29 +294,29 @@
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <input type="hidden" name="status" value="contacted">
       <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+
+      <div class="field">
+        <div class="field-label-row">
+          <label for="action-note">Заметка к контакту (опционально)</label>
+          <span class="spinner htmx-indicator" aria-hidden="true"></span>
+        </div>
+        <input id="action-note" name="note" type="text" maxlength="1000" placeholder="Например: отправили счёт в тикет">
+      </div>
+
       <button type="submit" class="btn btn-primary btn-lg btn-block btn-wrap"
               data-copy-target="draft-text" data-copy-status="copy-status"
               data-testid="copy-and-contacted-btn">
-        <span class="spinner htmx-indicator" aria-hidden="true"></span>
         <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="7" y="7" width="9" height="10" rx="1.5"/>
           <path d="M5 13H4.5A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5V5"/>
         </svg>
-        <span>Скопировать черновик и отметить contacted</span>
+        <span>Скопировать черновик и отметить контакт</span>
       </button>
-
-      <div class="field">
-        <label for="action-note">Заметка к контакту (опционально)</label>
-        <input id="action-note" name="note" type="text" maxlength="1000" placeholder="Например: отправили счёт в тикет">
-      </div>
 
       <button type="submit" class="btn btn-block" data-testid="mark-contacted-btn">
-        <span class="spinner htmx-indicator" aria-hidden="true"></span>
-        <span>Отметить contacted с заметкой</span>
+        <span>Отметить контакт с заметкой</span>
       </button>
     </form>
-
-    <hr class="card-section-divider">
 
     <div class="action-secondary-grid">
       <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
@@ -336,7 +325,7 @@
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="status" value="skipped">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-        <button type="submit" class="btn btn-sm" data-testid="mark-skipped-btn">Пропустить (skipped)</button>
+        <button type="submit" class="btn btn-sm" data-testid="mark-skipped-btn">Пропустить</button>
       </form>
 
       <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
@@ -345,8 +334,18 @@
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="status" value="undone">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-        <button type="submit" class="btn btn-sm{{if and (ne .Detail.ActionStatus "contacted") (ne .Detail.ActionStatus "skipped")}} btn-ghost-muted{{end}}" data-testid="mark-undone-btn">Отменить отметку (undone)</button>
+        <button type="submit" class="btn btn-sm{{if and (ne .Detail.ActionStatus "contacted") (ne .Detail.ActionStatus "skipped")}} btn-ghost-muted{{end}}" data-testid="mark-undone-btn">Отменить отметку</button>
       </form>
+    </div>
+
+    <div class="action-next-bar">
+      {{if .Detail.NextAccountID}}
+      <a class="btn btn-block btn-next-link{{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}} btn-next-ready{{end}}" href="/customers/{{derefInt64 .Detail.NextAccountID}}?min_loss={{.MinLossRub}}" data-testid="next-in-queue-link">
+        Следующий в очереди →
+      </a>
+      {{else}}
+      <span class="action-next-done" data-testid="next-in-queue-empty">Очередь завершена</span>
+      {{end}}
     </div>
   </div>
   {{end}}

@@ -15,7 +15,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await page.getByRole('link', { name: 'Просмотр ИП Бета' }).click();
     await expect(page).toHaveURL(/\/customers\/\d+/);
 
-    await expect(page.locator('main')).toContainText('Контроль (control)');
+    await expect(page.locator('main')).toContainText('Контрольная группа');
     await expect(page.getByRole('heading', { name: 'ИП Бета', level: 1 })).toBeVisible();
     await expect(page.locator('main')).toContainText('ID: acc_102');
     await expect(page.locator('main')).toContainText('Email: beta@example.test');
@@ -43,10 +43,10 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(page.locator('#draft-text')).toHaveCount(0);
     await expect(page.locator('#action-panel')).toHaveCount(0);
     await expect(
-      page.getByRole('button', { name: 'Скопировать черновик и отметить contacted' }),
+      page.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }),
     ).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Пропустить (skipped)' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Отменить отметку (undone)' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Пропустить' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Отменить отметку' })).toHaveCount(0);
     await expect(
       page.getByRole('textbox', { name: 'Заметка к контакту (опционально)' }),
     ).toHaveCount(0);

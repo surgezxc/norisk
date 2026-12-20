@@ -1,0 +1,295 @@
+{{define "content"}}
+<div class="landing-page">
+  <header class="landing-topbar">
+    <div class="landing-container landing-topbar-inner">
+      <a class="landing-brand" href="/landing">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
+            <path d="M7.2 10.2 9.1 12l3.8-4"/>
+          </svg>
+        </span>
+        <span class="landing-brand-name">NoRisk</span>
+      </a>
+
+      <nav class="landing-nav" aria-label="Навигация по странице">
+        <a class="landing-nav-link" href="#advantages">Преимущества</a>
+        <a class="landing-nav-link" href="#how-it-works">Сценарий</a>
+        <a class="landing-nav-link" href="#feedback">Обратная связь</a>
+        <div class="landing-nav-actions">
+          {{if .Authenticated}}
+          <a href="/queue" class="btn btn-sm">В очередь</a>
+          {{else}}
+          <a href="/login" class="btn btn-sm btn-text landing-login-link">Войти</a>
+          {{end}}
+          {{if .DemoMode}}
+          <button type="submit" form="landing-demo-form" class="btn btn-primary btn-sm">Запустить демо</button>
+          {{end}}
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <section class="landing-hero-band" aria-labelledby="landing-hero-title">
+    <div class="landing-container landing-hero">
+      <div class="landing-hero-copy">
+        <p class="landing-audience">Для хостеров на BILLmanager</p>
+
+        <h1 id="landing-hero-title" class="landing-hero-title">
+          Находите клиентов, которые тихо уйдут в следующем месяце
+        </h1>
+
+        <p class="landing-hero-lead">
+          Загружаете CSV из биллинга — за 5 минут получаете очередь клиентов с оценкой потерь в рублях, причиной риска и честным сравнением с контрольной группой. Данные не покидают ваш сервер.
+        </p>
+
+        {{if .DemoMode}}
+        <form id="landing-demo-form" method="post" action="/demo/start" class="landing-demo-form">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <div class="landing-mode-picker">
+            <span class="landing-mode-label">Режим распределения очереди</span>
+            <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Режим распределения очереди">
+              <label class="ant-segmented-option">
+                <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="landing-mode-ab">
+                <span>С контрольной группой ({{sub 100 .DefaultControlPercent}}/{{.DefaultControlPercent}})</span>
+              </label>
+              <label class="ant-segmented-option">
+                <input type="radio" name="queue_mode" value="all_work"{{if eq .SelectedQueueMode "all_work"}} checked{{end}} data-testid="landing-mode-all-work">
+                <span>Все в работу (без контроля)</span>
+              </label>
+            </div>
+          </div>
+          <div class="landing-hero-actions">
+            <button type="submit" class="btn btn-primary btn-lg landing-cta-btn" data-testid="demo-start-btn">
+              <span>Открыть живое демо в 1 клик</span>
+              <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 10h12"/>
+                <path d="m11 5 5 5-5 5"/>
+              </svg>
+            </button>
+            <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает за 60 сек</a>
+          </div>
+        </form>
+        {{else}}
+        <div class="landing-hero-actions">
+          {{if .Authenticated}}
+          <a href="/queue" class="btn btn-primary btn-lg landing-cta-btn">Перейти в рабочую очередь</a>
+          {{end}}
+          <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает за 60 сек</a>
+        </div>
+        {{end}}
+
+        <ul class="landing-trust-row" aria-label="Как устроен запуск">
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 10.5 8.5 14 15 6.5"/>
+            </svg>
+            <span>Без регистрации</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 10.5 8.5 14 15 6.5"/>
+            </svg>
+            <span>{{.Preview.AccountsTotal}} тестовых клиентов уже загружены</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="preview-window" aria-label="Предпросмотр очереди приоритетов NoRisk на демо-данных">
+        <div class="preview-window-chrome">
+          <span class="preview-chrome-label">Очередь приоритетов</span>
+          <span class="preview-chrome-meta">День 1, {{.Preview.AccountsTotal}} клиентов</span>
+        </div>
+
+        <div class="preview-kpi-strip" aria-label="Сводка снимка">
+          <div class="preview-kpi">
+            <span class="preview-kpi-value tabular-nums">{{.Preview.RiskLossText}}</span>
+            <span class="preview-kpi-label">под риском</span>
+          </div>
+          <div class="preview-kpi">
+            <span class="preview-kpi-value tabular-nums">{{.Preview.WorkCount}}</span>
+            <span class="preview-kpi-label">в работе</span>
+          </div>
+          <div class="preview-kpi">
+            <span class="preview-kpi-value tabular-nums">{{.Preview.ControlCount}}</span>
+            <span class="preview-kpi-label">контроль</span>
+          </div>
+        </div>
+
+        <div class="preview-window-body">
+          {{range .Preview.TopRows}}
+          <div class="preview-row{{if eq .Cohort "control"}} preview-row-control{{end}}">
+            <div class="preview-row-main">
+              <div class="preview-client">
+                <strong>{{.DisplayName}}</strong>
+              </div>
+              <div class="preview-reason">{{.Reason}}</div>
+            </div>
+            <div class="preview-row-metrics">
+              <span class="preview-loss tabular-nums">{{.LossText}}</span>
+              <div class="preview-score-line">
+                <div class="preview-score">
+                  <progress class="ant-progress-bar risk-high" value="{{.Score}}" max="100" aria-label="Риск {{.Score}} из 100"></progress>
+                  <span class="tabular-nums">{{.Score}}</span>
+                </div>
+                {{if eq .Cohort "control"}}
+                <span class="ant-tag ant-tag-warning">Контроль</span>
+                {{else}}
+                <span class="ant-tag ant-tag-primary">Рабочая</span>
+                {{end}}
+              </div>
+            </div>
+          </div>
+          {{end}}
+        </div>
+
+        <div class="preview-window-foot">
+          <span>Сортировка по ожидаемым потерям</span>
+          <span class="preview-foot-split">70% рабочая / 30% контроль</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="advantages" class="landing-proof-band" aria-label="Ключевые принципы">
+    <div class="landing-container">
+      <div class="landing-proof-strip">
+        <article class="landing-proof-item">
+          <h2>Потери в рублях</h2>
+          <p>
+            Очередь сортируется по сумме ближайшего платежа с учётом баланса. Если данных не хватает — клиент честно помечается «без оценки», без выдуманных нулей.
+          </p>
+        </article>
+
+        <article class="landing-proof-item">
+          <h2>Честный контроль 70/30</h2>
+          <p>
+            Часть клиентов замораживается в контрольной группе на окно наблюдения. Отчёт сравнивает всю рабочую группу с контролем и предупреждает при малой выборке.
+          </p>
+        </article>
+
+        <article class="landing-proof-item">
+          <h2>Данные остаются у вас</h2>
+          <p>
+            Ставится на ваш сервер рядом с биллингом: база клиентов не передаётся в чужие облака и остаётся в вашем контуре.
+          </p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="how-it-works" class="landing-timeline-band" aria-labelledby="landing-steps-title">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-steps-title">Что вы увидите за 60 секунд в демо</h2>
+        <p class="landing-section-lead">Реальный рабочий цикл оператора поддержки или аккаунт-менеджера на синтетических данных.</p>
+      </div>
+
+      <ol class="landing-timeline">
+        <li class="landing-timeline-step">
+          <span class="landing-timeline-marker" aria-hidden="true">1</span>
+          <div class="landing-timeline-content">
+            <h3>Очередь приоритетов</h3>
+            <p>Список клиентов с высоким риском непродления, суммой ближайшего платежа, понятной причиной риска и разделением на рабочую и контрольную группы.</p>
+          </div>
+        </li>
+
+        <li class="landing-timeline-step">
+          <span class="landing-timeline-marker" aria-hidden="true">2</span>
+          <div class="landing-timeline-content">
+            <h3>Карточка клиента и черновик</h3>
+            <p>Разбор услуг под риском, история событий и готовый черновик письма для копирования — без автоматической спам-рассылки.</p>
+          </div>
+        </li>
+
+        <li class="landing-timeline-step">
+          <span class="landing-timeline-marker" aria-hidden="true">3</span>
+          <div class="landing-timeline-content">
+            <h3>Отчёт за период</h3>
+            <p>Сравнение фактических продлений в рабочей и контрольной группах по уникальным клиентам с явным предупреждением при малой выборке.</p>
+          </div>
+        </li>
+      </ol>
+
+      <div class="landing-cli-box" aria-label="Проверка на истории до пилота">
+        <div class="landing-cli-head">
+          <span class="landing-cli-title">Проверка на истории до пилота</span>
+          <span class="landing-cli-meta">CLI, офлайн</span>
+        </div>
+        <pre class="landing-cli-cmd"><code><span class="landing-cli-prompt">$</span> norisk backtest --snapshots=oct.csv:2026-10-01,nov.csv:2026-11-01</code></pre>
+        <p class="landing-cli-caption">
+          За 5 минут на 2+ прошлых выгрузках CSV покажет, оказываются ли реально ушедшие клиенты наверху списка — ещё до подключения поддержки.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section id="feedback" class="landing-feedback-band" aria-labelledby="landing-feedback-title">
+    <div class="landing-container">
+      <div class="landing-feedback-shell">
+        <div class="landing-feedback-intro">
+          <h2 id="landing-feedback-title">Обратная связь или тест на ваших выгрузках</h2>
+          <p class="landing-feedback-lead">
+            Напишите коротко, как устроен ваш процесс удержания, или запросите прогон на обезличенных CSV.
+          </p>
+          <ul class="landing-feedback-prompts">
+            <li>Какого поля из вашего биллинга не хватает в очереди?</li>
+            <li>Что неудобно в интерфейсе, формулировках или фильтрах?</li>
+            <li>Хотите прогнать <code>norisk backtest</code> на ваших выгрузках CSV?</li>
+          </ul>
+          {{if .FeedbackURL}}
+          <a href="{{.FeedbackURL}}" target="_blank" rel="noopener noreferrer" class="btn landing-external-btn">Внешняя форма опроса</a>
+          {{end}}
+        </div>
+
+        <div class="landing-feedback-form-wrap">
+          <form method="post" action="/feedback"
+                hx-post="/feedback" hx-target="#feedback-result" hx-swap="outerHTML"
+                class="stack" data-testid="feedback-form">
+            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+            <input type="hidden" name="source_page" value="landing">
+
+            <div class="hp-field" aria-hidden="true">
+              <label for="website">Сайт</label>
+              <input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+            </div>
+
+            <div class="field">
+              <label for="role_or_contact">Роль или контакт (необязательно)</label>
+              <input id="role_or_contact" name="role_or_contact" type="text" maxlength="160" value="{{.RoleInput}}" placeholder="Техдиректор, @telegram или email">
+            </div>
+
+            <div class="field">
+              <label for="message">Сообщение</label>
+              <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required placeholder="Что полезно, а что неудобно в демо или метриках?">{{.MessageInput}}</textarea>
+            </div>
+
+            <div class="landing-feedback-submit">
+              <button type="submit" class="btn btn-primary" data-testid="feedback-submit-btn">Отправить отзыв</button>
+              <span class="landing-privacy-note">Сохраняется только в базе этого стенда, без передачи третьим лицам.</span>
+            </div>
+          </form>
+
+          {{template "feedback_result" .FeedbackView}}
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="landing-footer">
+    <div class="landing-container landing-footer-inner">
+      <span>NoRisk — анализ рисков оттока для хостинг-провайдеров</span>
+    </div>
+  </footer>
+</div>
+{{end}}
+
+{{define "feedback_result"}}
+{{if eq .Status "ok"}}
+<div id="feedback-result" class="alert-success" role="status" data-testid="feedback-success">{{.Message}}</div>
+{{else if eq .Status "error"}}
+<div id="feedback-result" class="alert-error" role="alert" data-testid="feedback-error">{{.Message}}</div>
+{{else}}
+<div id="feedback-result" aria-live="polite"></div>
+{{end}}
+{{end}}

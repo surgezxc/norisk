@@ -31,7 +31,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await alphaQueueRow.getByRole('link', { name: 'ООО Альфа', exact: true }).click();
     await expect(page).toHaveURL(/\/customers\/\d+/);
 
-    await expect(page.locator('main')).toContainText('Рабочая (work)');
+    await expect(page.locator('main')).toContainText('Рабочая группа');
     await expect(page.getByRole('heading', { name: 'ООО Альфа', level: 1 })).toBeVisible();
     await expect(page.locator('main')).toContainText('ID: acc_101');
     await expect(page.locator('main')).toContainText('Email: alpha@example.test');
@@ -66,12 +66,12 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(actionPanel).toContainText('Не отработан');
     await expect(actionPanel).toContainText('Действий по этому клиенту пока нет.');
 
-    // 2. Нажать кнопку «Скопировать черновик и отметить contacted».
+    // 2. Нажать кнопку «Скопировать черновик и отметить контакт».
     const contactedResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await actionPanel
-      .getByRole('button', { name: 'Скопировать черновик и отметить contacted' })
+      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
       .click();
     const contactedRes = await contactedResPromise;
     expect(contactedRes.status()).toBe(200);
@@ -93,11 +93,11 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(historyItems.first()).toContainText(`Оператор: ${DEFAULT_OPERATOR_NAME}`);
     await expect(historyItems.first()).toContainText('Риск: 75');
 
-    // 3. Нажать кнопку «Отменить отметку (undone)».
+    // 3. Нажать кнопку «Отменить отметку».
     const undoneResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отменить отметку (undone)' }).click();
+    await actionPanel.getByRole('button', { name: 'Отменить отметку' }).click();
     const undoneRes = await undoneResPromise;
     expect(undoneRes.status()).toBe(200);
 
@@ -115,7 +115,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const tooLongResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отметить contacted с заметкой' }).click();
+    await actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
     const tooLongRes = await tooLongResPromise;
     expect(tooLongRes.status()).toBe(400);
 
@@ -124,14 +124,14 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(actionAlert).toHaveText('Заметка слишком длинная (максимум 1000 символов).');
     await expect(actionPanel).toContainText('Статус: Не отработан');
     await expect(
-      actionPanel.getByRole('button', { name: 'Скопировать черновик и отметить contacted' }),
+      actionPanel.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }),
     ).toBeVisible();
-    await expect(actionPanel.getByRole('button', { name: 'Пропустить (skipped)' })).toBeVisible();
+    await expect(actionPanel.getByRole('button', { name: 'Пропустить' })).toBeVisible();
     await expect(
-      actionPanel.getByRole('button', { name: 'Отменить отметку (undone)' }),
+      actionPanel.getByRole('button', { name: 'Отменить отметку' }),
     ).toBeVisible();
     await expect(
-      actionPanel.getByRole('button', { name: 'Отметить contacted с заметкой' }),
+      actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }),
     ).toBeVisible();
     await expect(
       actionPanel.getByRole('textbox', { name: 'Заметка к контакту (опционально)' }),
@@ -139,14 +139,14 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(actionPanel.getByRole('link', { name: 'Следующий в очереди →' })).toBeVisible();
     await expect(historyItems).toHaveCount(2);
 
-    // 5. Ввести валидную заметку и нажать «Отметить contacted с заметкой».
+    // 5. Ввести валидную заметку и нажать «Отметить контакт с заметкой».
     await actionPanel
       .getByRole('textbox', { name: 'Заметка к контакту (опционально)' })
       .fill('Отправили счёт в тикет #42');
     const noteSuccessResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отметить contacted с заметкой' }).click();
+    await actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
     const noteSuccessRes = await noteSuccessResPromise;
     expect(noteSuccessRes.status()).toBe(200);
 

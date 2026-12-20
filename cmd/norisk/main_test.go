@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"norisk/internal/backtest"
+	"norisk/internal/storage"
 )
 
 func TestRunBacktestJSON(t *testing.T) {
@@ -191,5 +192,74 @@ func TestRunBacktestUnitMinor(t *testing.T) {
 		"--unit", "minor",
 	}, &stdout, &stderr); err == nil {
 		t.Fatalf("expected validation error for fractional price under --unit minor")
+	}
+}
+
+func TestRunStatsTextAndJSON(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "stats.db")
+
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO product_events (event_name, path, referrer_host, utm_source, created_at) VALUES
+			('landing_view', '/', 'habr.com', 'habr', strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+			('landing_view', '/', '', '', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days')),
+			('demo_start', '/demo/start', '', 'habr', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+		INSERT INTO feedback_entries (role_or_contact, message, source_page) VALUES
+			('CTO @host', 'Нужен отчёт по просрочкам', 'landing');
+	`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("seed stats db: %v", err)
+	}
+	_ = db.Close()
+
+	// Text mode.
+	var stdout, stderr bytes.Buffer
+	if err := runStats(ctx, []string{"--db", dbPath}, &stdout, &stderr); err != nil {
+		t.Fatalf("runStats text failed: %v (stderr=%s)", err, stderr.String())
+	}
+	textOut := stdout.String()
+	for _, needle := range []string{"landing_view: всего=2, за 7 дней=1", "demo_start: всего=1, за 7 дней=1", "habr.com: 1", "habr: 2", "CTO @host: Нужен отчёт по просрочкам"} {
+		if !strings.Contains(textOut, needle) {
+			t.Fatalf("expected text output to contain %q, got:\n%s", needle, textOut)
+		}
+	}
+
+	// JSON mode.
+	stdout.Reset()
+	stderr.Reset()
+	if err := runStats(ctx, []string{"--db", dbPath, "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("runStats json failed: %v (stderr=%s)", err, stderr.String())
+	}
+	var rep statsReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid json output: %v\n%s", err, stdout.String())
+	}
+	if len(rep.Events) != 2 || rep.Events[0].EventName != "landing_view" || rep.Events[0].Total != 2 || rep.Events[0].Last7Days != 1 {
+		t.Fatalf("unexpected events in json: %+v", rep.Events)
+	}
+	if len(rep.Referrers) != 1 || rep.Referrers[0].Value != "habr.com" || rep.Referrers[0].Count != 1 {
+		t.Fatalf("unexpected referrers in json: %+v", rep.Referrers)
+	}
+	if len(rep.UTMSources) != 1 || rep.UTMSources[0].Value != "habr" || rep.UTMSources[0].Count != 2 {
+		t.Fatalf("unexpected utm_sources in json: %+v", rep.UTMSources)
+	}
+	if len(rep.Feedback) != 1 || rep.Feedback[0].RoleOrContact != "CTO @host" || rep.Feedback[0].Message != "Нужен отчёт по просрочкам" {
+		t.Fatalf("unexpected feedback in json: %+v", rep.Feedback)
+	}
+}
+
+func TestRunStatsUnexpectedPositionalArgs(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	err := runStats(context.Background(), []string{"--db", ":memory:", "extra"}, &stdout, &stderr)
+	if err == nil {
+		t.Fatal("expected error for unexpected positional argument")
+	}
+	if !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

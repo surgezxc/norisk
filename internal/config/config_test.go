@@ -142,3 +142,68 @@ func TestLoadCustomValuesAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadProductRadarConfig(t *testing.T) {
+	cfg, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "s3cr3t-password",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.PublicLanding {
+		t.Errorf("PublicLanding = true, want false")
+	}
+	if cfg.DemoAutoSeed {
+		t.Errorf("DemoAutoSeed = true, want false")
+	}
+	if cfg.FeedbackURL != "" {
+		t.Errorf("FeedbackURL = %q, want empty", cfg.FeedbackURL)
+	}
+
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":      "true",
+		"NORISK_PUBLIC_LANDING": "true",
+		"NORISK_DEMO_AUTOSEED":  "true",
+		"NORISK_FEEDBACK_URL":   "  https://feedback.example.com/norisk  ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error with valid Product Radar config: %v", err)
+	}
+	if !cfg.PublicLanding || !cfg.DemoAutoSeed {
+		t.Errorf("expected PublicLanding=true and DemoAutoSeed=true, got %+v", cfg)
+	}
+	if cfg.FeedbackURL != "https://feedback.example.com/norisk" {
+		t.Errorf("FeedbackURL = %q, want trimmed https URL", cfg.FeedbackURL)
+	}
+
+	// Whitespace-only NORISK_FEEDBACK_URL is treated as empty.
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":    "true",
+		"NORISK_FEEDBACK_URL": "   ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error for whitespace NORISK_FEEDBACK_URL: %v", err)
+	}
+	if cfg.FeedbackURL != "" {
+		t.Errorf("FeedbackURL = %q, want empty", cfg.FeedbackURL)
+	}
+
+	badFeedbackURLs := []string{
+		"http://feedback.example.com",
+		"javascript:alert(1)",
+		"https://",
+		"not-a-url",
+		"://missing-scheme",
+	}
+	for _, raw := range badFeedbackURLs {
+		t.Run("bad_feedback_url_"+raw, func(t *testing.T) {
+			_, err := Load(mapLookup(map[string]string{
+				"NORISK_DEMO_MODE":    "true",
+				"NORISK_FEEDBACK_URL": raw,
+			}))
+			if err == nil {
+				t.Fatalf("expected error for NORISK_FEEDBACK_URL=%q", raw)
+			}
+		})
+	}
+}

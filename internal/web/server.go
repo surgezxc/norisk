@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html/template"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -22,6 +24,7 @@ import (
 	"norisk/internal/domain"
 	"norisk/internal/ingest"
 	"norisk/internal/report"
+	"norisk/internal/storage"
 	webassets "norisk/web"
 )
 
@@ -33,18 +36,20 @@ const (
 
 // Server wires HTTP routes, auth/CSRF middleware, domain services, templates, and static assets.
 type Server struct {
-	cfg            config.Config
-	db             *sql.DB
-	sessions       *SessionStore
-	loginLimiter   *loginRateLimiter
-	loginFailDelay time.Duration
-	pendingStore   *ingest.PendingStore
-	importer       *ingest.Importer
-	cohortSvc      *cohort.Service
-	reportSvc      *report.Service
-	templates      map[string]*template.Template
-	handler        http.Handler
-	logger         *slog.Logger
+	cfg             config.Config
+	db              *sql.DB
+	sessions        *SessionStore
+	loginLimiter    *loginRateLimiter
+	feedbackLimiter *loginRateLimiter
+	loginFailDelay  time.Duration
+	demoSeedMu      sync.Mutex
+	pendingStore    *ingest.PendingStore
+	importer        *ingest.Importer
+	cohortSvc       *cohort.Service
+	reportSvc       *report.Service
+	templates       map[string]*template.Template
+	handler         http.Handler
+	logger          *slog.Logger
 }
 
 type basePageData struct {
@@ -54,6 +59,8 @@ type basePageData struct {
 	OperatorName  string
 	CSRFToken     string
 	DemoMode      bool
+	PublicLanding bool
+	IsLanding     bool
 }
 
 type loginPageData struct {
@@ -95,17 +102,25 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	}, pendingStore)
 
 	s := &Server{
-		cfg:            cfg,
-		db:             db,
-		sessions:       NewSessionStore(DefaultSessionTTL),
-		loginLimiter:   newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
-		loginFailDelay: defaultLoginFailDelay,
-		pendingStore:   pendingStore,
-		importer:       importer,
-		cohortSvc:      cohort.NewService(db).WithLogger(logger),
-		reportSvc:      report.NewService(db),
-		templates:      tmpls,
-		logger:         logger,
+		cfg:             cfg,
+		db:              db,
+		sessions:        NewSessionStore(DefaultSessionTTL),
+		loginLimiter:    newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
+		feedbackLimiter: newLoginRateLimiter(5, 10*time.Minute, 4096),
+		loginFailDelay:  defaultLoginFailDelay,
+		pendingStore:    pendingStore,
+		importer:        importer,
+		cohortSvc:       cohort.NewService(db).WithLogger(logger),
+		reportSvc:       report.NewService(db),
+		templates:       tmpls,
+		logger:          logger,
+	}
+
+	if cfg.DemoMode && cfg.DemoAutoSeed {
+		if err := s.ensureDemoSeeded(context.Background(), "autoseed"); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("demo autoseed: %w", err)
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -115,10 +130,17 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.Handle("GET /static/", staticHandler)
 	mux.HandleFunc("GET /login", s.handleLoginGet)
 	mux.HandleFunc("POST /login", s.handleLoginPost)
+	mux.HandleFunc("GET /landing", s.handleLandingGet)
+	mux.HandleFunc("POST /demo/start", s.handleDemoStartPost)
+	mux.HandleFunc("POST /feedback", s.handleFeedbackPost)
 
 	// Protected endpoints (auth + CSRF on mutations).
 	mux.Handle("POST /logout", s.protected(http.HandlerFunc(s.handleLogoutPost)))
-	mux.Handle("GET /{$}", s.protected(http.HandlerFunc(s.handleIndex)))
+	if s.cfg.PublicLanding {
+		mux.HandleFunc("GET /{$}", s.handleRootPublicOrIndex)
+	} else {
+		mux.Handle("GET /{$}", s.protected(http.HandlerFunc(s.handleIndex)))
+	}
 
 	mux.Handle("GET /import", s.protected(http.HandlerFunc(s.handleImportGet)))
 	mux.Handle("POST /import", s.protected(http.HandlerFunc(s.handleImportPost)))
@@ -156,6 +178,9 @@ func (s *Server) Close() {
 	if s.loginLimiter != nil {
 		s.loginLimiter.Close()
 	}
+	if s.feedbackLimiter != nil {
+		s.feedbackLimiter.Close()
+	}
 }
 
 func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
@@ -166,6 +191,7 @@ func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
 		OperatorName:  sess.OperatorName,
 		CSRFToken:     sess.CSRFToken,
 		DemoMode:      s.cfg.DemoMode,
+		PublicLanding: s.cfg.PublicLanding,
 	}
 }
 
@@ -201,9 +227,10 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 
 	s.renderPage(w, http.StatusOK, "login.html", loginPageData{
 		basePageData: basePageData{
-			Title:     "Вход",
-			CSRFToken: sess.CSRFToken,
-			DemoMode:  s.cfg.DemoMode,
+			Title:         "Вход",
+			CSRFToken:     sess.CSRFToken,
+			DemoMode:      s.cfg.DemoMode,
+			PublicLanding: s.cfg.PublicLanding,
 		},
 	})
 }
@@ -345,9 +372,10 @@ func (s *Server) sleepLoginFailDelay(ctx context.Context) {
 func (s *Server) renderLoginStatus(w http.ResponseWriter, status int, csrfToken, operatorInput, errMsg string) {
 	s.renderPage(w, status, "login.html", loginPageData{
 		basePageData: basePageData{
-			Title:     "Вход",
-			CSRFToken: csrfToken,
-			DemoMode:  s.cfg.DemoMode,
+			Title:         "Вход",
+			CSRFToken:     csrfToken,
+			DemoMode:      s.cfg.DemoMode,
+			PublicLanding: s.cfg.PublicLanding,
 		},
 		Error:         errMsg,
 		OperatorInput: operatorInput,
@@ -401,9 +429,77 @@ func parseMinLossRub(raw string, defaultVal int64) int64 {
 	return v
 }
 
+func (s *Server) activeControlPercent(ctx context.Context) int {
+	if s.db == nil {
+		return s.cfg.ControlPercent
+	}
+	pct, err := storage.GetControlPercent(ctx, s.db, s.cfg.ControlPercent)
+	if err != nil {
+		s.logger.Warn("load active control_percent failed", "err", err)
+		return s.cfg.ControlPercent
+	}
+	return pct
+}
+
+func (s *Server) hasActiveAssignments(ctx context.Context) bool {
+	if s.db == nil {
+		return false
+	}
+	var cnt int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM work_assignments WHERE is_active = 1`).Scan(&cnt); err != nil {
+		return false
+	}
+	return cnt > 0
+}
+
+func (s *Server) defaultControlPercent() int {
+	if s.cfg.ControlPercent > 0 {
+		return s.cfg.ControlPercent
+	}
+	return config.DefaultControlPercent
+}
+
+func (s *Server) parseQueueMode(raw string) (controlPercent int, ok bool) {
+	switch strings.TrimSpace(raw) {
+	case "ab_70_30":
+		return s.defaultControlPercent(), true
+	case "all_work":
+		return 0, true
+	default:
+		return 0, false
+	}
+}
+
+func queueModeFromControlPercent(controlPercent int) string {
+	if controlPercent == 0 {
+		return "all_work"
+	}
+	return "ab_70_30"
+}
+
+func staticAssetHashes(assets fs.FS, names ...string) map[string]string {
+	hashes := make(map[string]string, len(names))
+	for _, name := range names {
+		data, err := fs.ReadFile(assets, "static/"+name)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(data)
+		hashes[name] = hex.EncodeToString(sum[:4])
+	}
+	return hashes
+}
+
 func parseTemplates(assets fs.FS) (map[string]*template.Template, error) {
+	hashes := staticAssetHashes(assets, "app.css", "app.js", "htmx.min.js")
 	funcs := templateFuncs()
-	pages := []string{"login.html", "import.html", "queue.html", "customer.html", "report.html", "error.html"}
+	funcs["assetURL"] = func(name string) string {
+		if h, ok := hashes[name]; ok && h != "" {
+			return "/static/" + name + "?v=" + h
+		}
+		return "/static/" + name
+	}
+	pages := []string{"login.html", "landing.html", "import.html", "queue.html", "customer.html", "report.html", "error.html"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, page := range pages {
 		tmpl, err := template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+page)
@@ -528,7 +624,7 @@ func templateFuncs() template.FuncMap {
 			case domain.CohortWork:
 				return "Рабочая"
 			case domain.CohortVIPWork:
-				return "VIP · вне A/B"
+				return "VIP-клиенты"
 			case domain.CohortControl:
 				return "Контроль"
 			default:

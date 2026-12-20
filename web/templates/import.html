@@ -5,7 +5,7 @@
       <h1>Импорт снимка</h1>
       <p class="page-subtitle">
         {{if .DemoMode}}
-        Пройдите полный цикл удержания на синтетических снимках: расчёт риска, A/B-сплит, фиксация контактов и сравнение продлений.
+        Пройдите полный цикл удержания на тестовых снимках: расчёт риска, распределение очереди, фиксация контактов и оценка продлений.
         {{else}}
         Загрузите выгрузку клиентов и услуг из BILLmanager или CSV для расчёта риска оттока и фиксации событий продления.
         {{end}}
@@ -35,21 +35,22 @@
       <div class="field">
         <label for="csv-file">CSV-файл выгрузки</label>
         <div class="ant-upload-dragger" data-dropzone="true">
+          <input id="csv-file" name="file" type="file" accept=".csv,text/csv" aria-describedby="csv-file-hint" data-file-meta="csv-file-meta" class="ant-upload-input" required>
           <svg class="ant-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 16V4"/>
             <path d="m7.5 8.5 4.5-4.5 4.5 4.5"/>
             <path d="M4 16.5v1.8A1.7 1.7 0 0 0 5.7 20h12.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
           </svg>
-          <div class="ant-upload-title">Выберите файл или перетащите CSV сюда</div>
+          <div class="ant-upload-title">Перетащите CSV-файл сюда или нажмите для выбора</div>
           <span id="csv-file-hint" class="field-hint">
             Кодировка UTF-8 или Windows-1251, разделитель <code>,</code> или <code>;</code>, до 20 МБ и 100 000 строк.
           </span>
-          <input id="csv-file" name="file" type="file" accept=".csv,text/csv" aria-describedby="csv-file-hint" data-file-meta="csv-file-meta" class="ant-upload-input" required>
+          <span class="ant-upload-trigger" aria-hidden="true">Выбрать CSV-файл</span>
           <div id="csv-file-meta" class="file-selected-meta" aria-live="polite"></div>
         </div>
       </div>
 
-      <div class="inline-form">
+      <div class="inline-form import-params-row">
         <div class="field field-inline-sm">
           <label for="as-of">Дата среза (опционально)</label>
           <input id="as-of" name="as_of" type="date">
@@ -59,9 +60,11 @@
           <label for="price-unit">Единицы цены и баланса</label>
           <select id="price-unit" name="unit">
             <option value="rub" selected>Рубли (по умолчанию)</option>
-            <option value="minor">Копейки (minor)</option>
+            <option value="minor">Копейки</option>
           </select>
         </div>
+
+        {{template "import_mode_block" .}}
 
         <button type="submit" class="btn btn-primary" data-testid="csv-upload-submit">
           <span class="spinner htmx-indicator" aria-hidden="true"></span>
@@ -92,7 +95,7 @@
           <ul class="help-list">
             <li><code>account_id</code> — постоянный идентификатор клиента в биллинге.</li>
             <li><code>service_id</code> — уникальный идентификатор услуги.</li>
-            <li><code>service_status</code> — <code>active</code>, <code>suspended</code>, <code>cancelled</code> или <code>deleted</code>.</li>
+            <li><code>service_status</code> — <code>active</code> (активна), <code>suspended</code> (приостановлена), <code>cancelled</code> (отменена) или <code>deleted</code> (удалена).</li>
             <li><code>price</code> — стоимость ближайшего платежа (рубли или копейки, задаётся переключателем).</li>
             <li><code>expires_at</code> — дата окончания оплаченного периода (<code>ГГГГ-ММ-ДД</code>).</li>
           </ul>
@@ -111,8 +114,33 @@
 </div>
 {{end}}
 
+{{define "import_mode_block"}}
+<div id="import-mode-block" class="field import-mode-block" data-testid="import-queue-mode"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
+  <span class="field-label">Распределение очереди</span>
+  {{if .HasActiveAssignments}}
+  <div class="import-mode-locked" data-testid="import-mode-locked">
+    <span class="ant-tag ant-tag-neutral">
+      {{if eq .ActiveControlPercent 0}}Все в работу (без контроля){{else}}С контрольной группой ({{sub 100 .ActiveControlPercent}}/{{.ActiveControlPercent}}){{end}}
+    </span>
+    <span class="text-sm muted">Активное окно уже открыто — уже назначенные клиенты остаются в своих группах до конца окна.</span>
+  </div>
+  {{else}}
+  <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Распределение очереди">
+    <label class="ant-segmented-option">
+      <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="import-mode-ab">
+      <span>С контрольной группой ({{sub 100 .DefaultControlPercent}}/{{.DefaultControlPercent}})</span>
+    </label>
+    <label class="ant-segmented-option">
+      <input type="radio" name="queue_mode" value="all_work"{{if eq .SelectedQueueMode "all_work"}} checked{{end}} data-testid="import-mode-all-work">
+      <span>Все в работу (без контроля)</span>
+    </label>
+  </div>
+  {{end}}
+</div>
+{{end}}
+
 {{define "demo_card"}}
-<section id="demo-card" class="card card-compact demo-card"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
+<section id="demo-card" class="card card-compact"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   <ol class="ant-steps" aria-label="Маршрут демо-сценария">
     <li class="ant-step{{if ge .DemoStage 1}} is-done{{else}} is-current{{end}}">
       <span class="ant-step-icon" aria-hidden="true">
@@ -122,7 +150,7 @@
       </span>
       <div class="ant-step-content">
         <div class="ant-step-title">День 1 · Срез 1</div>
-        <p class="ant-step-desc">Расчёт риска и A/B-сплит work / control.</p>
+        <p class="ant-step-desc">Расчёт риска и распределение очереди.</p>
       </div>
     </li>
     <li class="ant-step{{if gt .DemoActionsCount 0}} is-done{{else if eq .DemoStage 1}} is-current{{end}}">
@@ -133,7 +161,7 @@
       </span>
       <div class="ant-step-content">
         <div class="ant-step-title">Очередь</div>
-        <p class="ant-step-desc">В <a href="/queue">Очереди</a> отметьте <code>contacted</code> / <code>skipped</code>{{if gt .DemoActionsCount 0}} ({{.DemoActionsCount}}){{end}}.</p>
+        <p class="ant-step-desc">В <a href="/queue">Очереди</a> отметьте «Связались» или «Пропустить»{{if gt .DemoActionsCount 0}} ({{.DemoActionsCount}}){{end}}.</p>
       </div>
     </li>
     <li class="ant-step{{if ge .DemoStage 2}} is-done{{else if and (eq .DemoStage 1) (gt .DemoActionsCount 0)}} is-current{{end}}">
@@ -150,8 +178,8 @@
     <li class="ant-step{{if ge .DemoStage 2}} is-current{{end}}">
       <span class="ant-step-icon" aria-hidden="true">4</span>
       <div class="ant-step-content">
-        <div class="ant-step-title">A/B-отчёт</div>
-        <p class="ant-step-desc">В <a href="/report">Отчёте</a> сравните <code>work (ITT)</code> vs <code>control</code>.</p>
+        <div class="ant-step-title">Отчёт</div>
+        <p class="ant-step-desc">В <a href="/report">Отчёте</a> посмотрите итоги продлений и удержания.</p>
       </div>
     </li>
   </ol>
@@ -161,14 +189,28 @@
       <rect x="4" y="9" width="12" height="8" rx="2"/>
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
     </svg>
-    <span>152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена. Используйте встроенные синтетические снимки ниже.</span>
+    <span>152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена. Используйте встроенные тестовые снимки ниже.</span>
   </div>
 
   <div class="demo-controls-bar" data-testid="demo-controls">
-    <div class="actions-row">
-      <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
+    <div class="actions-row demo-actions-grid">
+      <form id="demo-step1-form" method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML" class="demo-step1-form">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="step" value="1">
+        <div class="demo-mode-field">
+          <span class="field-label">Распределение очереди для Дня 1</span>
+          <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Распределение очереди">
+            <label class="ant-segmented-option">
+              <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="demo-mode-ab">
+              <span>С контрольной группой ({{sub 100 .DefaultControlPercent}}/{{.DefaultControlPercent}})</span>
+            </label>
+            <label class="ant-segmented-option">
+              <input type="radio" name="queue_mode" value="all_work"{{if eq .SelectedQueueMode "all_work"}} checked{{end}} data-testid="demo-mode-all-work">
+              <span>Все в работу (без контроля)</span>
+            </label>
+          </div>
+          <span class="field-hint">Применяется при загрузке снимка 1 или сбросе демо.</span>
+        </div>
         <button type="submit" class="btn{{if eq .DemoStage 0}} btn-primary{{end}}" data-testid="demo-load-step-1">
           <span class="spinner htmx-indicator" aria-hidden="true"></span>
           <span>1. Загрузить демо-снимок 1 (День 1)</span>
@@ -186,27 +228,24 @@
     </div>
 
     <div class="demo-reset-slot">
-      <form method="post" action="/demo/reset" hx-post="/demo/reset" hx-target="#import-result" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        <button type="submit" class="btn btn-danger-outline" data-testid="demo-reset">
-          <span class="spinner htmx-indicator" aria-hidden="true"></span>
-          <span>Сбросить демо</span>
-        </button>
-      </form>
+      <button type="submit" form="demo-step1-form" formaction="/demo/reset" hx-post="/demo/reset" hx-include="#demo-step1-form" hx-target="#import-result" hx-swap="outerHTML" class="btn btn-danger-outline" data-testid="demo-reset">
+        <span class="spinner htmx-indicator" aria-hidden="true"></span>
+        <span>Сбросить демо</span>
+      </button>
     </div>
   </div>
 </section>
 {{end}}
 
 {{define "import_htmx"}}
-{{if .DemoMode}}{{template "demo_card" .}}{{end}}
+{{if .DemoMode}}{{template "demo_card" .}}{{else}}{{template "import_mode_block" .}}{{end}}
 {{template "import_result" .ImportResult}}
 {{template "runs_history" .}}
 {{end}}
 
 {{define "import_result"}}
 <div id="import-result" data-testid="import-result" aria-live="polite">
-  {{if eq .Kind "completed"}}
+  {{- if eq .Kind "completed"}}
   <section class="alert-success" role="status" data-testid="import-success">
     <div class="alert-title">
       <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -217,8 +256,12 @@
     </div>
     <p class="import-metrics">
       <span>Клиентов: <strong>{{.AccountsTotal}}</strong> (оценено: {{.ScoredCount}}, без оценки: {{.NoScoreCount}}).</span>
-      <span>Новые назначения: work — {{.AssignedWork}}, control — {{.AssignedControl}}{{if gt .AssignedVIP 0}}, VIP — {{.AssignedVIP}}{{end}}.</span>
-      <span>События diff: продлено — <strong>{{.RenewedEvents}}</strong>, ушло — <strong>{{.ChurnedEvents}}</strong>.</span>
+      {{if .NoControlMode}}
+      <span>Новые назначения: рабочая группа — {{.AssignedWork}}{{if gt .AssignedVIP 0}}, VIP-клиенты — {{.AssignedVIP}}{{end}}.</span>
+      {{else}}
+      <span>Новые назначения: рабочая группа — {{.AssignedWork}}, контрольная группа — {{.AssignedControl}}{{if gt .AssignedVIP 0}}, VIP-клиенты — {{.AssignedVIP}}{{end}}.</span>
+      {{end}}
+      <span>События за период: продлено — <strong>{{.RenewedEvents}}</strong>, ушло — <strong>{{.ChurnedEvents}}</strong>.</span>
     </p>
     {{if .NextStepHint}}
     <p class="muted">{{.NextStepHint}}</p>
@@ -241,7 +284,7 @@
     <p>
       Из <strong>{{.PrevActiveCount}}</strong> ранее активных/приостановленных услуг в новом снимке отсутствует
       <strong>{{.MissingActiveCount}}</strong> ({{.MissingPct}}%).
-      Автоматическая запись исходов <code>churned</code> заблокирована, база не изменена.
+      Автоматическая фиксация уходов заблокирована, база не изменена.
       Проверьте полноту выгрузки из биллинга или подтвердите импорт ниже.
     </p>
     <form method="post" action="/import" hx-post="/import" hx-target="#import-result" hx-swap="outerHTML" data-testid="confirm-drop-form" class="mt-sm">
@@ -293,7 +336,7 @@
       <span>{{.Message}}</span>
     </div>
   </section>
-  {{end}}
+  {{- end -}}
 </div>
 {{end}}
 
@@ -301,9 +344,10 @@
 <section id="runs-history" class="card card-table" data-testid="runs-history"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   <div class="card-head">
     <h2>История последних прогонов</h2>
-    {{if .Runs}}<span class="ant-tag ant-tag-neutral">{{len .Runs}} последних</span>{{end}}
+    {{if .Runs}}<span class="ant-tag ant-tag-neutral">Показано: {{len .Runs}}</span>{{end}}
   </div>
   {{if .Runs}}
+  <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
   <div tabindex="0" role="region" aria-label="История последних прогонов импорта" class="table-wrapper">
     <table>
       <thead>

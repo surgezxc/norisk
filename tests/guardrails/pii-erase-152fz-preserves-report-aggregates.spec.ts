@@ -21,7 +21,7 @@ test.describe('Негативные и защитные сценарии (обы
     const noteResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Отметить contacted с заметкой' }).click();
+    await page.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
     expect((await noteResPromise).status()).toBe(200);
 
     await page.goto('/queue');
@@ -39,7 +39,7 @@ test.describe('Негативные и защитные сценарии (обы
     await expect(page.getByRole('heading', { name: 'ООО Альфа', level: 1 })).toBeVisible();
 
     // 2. В блоке «152-ФЗ: Обезличить ПДн» ввести неверное подтверждение WRONG и нажать «Обезличить ПДн».
-    const confirmInput = page.getByRole('textbox', { name: 'Введите DELETE для подтверждения' });
+    const confirmInput = page.getByRole('textbox', { name: 'Введите УДАЛИТЬ для подтверждения' });
     const eraseButton = page.getByRole('button', { name: 'Обезличить ПДн' });
 
     await confirmInput.fill('WRONG');
@@ -52,14 +52,14 @@ test.describe('Негативные и защитные сценарии (обы
 
     const eraseResult = page.locator('#erase-result');
     await expect(eraseResult).toBeVisible();
-    await expect(eraseResult).toHaveText('Для подтверждения обезличивания введите ровно DELETE.');
+    await expect(eraseResult).toHaveText('Для подтверждения обезличивания введите ровно УДАЛИТЬ.');
     await expect(page.getByRole('alert')).toHaveText(
-      'Для подтверждения обезличивания введите ровно DELETE.',
+      'Для подтверждения обезличивания введите ровно УДАЛИТЬ.',
     );
     await expect(page.getByRole('heading', { name: 'ООО Альфа', level: 1 })).toBeVisible();
 
-    // 3. Ввести точное подтверждение DELETE и нажать «Обезличить ПДн».
-    await confirmInput.fill('DELETE');
+    // 3. Ввести точное подтверждение УДАЛИТЬ и нажать «Обезличить ПДн».
+    await confirmInput.fill('УДАЛИТЬ');
     await eraseButton.click();
     await expect(page).toHaveURL(/\/queue\?erased=1$/);
 
@@ -106,18 +106,18 @@ test.describe('Негативные и защитные сценарии (обы
     await page.goto('/report?window=30&min_loss=0');
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
     await expect(
-      mainTable.locator('tbody tr', { hasText: 'Рабочая (work, ITT)' }).locator('td'),
+      mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
     ).toHaveText(['2', '2', '1', '0', '1', '50.0%', '50.0%', '9 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
-      mainTable.locator('tbody tr', { hasText: 'Контрольная (control)' }).locator('td'),
+      mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
     ).toHaveText(['1', '1', '0', '1', '0', '0.0%', '0.0%', '0,00 ₽', '0 (0 усл.)']);
 
     const breakdownTable = page.getByRole('region', {
       name: 'Разбивка рабочей группы по статусу контакта',
     });
     await expect(
-      breakdownTable.locator('tbody tr', { hasText: 'Связались (contacted)' }).locator('td'),
+      breakdownTable.locator('tbody tr', { hasText: 'Связались' }).locator('td'),
     ).toHaveText(['1', '1', '1', '0', '0', '100.0%', '100.0%', '5 000,00 ₽', '0 (0 усл.)']);
   });
 });

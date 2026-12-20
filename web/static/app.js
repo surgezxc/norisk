@@ -122,11 +122,16 @@
 
   function updateFileMeta(input) {
     const metaId = input.getAttribute('data-file-meta');
+    const zone = input.closest('[data-dropzone]');
+    const hasFile = Boolean(input.files && input.files.length > 0);
+    if (zone) {
+      zone.classList.toggle('has-file', hasFile);
+    }
     if (!metaId) return;
     const metaEl = document.getElementById(metaId);
     if (!metaEl) return;
 
-    if (input.files && input.files.length > 0) {
+    if (hasFile) {
       const f = input.files[0];
       metaEl.textContent = 'Выбран файл: ' + f.name + ' (' + formatFileSize(f.size) + ')';
     } else {
@@ -160,11 +165,31 @@
     }
   });
 
+  function syncAllFileInputs() {
+    document.querySelectorAll('input[type="file"][data-file-meta]').forEach(function (input) {
+      updateFileMeta(input);
+    });
+  }
+
   // Progressive enhancement for CSV file input metadata display.
   document.addEventListener('change', function (event) {
     const input = event.target.closest('input[type="file"][data-file-meta]');
     if (!input) return;
     updateFileMeta(input);
+  });
+
+  window.addEventListener('pageshow', syncAllFileInputs);
+
+  document.addEventListener('reset', function (event) {
+    const form = event.target;
+    if (!form || typeof form.querySelectorAll !== 'function') return;
+    const inputs = form.querySelectorAll('input[type="file"][data-file-meta]');
+    if (!inputs.length) return;
+    setTimeout(function () {
+      inputs.forEach(function (input) {
+        updateFileMeta(input);
+      });
+    }, 0);
   });
 
   // Progressive drag-and-drop highlight & assignment for CSV dropzone.
@@ -191,7 +216,14 @@
       return;
     }
     try {
-      input.files = event.dataTransfer.files;
+      const files = event.dataTransfer.files;
+      if (!input.multiple && files.length > 1 && typeof DataTransfer === 'function') {
+        const dt = new DataTransfer();
+        dt.items.add(files[0]);
+        input.files = dt.files;
+      } else {
+        input.files = files;
+      }
       updateFileMeta(input);
     } catch (_) {
       // Ignore browsers disallowing programmatic FileList assignment.

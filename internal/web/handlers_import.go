@@ -43,6 +43,7 @@ type importResultView struct {
 	AssignedWork       int
 	AssignedControl    int
 	AssignedVIP        int
+	NoControlMode      bool
 	PendingToken       string
 	PrevActiveCount    int
 	MissingActiveCount int
@@ -55,11 +56,15 @@ type importResultView struct {
 
 type importPageData struct {
 	basePageData
-	ImportResult     importResultView
-	Runs             []scoreRunRow
-	OOB              bool
-	DemoStage        int // 0: no completed runs, 1: snapshot 1 loaded, 2: snapshot 2+ loaded
-	DemoActionsCount int
+	ImportResult          importResultView
+	Runs                  []scoreRunRow
+	OOB                   bool
+	DemoStage             int // 0: no completed runs, 1: snapshot 1 loaded, 2: snapshot 2+ loaded
+	DemoActionsCount      int
+	ActiveControlPercent  int
+	DefaultControlPercent int
+	SelectedQueueMode     string
+	HasActiveAssignments  bool
 }
 
 func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
@@ -73,19 +78,28 @@ func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
 
 	var resView importResultView
 	if r.URL.Query().Get("reset") == "1" {
+		msg := "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново."
+		if s.cfg.DemoAutoSeed {
+			msg = "Демо-данные сброшены к Дню 1 (снимок 1 автоматически восстановлен)."
+		}
 		resView = importResultView{
 			Kind:    "info",
-			Message: "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново.",
+			Message: msg,
 		}
 	}
 
 	demoStage, demoActions := s.loadDemoProgress(r.Context())
+	activePct := s.activeControlPercent(r.Context())
 	s.renderPage(w, http.StatusOK, "import.html", importPageData{
-		basePageData:     s.baseData(sess, "Импорт", "import"),
-		ImportResult:     resView,
-		Runs:             runs,
-		DemoStage:        demoStage,
-		DemoActionsCount: demoActions,
+		basePageData:          s.baseData(sess, "Импорт", "import"),
+		ImportResult:          resView,
+		Runs:                  runs,
+		DemoStage:             demoStage,
+		DemoActionsCount:      demoActions,
+		ActiveControlPercent:  activePct,
+		DefaultControlPercent: s.defaultControlPercent(),
+		SelectedQueueMode:     queueModeFromControlPercent(activePct),
+		HasActiveAssignments:  s.hasActiveAssignments(r.Context()),
 	})
 }
 
@@ -177,7 +191,7 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 			case errors.Is(err, ingest.ErrOutOfOrderSnapshot):
 				s.renderImportOutcome(w, r, sess, http.StatusConflict, importResultView{
 					Kind:    "error",
-					Message: "Дата среза снимка (as_of) раньше последнего завершённого импорта. Загрузите файл заново с актуальной датой.",
+					Message: "Дата среза снимка раньше последнего завершённого импорта. Загрузите файл заново с актуальной датой.",
 				})
 				return
 			default:
@@ -193,7 +207,7 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 			"renewed", res.RenewedEvents,
 			"churned", res.ChurnedEvents,
 		)
-		s.renderImportOutcome(w, r, sess, http.StatusOK, completedImportView(res, ""))
+		s.renderImportOutcome(w, r, sess, http.StatusOK, completedImportView(res, "", s.activeControlPercent(r.Context()) == 0))
 		return
 	}
 
@@ -221,7 +235,7 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 				Row:     0,
 				Field:   "as_of",
 				Code:    "invalid_date",
-				Message: "Некорректный формат даты среза (используйте YYYY-MM-DD)",
+				Message: "Некорректный формат даты среза (используйте ГГГГ-ММ-ДД)",
 			}},
 		})
 		return
@@ -235,19 +249,38 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 				Row:     0,
 				Field:   "unit",
 				Code:    "invalid_unit",
-				Message: "Недопустимая единица измерения (ожидается rub или minor)",
+				Message: "Недопустимая единица измерения (ожидается: рубли или копейки)",
 			}},
 		})
 		return
 	}
 
+	var controlPctPtr *int
+	if rawMode := strings.TrimSpace(r.FormValue("queue_mode")); rawMode != "" {
+		parsedPct, modeOK := s.parseQueueMode(rawMode)
+		if !modeOK {
+			s.renderImportOutcome(w, r, sess, http.StatusUnprocessableEntity, importResultView{
+				Kind: "validation_error",
+				Errors: []domain.FieldError{{
+					Row:     0,
+					Field:   "queue_mode",
+					Code:    "invalid_queue_mode",
+					Message: "Недопустимый режим распределения очереди",
+				}},
+			})
+			return
+		}
+		controlPctPtr = &parsedPct
+	}
+
 	res, err := s.importer.ImportCSV(r.Context(), ingest.ImportRequest{
-		Reader:      file,
-		Source:      domain.RunSourceCSV,
-		AsOf:        asOf,
-		PriceUnit:   priceUnit,
-		SessionID:   sess.ID,
-		ConfirmDrop: false,
+		Reader:         file,
+		Source:         domain.RunSourceCSV,
+		AsOf:           asOf,
+		PriceUnit:      priceUnit,
+		SessionID:      sess.ID,
+		ConfirmDrop:    false,
+		ControlPercent: controlPctPtr,
 	})
 	s.handleImportResult(w, r, sess, domain.RunSourceCSV, res, err, "")
 }
@@ -265,27 +298,38 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
 	}
 
 	step := strings.TrimSpace(r.FormValue("step"))
 	var (
-		assetPath string
-		asOf      time.Time
-		hint      string
+		assetPath   string
+		asOf        time.Time
+		overridePct *int
 	)
 	switch step {
 	case "1":
 		assetPath = "demo/snapshot_1.csv"
 		asOf = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-		hint = "Шаг 1 выполнен. Откройте Очередь, обработайте клиентов из группы work (contacted / skipped), затем вернитесь сюда и загрузите Демо-снимок 2."
+		if rawMode := strings.TrimSpace(r.FormValue("queue_mode")); rawMode != "" {
+			parsedPct, modeOK := s.parseQueueMode(rawMode)
+			if !modeOK {
+				s.renderImportOutcome(w, r, sess, http.StatusBadRequest, importResultView{
+					Kind:    "error",
+					Message: "Некорректный режим распределения очереди.",
+				})
+				return
+			}
+			overridePct = &parsedPct
+		}
 	case "2":
 		assetPath = "demo/snapshot_2.csv"
 		asOf = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
-		hint = "Шаг 2 выполнен. Откройте Отчёт, чтобы сравнить долю продлений в рабочей (ITT) и контрольной группах."
 	default:
 		s.renderImportOutcome(w, r, sess, http.StatusBadRequest, importResultView{
 			Kind:    "error",
-			Message: "Некорректный шаг демо (ожидается step=1 или step=2).",
+			Message: "Некорректный шаг демо (ожидается шаг 1 или шаг 2).",
 		})
 		return
 	}
@@ -297,14 +341,68 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.demoSeedMu.Lock()
+	defer s.demoSeedMu.Unlock()
+
+	var (
+		hint          string
+		controlPctPtr *int
+	)
+	if step == "1" {
+		desiredPct := s.activeControlPercent(r.Context())
+		if overridePct != nil {
+			desiredPct = *overridePct
+		}
+		controlPctPtr = &desiredPct
+
+		var existingRuns int
+		if qErr := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs`).Scan(&existingRuns); qErr != nil {
+			s.logger.Error("check existing demo runs failed", "err", qErr)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		if existingRuns > 0 {
+			if rErr := s.resetDemoTablesWithControlTx(r.Context(), &desiredPct); rErr != nil {
+				s.logger.Error("reset demo before step 1 reload failed", "err", rErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if s.pendingStore != nil {
+				s.pendingStore.Clear()
+			}
+		} else {
+			if sErr := storage.SetControlPercent(r.Context(), s.db, desiredPct); sErr != nil {
+				s.logger.Error("save demo control_percent failed", "err", sErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+		}
+
+		if desiredPct == 0 {
+			hint = "Шаг 1 выполнен (режим: все в работу). Откройте Очередь, обработайте клиентов (отметьте «Связались» или «Пропустить»), затем вернитесь сюда и загрузите Демо-снимок 2."
+		} else {
+			hint = "Шаг 1 выполнен. Откройте Очередь, обработайте клиентов из рабочей группы (отметьте «Связались» или «Пропустить»), затем вернитесь сюда и загрузите Демо-снимок 2."
+		}
+	} else {
+		if s.activeControlPercent(r.Context()) == 0 {
+			hint = "Шаг 2 выполнен. Откройте Отчёт, чтобы посмотреть показатели продлений и удержания."
+		} else {
+			hint = "Шаг 2 выполнен. Откройте Отчёт, чтобы сравнить долю продлений в рабочей и контрольной группах."
+		}
+	}
+
 	res, err := s.importer.ImportCSV(r.Context(), ingest.ImportRequest{
-		Reader:      bytes.NewReader(raw),
-		Source:      domain.RunSourceDemo,
-		AsOf:        asOf,
-		PriceUnit:   domain.PriceUnitRub,
-		SessionID:   sess.ID,
-		ConfirmDrop: false,
+		Reader:         bytes.NewReader(raw),
+		Source:         domain.RunSourceDemo,
+		AsOf:           asOf,
+		PriceUnit:      domain.PriceUnitRub,
+		SessionID:      sess.ID,
+		ConfirmDrop:    false,
+		ControlPercent: controlPctPtr,
 	})
+	if step == "2" && err == nil && res.Status == domain.RunStatusCompleted {
+		s.recordProductEvent(r, "demo_step2")
+	}
 	s.handleImportResult(w, r, sess, domain.RunSourceDemo, res, err, hint)
 }
 
@@ -315,51 +413,62 @@ func (s *Server) handleDemoResetPost(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, _ := SessionFromContext(r.Context())
 
-	tx, err := storage.BeginImmediate(r.Context(), s.db)
-	if err != nil {
-		s.logger.Error("begin demo reset tx failed", "err", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}()
-
-	deleteOrder := []string{
-		`DELETE FROM service_events`,
-		`DELETE FROM action_logs`,
-		`DELETE FROM work_assignments`,
-		`DELETE FROM services`,
-		`DELETE FROM accounts`,
-		`DELETE FROM score_runs`,
-		`DELETE FROM erased_external_ids`,
-	}
-	for _, stmt := range deleteOrder {
-		if _, err := tx.ExecContext(r.Context(), stmt); err != nil {
-			s.logger.Error("demo reset delete failed", "err", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
 			return
 		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
 	}
 
-	if err := tx.Commit(); err != nil {
-		s.logger.Error("commit demo reset tx failed", "err", err)
+	var overridePct *int
+	if rawMode := strings.TrimSpace(r.FormValue("queue_mode")); rawMode != "" {
+		parsedPct, modeOK := s.parseQueueMode(rawMode)
+		if !modeOK {
+			s.renderImportOutcome(w, r, sess, http.StatusBadRequest, importResultView{
+				Kind:    "error",
+				Message: "Некорректный режим распределения очереди.",
+			})
+			return
+		}
+		overridePct = &parsedPct
+	}
+
+	s.demoSeedMu.Lock()
+	defer s.demoSeedMu.Unlock()
+
+	desiredPct := s.activeControlPercent(r.Context())
+	if overridePct != nil {
+		desiredPct = *overridePct
+	}
+
+	if err := s.resetDemoTablesWithControlTx(r.Context(), &desiredPct); err != nil {
+		s.logger.Error("demo reset delete failed", "err", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	tx = nil
 
 	// Clear pending import snapshots across all active sessions.
 	s.pendingStore.Clear()
+
+	resetMsg := "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново."
+	if s.cfg.DemoAutoSeed {
+		if err := s.importDemoSnapshot1(r.Context(), sess.ID, &desiredPct); err != nil {
+			s.logger.Error("demo reset auto-reseed failed", "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		resetMsg = "Демо-данные сброшены к Дню 1 (снимок 1 автоматически восстановлен)."
+	}
 
 	s.logger.Info("demo database reset completed")
 
 	if isHTMX(r) {
 		s.renderImportOutcome(w, r, sess, http.StatusOK, importResultView{
 			Kind:    "info",
-			Message: "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново.",
+			Message: resetMsg,
 		})
 		return
 	}
@@ -411,7 +520,7 @@ func (s *Server) handleImportResult(
 			s.logger.Warn("snapshot import rejected: out-of-order as_of", "source", source)
 			s.renderImportOutcome(w, r, sess, http.StatusConflict, importResultView{
 				Kind:    "error",
-				Message: "Дата среза снимка (as_of) раньше последнего завершённого импорта. Данные в базе не изменены — загрузите снимок за текущую или более позднюю дату.",
+				Message: "Дата среза снимка раньше последнего завершённого импорта. Данные в базе не изменены — загрузите снимок за текущую или более позднюю дату.",
 			})
 			return
 		}
@@ -449,10 +558,10 @@ func (s *Server) handleImportResult(
 		"renewed", res.RenewedEvents,
 		"churned", res.ChurnedEvents,
 	)
-	s.renderImportOutcome(w, r, sess, http.StatusOK, completedImportView(res, nextStepHint))
+	s.renderImportOutcome(w, r, sess, http.StatusOK, completedImportView(res, nextStepHint, s.activeControlPercent(r.Context()) == 0))
 }
 
-func completedImportView(res ingest.ImportResult, hint string) importResultView {
+func completedImportView(res ingest.ImportResult, hint string, noControlMode bool) importResultView {
 	return importResultView{
 		Kind:            "completed",
 		RunID:           res.RunID,
@@ -465,6 +574,7 @@ func completedImportView(res ingest.ImportResult, hint string) importResultView 
 		AssignedWork:    res.AssignedWork,
 		AssignedControl: res.AssignedControl,
 		AssignedVIP:     res.AssignedVIP,
+		NoControlMode:   noControlMode && res.AssignedControl == 0,
 		NextStepHint:    hint,
 	}
 }
@@ -476,13 +586,27 @@ func (s *Server) renderImportOutcome(w http.ResponseWriter, r *http.Request, ses
 	}
 
 	demoStage, demoActions := s.loadDemoProgress(r.Context())
+	activePct := s.activeControlPercent(r.Context())
+	hasActive := s.hasActiveAssignments(r.Context())
+	selectedMode := queueModeFromControlPercent(activePct)
+	if !s.cfg.DemoMode && !hasActive && (r.Form != nil || r.MultipartForm != nil) {
+		if rawMode := strings.TrimSpace(r.FormValue("queue_mode")); rawMode != "" {
+			if parsedPct, ok := s.parseQueueMode(rawMode); ok {
+				selectedMode = queueModeFromControlPercent(parsedPct)
+			}
+		}
+	}
 	data := importPageData{
-		basePageData:     s.baseData(sess, "Импорт", "import"),
-		ImportResult:     resView,
-		Runs:             runs,
-		OOB:              isHTMX(r),
-		DemoStage:        demoStage,
-		DemoActionsCount: demoActions,
+		basePageData:          s.baseData(sess, "Импорт", "import"),
+		ImportResult:          resView,
+		Runs:                  runs,
+		OOB:                   isHTMX(r),
+		DemoStage:             demoStage,
+		DemoActionsCount:      demoActions,
+		ActiveControlPercent:  activePct,
+		DefaultControlPercent: s.defaultControlPercent(),
+		SelectedQueueMode:     selectedMode,
+		HasActiveAssignments:  hasActive,
 	}
 
 	if isHTMX(r) {

@@ -27,6 +27,7 @@ type queuePageData struct {
 	Status           string
 	HasRuns          bool
 	ErasedFlash      bool
+	NoControlMode    bool
 	ControlPercent   int
 	ConfigMinLossRub int64
 	ConfigVIPLossRub int64
@@ -78,6 +79,24 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	activeControlPercent := s.activeControlPercent(r.Context())
+	noControlMode := activeControlPercent == 0 && res.TabCounts.Control == 0
+	if noControlMode && tab == cohort.TabControl {
+		tab = cohort.TabWork
+		res, err = s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+			Tab:          tab,
+			MinLossMinor: minLossRub * 100,
+			Status:       status,
+			Page:         page,
+			PageSize:     cohort.DefaultPageSize,
+		})
+		if err != nil {
+			s.logger.Error("list queue fallback failed", "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+
 	hasRuns := false
 	if s.db != nil {
 		var cnt int
@@ -104,7 +123,8 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		Status:           status,
 		HasRuns:          hasRuns,
 		ErasedFlash:      q.Get("erased") == "1",
-		ControlPercent:   s.cfg.ControlPercent,
+		NoControlMode:    noControlMode,
+		ControlPercent:   activeControlPercent,
 		ConfigMinLossRub: s.cfg.MinLossRub,
 		ConfigVIPLossRub: s.cfg.VIPLossRub,
 		Queue:            res,
@@ -114,6 +134,9 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	if isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "queue-table" {
 		s.renderBlock(w, http.StatusOK, "queue.html", "queue_table", data)
 		return
+	}
+	if !isHTMX(r) {
+		s.recordProductEvent(r, "queue_view")
 	}
 	s.renderPage(w, http.StatusOK, "queue.html", data)
 }
@@ -139,6 +162,9 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !isHTMX(r) {
+		s.recordProductEvent(r, "customer_view")
+	}
 	s.renderPage(w, http.StatusOK, "customer.html", customerPageData{
 		basePageData: s.baseData(sess, "Карточка клиента", "queue"),
 		Detail:       detail,
@@ -213,6 +239,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	}
 
 	s.logger.Info("customer action recorded", "account_id", accountID, "status", status)
+	s.recordProductEvent(r, "action_logged")
 
 	if isHTMX(r) {
 		detail, detailErr := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
@@ -273,13 +300,13 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	confirm := strings.TrimSpace(r.FormValue("confirm"))
-	if confirm != "DELETE" {
-		const eraseErrMsg = "Для подтверждения обезличивания введите ровно DELETE."
+	confirm := r.FormValue("confirm")
+	if confirm != "УДАЛИТЬ" {
+		const eraseErrMsg = "Для подтверждения обезличивания введите ровно УДАЛИТЬ."
 		if isHTMX(r) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(w, `<div id="erase-result" class="alert-error" role="alert" data-testid="erase-error">%s</div>`, template.HTMLEscapeString(eraseErrMsg))
+			_, _ = fmt.Fprintf(w, `<div id="erase-result" class="alert-error mt-md" role="alert" data-testid="erase-error">%s</div>`, template.HTMLEscapeString(eraseErrMsg))
 			return
 		}
 		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)

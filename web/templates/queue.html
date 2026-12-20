@@ -6,11 +6,15 @@
       <p class="page-subtitle">Клиенты с риском оттока, отсортированные по ожидаемым потерям от ближайшего платежа.</p>
     </div>
     <div class="meta-inline-list" data-testid="queue-config-summary">
-      <span class="meta-inline-item">Сплит: <strong>{{sub 100 .ControlPercent}}/{{.ControlPercent}}</strong></span>
+      {{if .NoControlMode}}
+      <span class="meta-inline-item">Режим: <strong>все в работу (без контроля)</strong></span>
+      {{else}}
+      <span class="meta-inline-item">Разделение: <strong>{{sub 100 .ControlPercent}}/{{.ControlPercent}}</strong></span>
+      {{end}}
       <span class="meta-inline-sep" aria-hidden="true"></span>
       <span class="meta-inline-item">Порог: <strong>{{.ConfigMinLossRub}} ₽</strong></span>
       <span class="meta-inline-sep" aria-hidden="true"></span>
-      <span class="meta-inline-item">VIP вне A/B: <strong>{{if gt .ConfigVIPLossRub 0}}от {{.ConfigVIPLossRub}} ₽{{else}}отключён{{end}}</strong></span>
+      <span class="meta-inline-item">VIP-клиенты: <strong>{{if gt .ConfigVIPLossRub 0}}от {{.ConfigVIPLossRub}} ₽{{else}}отключён{{end}}</strong></span>
     </div>
   </div>
 </div>
@@ -54,23 +58,23 @@
         <path d="M10 9v4.5"/>
         <path d="M10 6.5h.01"/>
       </svg>
-      <span>Как работает скоринг 0–100 и A/B-контроль</span>
+      <span>Как работает скоринг 0–100 и распределение очереди</span>
     </summary>
     <div class="help-disclosure-body">
       <div class="help-grid">
         <div>
           <h3>Шкала риска (0–100)</h3>
           <ul class="help-list">
-            <li><strong>70–100 (Высокий)</strong> — попадают в очередь удержания и распределяются в <code>work</code> / <code>control</code> (или <code>vip_work</code> выше VIP-порога).</li>
+            <li><strong>70–100 (Высокий)</strong> — попадают в очередь удержания и распределяются в рабочую или контрольную группу (либо в отдельную группу VIP-клиентов выше порога).</li>
             <li><strong>40–69 (Средний)</strong> и <strong>0–39 (Низкий)</strong> — доступны на вкладке «Низкий риск (&lt; 70)» для обзора, без ручного вмешательства.</li>
             <li>При нехватке обязательных полей клиент не получает <code>0</code>, а попадает во вкладку «Без оценки».</li>
           </ul>
         </div>
         <div>
-          <h3>Зачем нужен контроль A/B</h3>
+          <h3>Зачем нужна контрольная группа</h3>
           <ul class="help-list">
-            <li>Доля клиентов автоматически замораживается в группе «Контроль» и закрыта от контактов.</li>
-            <li>Это позволяет честно измерить реальный вклад команды удержания в продления (<code>work (ITT) vs control</code>) на странице Отчёта.</li>
+            <li>В режиме с контролем часть клиентов автоматически замораживается в контрольной группе и закрыта от контактов.</li>
+            <li>Это позволяет честно измерить реальный вклад команды удержания при сравнении рабочей и контрольной групп на странице Отчёта.</li>
             <li>Ожидаемые потери считаются по сумме ближайшего платежа услуг клиента.</li>
           </ul>
         </div>
@@ -83,7 +87,7 @@
 {{define "queue_table"}}
 <div id="queue-table" class="stack" data-testid="queue-table" aria-live="polite">
   {{if .HasRuns}}
-  <div class="ant-stat-grid-4 queue-kpi-strip" aria-label="Сводка по очереди">
+  <div class="{{if .NoControlMode}}ant-stat-grid-3 kpi-grid-3{{else}}ant-stat-grid-4{{end}} queue-kpi-strip" aria-label="Сводка по очереди">
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Осталось отработать</span>
       <div class="ant-stat-value tabular">{{.Queue.Summary.WorkPending}}</div>
@@ -96,14 +100,16 @@
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Ожидаемые потери в работе</span>
       <div class="ant-stat-value tabular">{{formatMoney .Queue.Summary.WorkExpectedLossMinor "RUB"}}</div>
-      <span class="ant-stat-footer">Оценка потерь с учётом риска (цена × риск)</span>
+      <span class="ant-stat-footer">Ближайший платёж × риск</span>
     </div>
 
+    {{if not .NoControlMode}}
     <div class="ant-stat-card queue-kpi-card">
-      <span class="ant-stat-title">Контроль A/B</span>
+      <span class="ant-stat-title">Контрольная группа</span>
       <div class="ant-stat-value tabular">{{.Queue.TabCounts.Control}}</div>
       <span class="ant-stat-footer">Заморожены для честного замера</span>
     </div>
+    {{end}}
 
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Спокойные (&lt; 70)</span>
@@ -124,6 +130,7 @@
         <span>Рабочая очередь</span>
         <span class="ant-tab-count">{{.Queue.TabCounts.Work}}</span>
       </a>
+      {{if not (and .NoControlMode (eq .Queue.TabCounts.Control 0))}}
       <a class="ant-tab{{if eq .Tab "control"}} active{{end}}"
          href="/queue?tab=control&min_loss={{.MinLossRub}}"
          hx-get="/queue?tab=control&min_loss={{.MinLossRub}}"
@@ -134,9 +141,10 @@
           <rect x="4" y="9" width="12" height="8" rx="2"/>
           <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
         </svg>
-        <span>Контроль (только чтение)</span>
+        <span>Контрольная группа (только чтение)</span>
         <span class="ant-tab-count">{{.Queue.TabCounts.Control}}</span>
       </a>
+      {{end}}
       <a class="ant-tab{{if eq .Tab "low_risk"}} active{{end}}"
          href="/queue?tab=low_risk&min_loss={{.MinLossRub}}"
          hx-get="/queue?tab=low_risk&min_loss={{.MinLossRub}}"
@@ -160,26 +168,18 @@
     {{if ne .Tab "no_score"}}
     <search class="ant-table-toolbar" aria-label="Фильтры очереди">
       <div class="toolbar-main-group">
-        <form class="inline-form" method="get" action="/queue"
+        <form class="inline-form queue-filter-form" method="get" action="/queue"
               hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
               data-testid="queue-filter-form">
           <input type="hidden" name="tab" value="{{.Tab}}">
 
-          <div class="field field-compact">
+          <div class="field field-inline-label">
             <label for="queue-min-loss">Мин. потери (₽)</label>
             <input id="queue-min-loss" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
           </div>
 
           {{if eq .Tab "work"}}
-          <div class="field field-inline-sm">
-            <label for="queue-status">Статус контакта</label>
-            <select id="queue-status" name="status">
-              <option value="all"{{if eq .Status "all"}} selected{{end}}>Все статусы</option>
-              <option value="pending"{{if eq .Status "pending"}} selected{{end}}>Не отработаны</option>
-              <option value="contacted"{{if eq .Status "contacted"}} selected{{end}}>Связались</option>
-              <option value="skipped"{{if eq .Status "skipped"}} selected{{end}}>Пропущены</option>
-            </select>
-          </div>
+          <input type="hidden" name="status" value="{{.Status}}">
           {{end}}
 
           <button type="submit" class="btn">
@@ -197,6 +197,7 @@
         </form>
 
         {{if eq .Tab "work"}}
+        <span class="toolbar-divider" aria-hidden="true"></span>
         <div class="status-chips" role="group" aria-label="Быстрый фильтр по статусу">
           <a class="status-chip{{if eq .Status "all"}} active{{end}}"
              href="/queue?tab=work&min_loss={{.MinLossRub}}&status=all"
@@ -219,52 +220,43 @@
       </div>
 
       <div class="toolbar-right-group">
+        <div class="text-tertiary text-sm tabular">
+          Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
+        </div>
         {{if and (eq .Tab "work") .Queue.Summary.FirstPendingAccountID}}
         <a class="btn btn-primary btn-sm"
            href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}"
            data-testid="start-work-btn">Начать отработку →</a>
         {{end}}
-        <div class="text-tertiary tabular">
-          Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
-        </div>
       </div>
     </search>
     {{end}}
 
     {{if eq .Tab "work"}}
-    <div class="px-card pt-card">
-      <div class="tab-hint-bar mb-md" data-testid="work-tab-notice">
-        <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5"/>
-          <path d="M10 9v4.5"/>
-          <path d="M10 6.5h.01"/>
-        </svg>
-        <span>Отсортировано по ожидаемым потерям. Клиенты заморожены в когорте до конца окна наблюдения — даже если риск снизился после продления.</span>
-      </div>
+    <div class="tab-hint-strip" data-testid="work-tab-notice">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="M10 9v4.5"/>
+        <path d="M10 6.5h.01"/>
+      </svg>
+      <span>Отсортировано по ожидаемым потерям. Клиенты заморожены в когорте до конца окна наблюдения — даже если риск снизился после продления.</span>
     </div>
     {{else if eq .Tab "control"}}
-    <div class="px-card pt-card">
-      <div class="alert-info mb-md" role="status" data-testid="control-tab-notice">
-        <div class="alert-title">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="4" y="9" width="12" height="8" rx="2"/>
-            <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
-          </svg>
-          <span>Контрольная группа защищена от действий</span>
-        </div>
-        <p>Контрольная группа (только чтение): действия операторов и отправка обращений заблокированы для чистоты A/B-замера.</p>
-      </div>
+    <div class="tab-hint-strip tab-hint-strip-info" role="status" data-testid="control-tab-notice">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="4" y="9" width="12" height="8" rx="2"/>
+        <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
+      </svg>
+      <span><strong>Контрольная группа защищена от действий:</strong> только чтение — обращения и отметки операторов заблокированы для чистоты замера.</span>
     </div>
     {{else if eq .Tab "low_risk"}}
-    <div class="px-card pt-card">
-      <div class="tab-hint-bar mb-md" data-testid="low-risk-tab-notice">
-        <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5"/>
-          <path d="M10 9v4.5"/>
-          <path d="M10 6.5h.01"/>
-        </svg>
-        <span>Здесь собраны клиенты со средним (40–69) и низким (0–39) риском, не вошедшие в срочную очередь.</span>
-      </div>
+    <div class="tab-hint-strip" data-testid="low-risk-tab-notice">
+      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5"/>
+        <path d="M10 9v4.5"/>
+        <path d="M10 6.5h.01"/>
+      </svg>
+      <span>Здесь собраны клиенты со средним (40–69) и низким (0–39) риском, не вошедшие в срочную очередь.</span>
     </div>
     {{end}}
 
@@ -351,7 +343,7 @@
   </td>
   <td data-label="Когорта">
     {{if eq .Item.Cohort "vip_work"}}
-    <span class="ant-tag ant-tag-vip" data-testid="vip-badge">VIP · вне A/B</span>
+    <span class="ant-tag ant-tag-vip" data-testid="vip-badge">VIP-клиенты</span>
     {{else if eq .Item.Cohort "work"}}
     <span class="ant-tag ant-tag-primary">Рабочая</span>
     {{else if eq .Item.Cohort "control"}}
@@ -367,7 +359,7 @@
     {{$score := derefInt .Item.RiskScore}}
     <span class="ant-progress-inline">
       <progress class="ant-progress-bar {{if ge $score 85}}risk-critical{{else if ge $score 70}}risk-high{{else if ge $score 40}}risk-medium{{else}}risk-low{{end}}" value="{{$score}}" max="100" aria-hidden="true"></progress>
-      <span class="risk-score-num">{{$score}}</span><span class="visually-hidden"> из 100</span>
+      <span class="risk-score-num {{if ge $score 70}}risk-text-high{{else if ge $score 40}}risk-text-medium{{else}}risk-text-low{{end}}">{{$score}}</span><span class="visually-hidden"> из 100</span>
       {{if and (eq .Tab "work") (lt $score 40)}}<span class="ant-tag ant-tag-success score-reduced-tag">Снижен</span>{{end}}
     </span>
     {{else}}

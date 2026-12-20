@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-export type NoriskMode = 'standard' | 'demo';
+export type NoriskMode = 'standard' | 'demo' | 'public_demo';
 
 export const DEFAULT_OPERATOR_NAME = 'Анна Смирнова';
 export const DEFAULT_ADMIN_PASSWORD = 'test-secret-pass';
@@ -220,6 +220,11 @@ export const test = base.extend<NoriskFixtures>({
 
     if (noriskMode === 'demo') {
       env.NORISK_DEMO_MODE = 'true';
+      delete env.NORISK_ADMIN_PASSWORD;
+    } else if (noriskMode === 'public_demo') {
+      env.NORISK_DEMO_MODE = 'true';
+      env.NORISK_PUBLIC_LANDING = 'true';
+      env.NORISK_DEMO_AUTOSEED = 'true';
       delete env.NORISK_ADMIN_PASSWORD;
     } else {
       env.NORISK_DEMO_MODE = 'false';

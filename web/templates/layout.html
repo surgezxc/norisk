@@ -3,23 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"429","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
   <title>{{.Title}} — NoRisk</title>
   <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA8ElEQVR42mNgwAGcLU79pyZmIAZQ21KSHEMvy7E6gt6WYzhiZDtgoCyHO2LUAbQyOD7s0v/JvQ/ANN0dMLX/4X9kAHII3RzQWHX7PzZAFwfkpl77jwvQ3AGRARdwWk5RFBCTmFytT+G0fOWSZ+QnQpDFyGDmlEdY1f38+Rer5ft2vaEsG2ID6I54+uQ7VnWXzn+ivBzABWCOAFmCDYAcRZWCCD0K0IMXGwBFB1VLQpBvSQGgBEn1ophYR4CyIs3qAkKOABVCNK+McDkCVPzSrTZEdwSo4qF7dUxsVTs0GiSjreJB4YAB75oNis7pQHXPAXQrXCU94TlTAAAAAElFTkSuQmCC">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/htmx.min.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="{{assetURL "app.css"}}">
+  <script src="{{assetURL "htmx.min.js"}}" defer></script>
+  <script src="{{assetURL "app.js"}}" defer></script>
 </head>
 <body{{if .CSRFToken}} hx-headers='{"X-CSRF-Token": "{{.CSRFToken}}"}'{{end}}>
   <a class="skip-link visually-hidden" href="#main-content">Перейти к основному содержимому</a>
 
-  {{if .Authenticated}}
+  {{if and .Authenticated (not .IsLanding)}}
   <div class="ant-app-shell">
     {{if .DemoMode}}
     <div class="demo-banner" role="status">
       <div class="demo-banner-inner">
-        <span class="ant-tag ant-tag-warning">DEMO</span>
-        <span>Включён демо-режим (<code>NORISK_DEMO_MODE=true</code>): используются синтетические данные, загрузка произвольных CSV отключена.</span>
+        <div class="demo-banner-text">
+          <span>Включён демо-режим: используются тестовые данные, загрузка произвольных CSV отключена.</span>
+        </div>
+        {{if .PublicLanding}}
+        <nav class="demo-banner-actions" aria-label="Ссылки проекта">
+          <a href="/landing">О проекте</a>
+          <a href="/landing#feedback">Оставить отзыв</a>
+        </nav>
+        {{end}}
       </div>
     </div>
     {{end}}
@@ -35,8 +42,9 @@
           </span>
           <span>NoRisk</span>
         </a>
-        <span class="ant-header-context">{{.Title}}</span>
-        {{if .DemoMode}}<span class="ant-tag ant-tag-warning">DEMO</span>{{end}}
+        {{if .DemoMode}}
+        <span class="ant-tag ant-tag-warning">Демо</span>
+        {{end}}
       </div>
 
       <div class="ant-header-right">
@@ -94,14 +102,6 @@
           <span>Отчёт</span>
         </a>
       </nav>
-
-      <div class="ant-sider-footer">
-        <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="4" y="9" width="12" height="8" rx="2"/>
-          <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
-        </svg>
-        <span>On-prem · 152-ФЗ</span>
-      </div>
     </div>
 
     <main id="main-content" class="ant-content" tabindex="-1">
@@ -110,15 +110,22 @@
     </main>
   </div>
   {{else}}
-  {{if .DemoMode}}
+  {{if and .DemoMode (not .IsLanding)}}
   <div class="demo-banner" role="status">
     <div class="demo-banner-inner">
-      <span class="ant-tag ant-tag-warning">DEMO</span>
-      <span>Включён демо-режим (<code>NORISK_DEMO_MODE=true</code>): используются синтетические данные, загрузка произвольных CSV отключена.</span>
+      <div class="demo-banner-text">
+        <span>Включён демо-режим: используются тестовые данные, загрузка произвольных CSV отключена.</span>
+      </div>
+      {{if .PublicLanding}}
+      <nav class="demo-banner-actions" aria-label="Ссылки проекта">
+        <a href="/landing">О проекте</a>
+        <a href="/landing#feedback">Оставить отзыв</a>
+      </nav>
+      {{end}}
     </div>
   </div>
   {{end}}
-  <main id="main-content" class="ant-auth-main" tabindex="-1">
+  <main id="main-content" class="{{if .IsLanding}}ant-landing-main{{else}}ant-auth-main{{end}}" tabindex="-1">
     <div id="htmx-global-error" class="global-error-slot" role="alert" aria-live="assertive"></div>
     {{template "content" .}}
   </main>

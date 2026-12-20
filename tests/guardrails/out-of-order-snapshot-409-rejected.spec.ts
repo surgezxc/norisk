@@ -18,14 +18,14 @@ test.describe('Негативные и защитные сценарии (обы
     await expect(alertBox).toBeVisible();
     await expect(alertBox).toContainText('Ошибка импорта');
     await expect(alertBox).toContainText(
-      'Дата среза снимка (as_of) раньше последнего завершённого импорта. Данные в базе не изменены — загрузите снимок за текущую или более позднюю дату.',
+      'Дата среза снимка раньше последнего завершённого импорта. Данные в базе не изменены — загрузите снимок за текущую или более позднюю дату.',
     );
 
     // 2. Перейти на /queue — состояние очереди после Снимка 1 полностью сохранено.
     await page.goto('/queue');
     const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
     await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 2' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' })).toBeVisible();
+    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' })).toBeVisible();
     await expect(tabsNav.getByRole('link', { name: 'Без оценки 1' })).toBeVisible();
 
     const table = page.getByRole('region', { name: 'Таблица очереди клиентов' });
@@ -34,7 +34,7 @@ test.describe('Негативные и защитные сценарии (обы
     await expect(table).toContainText('Эпсилон');
     await expect(table).toContainText('acc_105');
 
-    await tabsNav.getByRole('link', { name: 'Контроль (только чтение) 1' }).click();
+    await tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' }).click();
     await expect(table).toContainText('ИП Бета');
     await expect(table).toContainText('acc_102');
 
