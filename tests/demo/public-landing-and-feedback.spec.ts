@@ -46,11 +46,13 @@ test.describe('Публичный лендинг, обратная связь и
     // 4. HTMX-поток формы обратной связи (POST /feedback): слишком короткое сообщение -> 422, валидное -> 200.
     const roleField = page.getByRole('textbox', { name: /Роль или контакт/ });
     const messageField = page.getByRole('textbox', { name: 'Сообщение' });
+    const consentCheckbox = page.getByTestId('feedback-consent-checkbox');
     const submitFeedbackBtn = page.getByRole('button', { name: 'Отправить отзыв' });
     const feedbackResult = page.locator('#feedback-result');
 
     // Пробелы обходят клиентский minlength="3", чтобы дойти до серверной валидации TrimSpace("ок") -> 422.
     await messageField.fill('  ок  ');
+    await consentCheckbox.check();
     const shortFeedbackPromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/feedback' && res.request().method() === 'POST',
     );

@@ -87,9 +87,10 @@ NoRisk — закрытый B2B-инструмент контроля отток
 ### Чеклист проверки перед отправкой заявки на Product Radar
 
 1. Заглушка `<домен>` в `.env` (`NORISK_TRUSTED_ORIGINS`) и в `/etc/caddy/Caddyfile` заменена на реальный живой HTTPS-домен.
-2. На стенде включены переменные `NORISK_DEMO_MODE=true`, `NORISK_PUBLIC_LANDING=true`, `NORISK_DEMO_AUTOSEED=true`.
-3. В форме `#feedback` («Запросить бесплатный расчёт, пилот или оставить отзыв») выполнена тестовая отправка, и заявка реально видна через `docker exec norisk /usr/local/bin/norisk stats`.
-4. В текстах карточки для Product Radar нет публичных ссылок на GitHub / open-source, выдуманных кейсов/тарифов и утверждений про отсутствие конкурентов.
+2. На стенде включены `NORISK_DEMO_MODE=true`, `NORISK_PUBLIC_LANDING=true`, `NORISK_DEMO_AUTOSEED=true`, `NORISK_COOKIE_SECURE=true` (без `NORISK_COOKIE_SECURE=true` в публичном демо сервер при старте пишет `WARN` в лог), `NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12` (для Docker bridge; при запуске на хосте достаточно `127.0.0.1/32`) и `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s`.
+3. В `.env` на сервере заданы актуальные реквизиты оператора (`NORISK_OPERATOR_NAME`, `NORISK_OPERATOR_STATUS`, `NORISK_OPERATOR_INN`, `NORISK_OPERATOR_EMAIL`); страницы `/privacy`, `/terms` и `/contacts-requisites` открываются без заглушек и в логе старта нет `WARN` о пропущенных реквизитах.
+4. В форме `#feedback` («Запросить бесплатный расчёт, пилот или оставить отзыв») выполнена тестовая отправка, и заявка реально видна через `docker exec norisk /usr/local/bin/norisk stats`.
+5. В текстах карточки для Product Radar нет публичных ссылок на GitHub / open-source, выдуманных кейсов/тарифов и утверждений про отсутствие конкурентов.
 
 ---
 
@@ -147,7 +148,7 @@ caddy version
 
 ### Шаг 3. Клонирование репозитория и каталог `./data`
 
-> **Важно (служебное напоминание для основателя):** поскольку NoRisk позиционируется и продаётся как закрытый коммерческий B2B-продукт, перед запуском публичной карточки на Product Radar убедитесь, что репозиторий на GitHub переведён в статус **Private** (для клонирования на VPS используйте Deploy Key или PAT).
+> **Важно (публичный репозиторий и `.env`):** репозиторий на GitHub остаётся **Public**, поэтому любые секреты, пароли и реальные реквизиты оператора (`NORISK_OPERATOR_*`) не хранятся в коде, шаблонах и документации — задавайте их исключительно через локальный файл `.env` на сервере (`.env` добавлен в `.gitignore`).
 
 Контейнер `norisk` работает под непривилегированным пользователем `norisk` с `UID/GID = 10001` (см. `Dockerfile`), поэтому владельцем `./data` нужно сделать `10001:10001`:
 
@@ -172,12 +173,22 @@ NORISK_PUBLIC_LANDING=true
 NORISK_DEMO_AUTOSEED=true
 NORISK_COOKIE_SECURE=true
 NORISK_TRUSTED_ORIGINS=https://<домен>
+NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12
+NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s
 NORISK_FEEDBACK_URL=
+NORISK_OPERATOR_NAME="Иванов Иван Иванович"
+NORISK_OPERATOR_STATUS="Самозанятый (плательщик НПД)"
+NORISK_OPERATOR_INN=123456789012
+NORISK_OPERATOR_EMAIL=operator@example.com
 EOF
 ```
 
 - `NORISK_TRUSTED_ORIGINS` должен точно совпадать со схемой и доменом в адресной строке браузера (`https://...`), иначе CSRF-проверка `Origin` отклонит POST-запросы.
+- `NORISK_COOKIE_SECURE=true` обязателен для боевого публичного демо за HTTPS (при `false` сервер пишет `WARN` при старте).
+- `NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12` разрешает доверять `X-Forwarded-For` / `X-Real-IP` от локального Caddy при работе контейнера в Docker bridge (`ports: 127.0.0.1:8080:8080`, где контейнер видит подключения от Caddy с IP шлюза Docker-моста, например `172.17.0.1`/`172.18.0.1`). При запуске бинарника напрямую на хосте достаточно `127.0.0.1/32`, а для максимальной строгости в Docker подсеть `172.16.0.0/12` можно сузить до точного IP шлюза сети из `docker network inspect` (по умолчанию список пуст и заголовки прокси игнорируются, чтобы нельзя было подменить IP).
+- `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s` ограничивает частоту разрушительных операций с общим демо-состоянием (`POST /demo/start` со сменой `queue_mode`, `POST /demo/load` при перезагрузке/сбросе существующих снимков, `POST /demo/reset`, `POST /customers/{id}/erase`) не чаще 1 раза в 60 секунд на весь инстанс (`429`).
 - `NORISK_FEEDBACK_URL=` опционален (можно оставить пустым или указать внешнюю ссылку).
+- `NORISK_OPERATOR_NAME`, `NORISK_OPERATOR_STATUS`, `NORISK_OPERATOR_INN`, `NORISK_OPERATOR_EMAIL` — реквизиты оператора для `/privacy`, `/terms` и `/contacts-requisites` (в примере указаны синтетические плейсхолдеры; перед запуском подставьте реальные данные в `.env` на сервере — при пустом имени, ИНН или email в публичном демо сервер пишет `WARN` при старте).
 
 ### Шаг 5. Сборка, запуск и локальная проверка `/healthz`
 
@@ -205,11 +216,12 @@ cat > /etc/caddy/Caddyfile <<'EOF'
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
 	request_body {
-		max_size 22MB
+		max_size 128KB
 	}
 
 	reverse_proxy 127.0.0.1:8080 {
 		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
 	}
 }
 EOF
@@ -223,7 +235,15 @@ systemctl reload caddy
 curl -fsSI https://<домен>/healthz
 ```
 
-> Примечание: лимит отправки отзывов (`POST /feedback`) привязан к сессии (5 за 10 минут на посетителя), поэтому за Caddy посетители друг другу не мешают. Если позже переключите инстанс в боевой режим (`NORISK_DEMO_MODE=false`), учитывайте, что за локальным reverse proxy все запросы приходят с `127.0.0.1`, поэтому встроенный rate-limit входа (10 ошибок за 5 минут по `r.RemoteAddr`) становится общим — для продакшена закройте домен по VPN/IP-allowlist в Caddy.
+> Примечания по безопасности и лимитам публичного демо:
+> - При `NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12` (для Docker bridge с публикацией строго на `127.0.0.1:8080`; на хосте без Docker достаточно `127.0.0.1/32`, либо можно сузить до точного IP шлюза из `docker network inspect`) и `header_up X-Real-IP {remote_host}` NoRisk определяет клиентский IP из `X-Forwarded-For` (последний недоверенный адрес) или `X-Real-IP`, не позволяя подменять заголовки с произвольных адресов.
+> - Встроенные лимиты (в оперативной памяти, без сохранения IP на диск):
+>   - `GET /landing` (и `GET /` до входа): 30 запросов за 5 минут с одного IP (при превышении сессия и событие `landing_view` не создаются, ответ `429`);
+>   - `POST /demo/start`: 10 запросов за 5 минут с одного IP (`429`);
+>   - `POST /feedback`: 5 отправок за 10 минут на сессию, 10 запросов за 10 минут на IP и глобальный потолок 100 отзывов в час на весь инстанс (`429`);
+>   - Разрушительные операции с общим демо-состоянием (`POST /demo/start` со сменой `queue_mode`, `POST /demo/load` при перезагрузке/сбросе существующих снимков, `POST /demo/reset`, `POST /customers/{id}/erase`): при `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s` не чаще 1 раза в 60 секунд на весь инстанс (`429` + `Retry-After`).
+> - База демо-песочницы (снимки, отметки действий, режим `70/30` / `100/0`) общая для инстанса: одновременные посетители работают с одним состоянием песочницы, а не в изолированных БД.
+> - Для боевого инстанса (`NORISK_DEMO_MODE=false`) дополнительно закройте домен по VPN/IP-allowlist в Caddy.
 
 ### Шаг 7. Снятие воронки и отзывов для отчёта КМ4 / КМ6
 

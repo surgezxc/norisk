@@ -8,6 +8,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -333,6 +334,18 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existingRuns > 0 {
+			if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
+				secs := retryAfterSeconds(retryAfter)
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				if s.logger != nil {
+					s.logger.Warn("demo load cooldown active", "step", step, "retry_after_sec", secs)
+				}
+				s.renderImportOutcome(w, r, sess, http.StatusTooManyRequests, importResultView{
+					Kind:    "error",
+					Message: fmt.Sprintf("Перезагрузка песочницы временно ограничена. Повторите попытку через %d сек.", secs),
+				})
+				return
+			}
 			if rErr := s.resetDemoTablesWithControlTx(r.Context(), &desiredPct); rErr != nil {
 				s.logger.Error("reset demo before full reload failed", "err", rErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -419,6 +432,18 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existingRuns > 0 {
+			if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
+				secs := retryAfterSeconds(retryAfter)
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				if s.logger != nil {
+					s.logger.Warn("demo load cooldown active", "step", step, "retry_after_sec", secs)
+				}
+				s.renderImportOutcome(w, r, sess, http.StatusTooManyRequests, importResultView{
+					Kind:    "error",
+					Message: fmt.Sprintf("Перезагрузка песочницы временно ограничена. Повторите попытку через %d сек.", secs),
+				})
+				return
+			}
 			if rErr := s.resetDemoTablesWithControlTx(r.Context(), &desiredPct); rErr != nil {
 				s.logger.Error("reset demo before step 1 reload failed", "err", rErr)
 				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -562,6 +587,19 @@ func (s *Server) handleDemoResetPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		overridePct = &parsedPct
+	}
+
+	if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("demo reset cooldown active", "retry_after_sec", secs)
+		}
+		s.renderImportOutcome(w, r, sess, http.StatusTooManyRequests, importResultView{
+			Kind:    "error",
+			Message: fmt.Sprintf("Сброс песочницы временно ограничен. Повторите попытку через %d сек.", secs),
+		})
+		return
 	}
 
 	s.demoSeedMu.Lock()

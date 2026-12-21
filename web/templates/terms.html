@@ -1,0 +1,66 @@
+{{define "content"}}
+<div class="landing-page">
+  {{template "legal_topbar" .}}
+
+  <section class="legal-page-band" aria-labelledby="legal-page-title">
+    <div class="landing-container legal-page-container">
+      <article class="card legal-doc">
+        <header class="legal-doc-head">
+          <p class="legal-doc-eyebrow">Условия использования · Демо-стенд NoRisk</p>
+          <h1 id="legal-page-title">Пользовательское соглашение для демо</h1>
+          <p class="legal-doc-lead">
+            Настоящее соглашение регулирует порядок использования публичного сайта и интерактивного демонстрационного стенда (песочницы) <strong>NoRisk</strong>.
+          </p>
+        </header>
+
+        <section class="legal-section" aria-labelledby="terms-operator">
+          <h2 id="terms-operator">1. Общие положения</h2>
+          <p>
+            Оператор демонстрационного стенда:{{if .OperatorStatus}} {{.OperatorStatus}}{{end}}{{if .OperatorName}} <strong>{{.OperatorName}}</strong>{{else}} администратор стенда (наименование оператора не задано в конфигурации окружения){{end}}{{if or .OperatorINN .OperatorEmail}} ({{if .OperatorINN}}ИНН <code>{{.OperatorINN}}</code>{{end}}{{if and .OperatorINN .OperatorEmail}}, {{end}}{{if .OperatorEmail}}email: {{if .OperatorEmailValid}}<a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else}}<code>{{.OperatorEmail}}</code>{{end}}{{end}}){{end}}.
+            Стенд предоставляется исключительно для ознакомления с возможностями сервиса контроля рисков оттока NoRisk.
+          </p>
+          <p>
+            Материалы сайта и показатели внутри песочницы носят справочный характер и не являются публичной офертой или гарантией финансовых результатов на реальной клиентской базе.
+          </p>
+        </section>
+
+        <section class="legal-section" aria-labelledby="terms-synthetic">
+          <h2 id="terms-synthetic">2. Синтетические данные и запрет загрузки реальных баз</h2>
+          <ul>
+            <li>Демонстрационный стенд работает только на синтетических данных: названия компаний, суммы, балансы, услуги и адреса электронной почты в песочнице являются вымышленными.</li>
+            <li>Загрузка пользовательских CSV-файлов на публичном демо-стенде технически заблокирована.</li>
+            <li>Запрещается размещать в форме обратной связи реальные персональные данные клиентов хостинг-провайдера, коммерческую тайну или иную конфиденциальную информацию третьих лиц.</li>
+          </ul>
+        </section>
+
+        <section class="legal-section" aria-labelledby="terms-usage">
+          <h2 id="terms-usage">3. Правила работы в песочнице</h2>
+          <ul>
+            <li>Демо-среда может использоваться несколькими посетителями одновременно; отметки действий и состояние сценария (День 1 / День 8) могут сбрасываться.</li>
+            <li>Стенд предоставляется на условиях «как есть» («as is»). Оператор вправе обновлять, ограничивать или приостанавливать работу демо-стенда без предварительного уведомления.</li>
+            <li>Запрещаются автоматизированные атаки, попытки обхода ограничений частоты запросов, несанкционированный сбор данных и нарушение работоспособности сервиса.</li>
+          </ul>
+        </section>
+
+        <section class="legal-section" aria-labelledby="terms-feedback">
+          <h2 id="terms-feedback">4. Обратная связь и коммерческое подключение</h2>
+          <p>
+            При отправке сообщения через форму обратной связи пользователь подтверждает согласие с
+            <a href="/privacy">Политикой обработки персональных данных</a>.
+          </p>
+          <p>
+            Боевое подключение NoRisk (пилот на обезличенной истории, выделенный инстанс или установка on-prem) осуществляется по отдельному договору после согласования условий с оператором
+            {{if .OperatorEmailValid}}по адресу <a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else if .OperatorEmail}}по адресу <code>{{.OperatorEmail}}</code>{{else if .PublicLanding}}через <a href="/landing#feedback">форму обратной связи</a>{{else}}(контактный email оператора не задан в конфигурации){{end}}.
+          </p>
+        </section>
+
+        <p class="legal-template-note">
+          Примечание: текст подготовлен как информационный шаблон для демонстрационного стенда и не заменяет индивидуальную юридическую экспертизу.
+        </p>
+      </article>
+    </div>
+  </section>
+
+  {{template "landing_footer" .}}
+</div>
+{{end}}

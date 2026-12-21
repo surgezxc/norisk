@@ -5,6 +5,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -136,6 +137,53 @@ func (l *loginRateLimiter) Allow(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// AllowAndRecord atomically checks whether key is within the sliding-window
+// limit and, if allowed, records the current event timestamp.
+func (l *loginRateLimiter) AllowAndRecord(key string) (bool, time.Duration) {
+	if l == nil {
+		return true, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	cutoff := now.Add(-l.window)
+
+	if elem, ok := l.entries[key]; ok {
+		ent := elem.Value.(*rateLimitEntry)
+		ent.failures = pruneTimestamps(ent.failures, cutoff)
+		if len(ent.failures) >= l.maxFailures {
+			retryAfter := ent.failures[0].Add(l.window).Sub(now)
+			if retryAfter < time.Second {
+				retryAfter = time.Second
+			}
+			return false, retryAfter
+		}
+		ent.failures = append(ent.failures, now)
+		ent.lastSeen = now
+		l.order.MoveToBack(elem)
+		return true, 0
+	}
+
+	for len(l.entries) >= l.maxEntries {
+		oldest := l.order.Front()
+		if oldest == nil {
+			break
+		}
+		oldEnt := oldest.Value.(*rateLimitEntry)
+		l.order.Remove(oldest)
+		delete(l.entries, oldEnt.key)
+	}
+
+	ent := &rateLimitEntry{
+		key:      key,
+		failures: []time.Time{now},
+		lastSeen: now,
+	}
+	l.entries[key] = l.order.PushBack(ent)
+	return true, 0
+}
+
 // RecordFailure records a failed login attempt for key and returns the current
 // failure count within the active window.
 func (l *loginRateLimiter) RecordFailure(key string) int {
@@ -253,4 +301,61 @@ func clientIPFromRemoteAddr(r *http.Request) string {
 		return host
 	}
 	return raw
+}
+
+// clientIPFromRequest extracts the client IP for rate limiting.
+// When r.RemoteAddr is not in trustedProxies (including when trustedProxies is empty),
+// X-Forwarded-For and X-Real-IP are ignored completely.
+// When r.RemoteAddr is a trusted proxy, X-Forwarded-For is scanned from right to left
+// to return the rightmost untrusted IP, falling back to X-Real-IP and finally RemoteAddr.
+func clientIPFromRequest(r *http.Request, trustedProxies []netip.Prefix) string {
+	remoteStr := clientIPFromRemoteAddr(r)
+	remoteAddr, err := netip.ParseAddr(remoteStr)
+	if err != nil {
+		return remoteStr
+	}
+	remoteAddr = remoteAddr.Unmap()
+
+	if len(trustedProxies) == 0 || !isTrustedProxy(remoteAddr, trustedProxies) {
+		return remoteAddr.String()
+	}
+
+	var xffParts []string
+	for _, hdr := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(hdr, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				xffParts = append(xffParts, trimmed)
+			}
+		}
+	}
+	for i := len(xffParts) - 1; i >= 0; i-- {
+		ip, err := netip.ParseAddr(xffParts[i])
+		if err != nil {
+			break
+		}
+		ip = ip.Unmap()
+		if !isTrustedProxy(ip, trustedProxies) {
+			return ip.String()
+		}
+	}
+
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		if ip, err := netip.ParseAddr(realIP); err == nil {
+			ip = ip.Unmap()
+			if !isTrustedProxy(ip, trustedProxies) {
+				return ip.String()
+			}
+		}
+	}
+
+	return remoteAddr.String()
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }

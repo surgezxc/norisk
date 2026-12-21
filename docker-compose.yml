@@ -17,10 +17,16 @@ services:
       # Боевой режим: NORISK_DEMO_MODE=false (по умолчанию) + обязательный NORISK_ADMIN_PASSWORD.
       NORISK_DEMO_MODE: "${NORISK_DEMO_MODE:-false}"
       NORISK_ADMIN_PASSWORD: "${NORISK_ADMIN_PASSWORD:-}"
-      # За HTTPS reverse proxy (Caddy/nginx) включите NORISK_COOKIE_SECURE=true
-      # и укажите внешний origin в NORISK_TRUSTED_ORIGINS (например, https://norisk.example.com).
-      NORISK_COOKIE_SECURE: "${NORISK_COOKIE_SECURE:-false}"
+      # По умолчанию NORISK_COOKIE_SECURE=true (для HTTPS за reverse proxy Caddy/nginx).
+      # Для локальной отладки по HTTP можно явно переопределить NORISK_COOKIE_SECURE=false.
+      # Укажите внешний origin в NORISK_TRUSTED_ORIGINS (например, https://norisk.example.com)
+      # и CIDR прокси в NORISK_TRUSTED_PROXIES для per-IP rate-limit:
+      # для Docker bridge (ports: 127.0.0.1:8080:8080) + Caddy на хосте укажите 127.0.0.1/32,172.16.0.0/12
+      # (Caddy подключается через шлюз Docker-моста, напр. 172.17.0.1/172.18.0.1; для строгости можно
+      # сузить до точного IP шлюза из `docker network inspect`). При запуске бинарника на хосте достаточно 127.0.0.1/32.
+      NORISK_COOKIE_SECURE: "${NORISK_COOKIE_SECURE:-true}"
       NORISK_TRUSTED_ORIGINS: "${NORISK_TRUSTED_ORIGINS:-}"
+      NORISK_TRUSTED_PROXIES: "${NORISK_TRUSTED_PROXIES:-}"
       # Параметры когорт A/B и окна наблюдения (опционально)
       NORISK_CONTROL_PERCENT: "${NORISK_CONTROL_PERCENT:-30}"
       NORISK_MIN_LOSS_RUB: "${NORISK_MIN_LOSS_RUB:-0}"
@@ -29,6 +35,12 @@ services:
       # Публичный лендинг, авто-сид демо-снимка 1 и ссылка на внешнюю форму обратной связи (опционально)
       NORISK_PUBLIC_LANDING: "${NORISK_PUBLIC_LANDING:-false}"
       NORISK_DEMO_AUTOSEED: "${NORISK_DEMO_AUTOSEED:-false}"
+      NORISK_DEMO_DESTRUCTIVE_COOLDOWN: "${NORISK_DEMO_DESTRUCTIVE_COOLDOWN:-0s}"
       NORISK_FEEDBACK_URL: "${NORISK_FEEDBACK_URL:-}"
+      # Реквизиты оператора для страниц /privacy, /terms, /contacts-requisites (опционально)
+      NORISK_OPERATOR_NAME: "${NORISK_OPERATOR_NAME:-}"
+      NORISK_OPERATOR_STATUS: "${NORISK_OPERATOR_STATUS:-}"
+      NORISK_OPERATOR_INN: "${NORISK_OPERATOR_INN:-}"
+      NORISK_OPERATOR_EMAIL: "${NORISK_OPERATOR_EMAIL:-}"
     security_opt:
       - no-new-privileges:true

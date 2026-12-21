@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -32,9 +34,15 @@ type Config struct {
 	WindowDays     int
 	CookieSecure   bool
 	TrustedOrigins []string
-	PublicLanding  bool
-	DemoAutoSeed   bool
-	FeedbackURL    string
+	TrustedProxies []netip.Prefix
+	PublicLanding           bool
+	DemoAutoSeed            bool
+	DemoDestructiveCooldown time.Duration
+	FeedbackURL             string
+	OperatorName            string
+	OperatorStatus          string
+	OperatorINN             string
+	OperatorEmail           string
 }
 
 // MinLossMinor returns NORISK_MIN_LOSS_RUB converted to minor currency units.
@@ -120,12 +128,28 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		cfg.TrustedOrigins = origins
 	}
 
+	if v, ok := lookup("NORISK_TRUSTED_PROXIES"); ok && strings.TrimSpace(v) != "" {
+		proxies, err := parseTrustedProxies(v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.TrustedProxies = proxies
+	}
+
 	if cfg.PublicLanding, err = parseBoolEnv(lookup, "NORISK_PUBLIC_LANDING", false); err != nil {
 		return Config{}, err
 	}
 
 	if cfg.DemoAutoSeed, err = parseBoolEnv(lookup, "NORISK_DEMO_AUTOSEED", false); err != nil {
 		return Config{}, err
+	}
+
+	if v, ok := lookup("NORISK_DEMO_DESTRUCTIVE_COOLDOWN"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil || d < 0 {
+			return Config{}, fmt.Errorf("NORISK_DEMO_DESTRUCTIVE_COOLDOWN must be a non-negative duration: %q", strings.TrimSpace(v))
+		}
+		cfg.DemoDestructiveCooldown = d
 	}
 
 	if v, ok := lookup("NORISK_FEEDBACK_URL"); ok {
@@ -137,6 +161,19 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			}
 			cfg.FeedbackURL = trimmed
 		}
+	}
+
+	if v, ok := lookup("NORISK_OPERATOR_NAME"); ok {
+		cfg.OperatorName = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("NORISK_OPERATOR_STATUS"); ok {
+		cfg.OperatorStatus = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("NORISK_OPERATOR_INN"); ok {
+		cfg.OperatorINN = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("NORISK_OPERATOR_EMAIL"); ok {
+		cfg.OperatorEmail = strings.TrimSpace(v)
 	}
 
 	if !cfg.DemoMode && strings.TrimSpace(cfg.AdminPassword) == "" {
@@ -198,4 +235,21 @@ func parseTrustedOrigins(raw string) ([]string, error) {
 		origins = append(origins, normalized)
 	}
 	return origins, nil
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	parts := strings.Split(raw, ",")
+	proxies := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("invalid CIDR in NORISK_TRUSTED_PROXIES: %q", trimmed)
+		}
+		proxies = append(proxies, prefix.Masked())
+	}
+	return proxies, nil
 }

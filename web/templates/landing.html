@@ -389,6 +389,13 @@
               <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required placeholder="Например: используем BILLmanager, хотим прогнать обезличенные CSV за 4 месяца или обсудить пилот">{{.MessageInput}}</textarea>
             </div>
 
+            <div class="field landing-consent-field">
+              <label class="checkbox-label" for="privacy_consent">
+                <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox"{{if .ConsentChecked}} checked{{end}}>
+                <span>Согласен с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных</a> и <a href="/terms" target="_blank" rel="noopener noreferrer">Пользовательским соглашением</a></span>
+              </label>
+            </div>
+
             <div class="landing-feedback-submit">
               <button type="submit" class="btn btn-primary" data-testid="feedback-submit-btn">
                 <span class="spinner htmx-indicator" aria-hidden="true"></span>
@@ -404,11 +411,7 @@
     </div>
   </section>
 
-  <footer class="landing-footer">
-    <div class="landing-container landing-footer-inner">
-      <span>NoRisk — контроль рисков оттока для хостинг-провайдеров (152-ФЗ)</span>
-    </div>
-  </footer>
+  {{template "landing_footer" .}}
 </div>
 {{end}}
 

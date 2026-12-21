@@ -1,0 +1,52 @@
+{{define "content"}}
+<div class="landing-page">
+  {{template "legal_topbar" .}}
+
+  <section class="legal-page-band" aria-labelledby="legal-page-title">
+    <div class="landing-container legal-page-container">
+      <article class="card legal-doc">
+        <header class="legal-doc-head">
+          <p class="legal-doc-eyebrow">Сведения об операторе · NoRisk</p>
+          <h1 id="legal-page-title">Контакты и реквизиты</h1>
+          <p class="legal-doc-lead">
+            Официальные контактные данные и реквизиты оператора публичного демонстрационного стенда NoRisk.
+          </p>
+        </header>
+
+        <section class="legal-section" aria-labelledby="req-details">
+          <h2 id="req-details">Реквизиты оператора</h2>
+          <dl class="legal-requisites-list">
+            <div class="legal-requisites-row">
+              <dt>Статус</dt>
+              <dd>{{if .OperatorStatus}}{{.OperatorStatus}}{{else}}Не указан в конфигурации окружения{{end}}</dd>
+            </div>
+            <div class="legal-requisites-row">
+              <dt>ФИО</dt>
+              <dd>{{if .OperatorName}}{{.OperatorName}}{{else}}Не указано в конфигурации окружения{{end}}</dd>
+            </div>
+            <div class="legal-requisites-row">
+              <dt>ИНН</dt>
+              <dd>{{if .OperatorINN}}<code>{{.OperatorINN}}</code>{{else}}Не указан в конфигурации окружения{{end}}</dd>
+            </div>
+            <div class="legal-requisites-row">
+              <dt>Электронная почта</dt>
+              <dd>{{if .OperatorEmailValid}}<a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else if .OperatorEmail}}<code>{{.OperatorEmail}}</code>{{else}}Не указана в конфигурации окружения{{end}}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="legal-section" aria-labelledby="req-appeals">
+          <h2 id="req-appeals">Обращения по пилотам и вопросам 152-ФЗ</h2>
+          <ul>
+            <li>По вопросам пилотного запуска, расчёта на обезличенных CSV-выгрузках и коммерческого подключения {{if .OperatorEmailValid}}пишите на <a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{if .PublicLanding}} или оставьте запрос в <a href="/landing#feedback">форме обратной связи</a>{{end}}{{else if .OperatorEmail}}обращайтесь по адресу <code>{{.OperatorEmail}}</code>{{if .PublicLanding}} или через <a href="/landing#feedback">форму обратной связи</a>{{end}}{{else}}{{if .PublicLanding}}оставьте запрос в <a href="/landing#feedback">форме обратной связи</a>{{else}}обращайтесь к администратору стенда (контактный email не задан в конфигурации){{end}}{{end}}.</li>
+            <li>Запросы на отзыв согласия и удаление сведений, отправленных через форму обратной связи, {{if .OperatorEmailValid}}принимаются на <a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else if .OperatorEmail}}принимаются на адрес <code>{{.OperatorEmail}}</code>{{else}}направляются оператору стенда по контактам из конфигурации окружения (email не задан){{end}}.</li>
+            <li>Ознакомиться с условиями можно в <a href="/privacy">Политике обработки персональных данных</a> и <a href="/terms">Пользовательском соглашении</a>.</li>
+          </ul>
+        </section>
+      </article>
+    </div>
+  </section>
+
+  {{template "landing_footer" .}}
+</div>
+{{end}}

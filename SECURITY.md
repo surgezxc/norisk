@@ -61,6 +61,12 @@
 ### Как пользователь входит в систему
 - **Боевой режим (`NORISK_DEMO_MODE=false`):** `POST /login` требует pre-auth cookie, валидный CSRF-токен, совпадение `Origin`/`Referer`, непустое `operator_name` (≤ 64 симв.) и пароль `NORISK_ADMIN_PASSWORD` (constant-time SHA-256). Действует rate-limit (`10` неудач за `5 мин` → `429 Too Many Requests` + `Retry-After`) и задержка `250ms` на каждую неудачу. После успеха выполняется ротация ID сессии. Демо-маршруты `/demo/load` и `/demo/reset` жёстко возвращают `403`.
 - **Демо-режим (`NORISK_DEMO_MODE=true`):** вход в 1 клик без пароля на синтетических данных (CSRF + `Origin` + ротация сессии сохраняются). `POST /import` заблокирован с `403 Forbidden` **до чтения и буферизации тела запроса**, чтобы исключить загрузку чужих ПДн (152-ФЗ).
+- **Публичный лендинг и защита от злоупотреблений (`NORISK_PUBLIC_LANDING=true`):**
+  - Извлечение IP для rate-limit учитывает `NORISK_TRUSTED_PROXIES` (список CIDR; по умолчанию пуст — заголовки `X-Forwarded-For` и `X-Real-IP` игнорируются, используется `r.RemoteAddr`; при совпадении `r.RemoteAddr` с доверенной сетью берётся последний недоверенный адрес из `X-Forwarded-For` либо `X-Real-IP`). Для Docker bridge (`ports: 127.0.0.1:8080:8080`) за Caddy на хосте указывается `127.0.0.1/32,172.16.0.0/12` (так как контейнер видит подключения от шлюза моста `172.17.0.1`/`172.18.0.1`; при запуске бинарника напрямую на хосте достаточно `127.0.0.1/32`, а в Docker при желании можно сузить до точного IP шлюза из `docker network inspect`). IP используется только в оперативной памяти и не сохраняется на диск или в логи.
+  - Лимиты публичных эндпоинтов: `GET /landing` (и неавторизованный `GET /`) — `30` запросов за `5 мин` по IP (при превышении не создаётся pre-auth сессия и не пишется `landing_view` в `product_events`); `POST /demo/start` — `10` запросов за `5 мин` по IP; `POST /feedback` — `5` отправок за `10 мин` по сессии, `10` запросов за `10 мин` по IP и глобальный потолок `100` записей в `1 час` на инстанс.
+  - Защита общего демо-состояния: при заданном `NORISK_DEMO_DESTRUCTIVE_COOLDOWN` (например `60s` в прод-демо; по умолчанию `0` = выключено) операции `POST /demo/start` со сменой `queue_mode`, `POST /demo/load` (при перезагрузке/сбросе существующих снимков), `POST /demo/reset` и `POST /customers/{id}/erase` в публичном демо ограничены не чаще 1 раза за интервал на весь инстанс (`429` + `Retry-After`).
+  - Автоочистка сроков хранения (retention): при старте сервера и далее раз в сутки удаляются записи `feedback_entries` старше 1 года и события `product_events` старше 90 дней.
+  - Предупреждение при небезопасных cookie: старт с `NORISK_DEMO_MODE=true && NORISK_PUBLIC_LANDING=true && NORISK_COOKIE_SECURE=false` пишет `WARN` в лог (`docker-compose.yml` по умолчанию задаёт `NORISK_COOKIE_SECURE=true`).
 
 ### Где проверяются права
 Все проверки выполняются **строго на сервере** (middleware + сервисный слой `internal/cohort`, `internal/ingest`), а не только скрытием кнопок в интерфейсе:
@@ -69,7 +75,7 @@
 |---|---|---|
 | Проверка сессии (`requireAuth`) | `303 -> /login` (GET) / `401` (HTMX и мутации) | `internal/web/middleware.go` |
 | Проверка CSRF (`Origin`/`Referer` + токен) | `403 Forbidden` | `internal/web/middleware.go` |
-| Ограничение попыток входа | `429 Too Many Requests` + `250ms` delay | `internal/web/ratelimit.go`, `server.go` |
+| Ограничение частоты запросов | `429 Too Many Requests` + `Retry-After` (+ `250ms` delay на `/login`) | `internal/web/ratelimit.go`, `server.go`, `handlers_public.go` |
 | Запрет произвольного CSV в демо-режиме | `403 Forbidden` (до чтения тела) | `internal/web/middleware.go`, `handlers_import.go` |
 | Запрет действий по `control` / без активного назначения / `erased` | `409 Conflict` | `internal/cohort/service.go`, `handlers_queue.go` |
 
@@ -93,7 +99,7 @@
 ### Зафиксировано с планом на P2 (риски смягчены для MVP)
 | Замечание | Уровень | Текущая мера защиты | План закрытия (P2) |
 |---|---|---|---|
-| Rate-limit входа считается по `r.RemoteAddr`; за локальным reverse proxy все клиенты делят один бакет (10 ошибок блокируют вход на 5 мин) | Medium | Доступ ограничивается VPN/IP-allowlist + per-IP rate-limit на уровне Caddy/nginx (описано в `deploy/Caddyfile.example` и `README.md`) | Добавить `NORISK_TRUSTED_PROXIES` (доверенные CIDR) для корректного извлечения клиентского IP |
-| При `NORISK_COOKIE_SECURE=false` сервер читает `X-Forwarded-Proto` для флага `Secure` cookie | Medium | В бою обязательно `NORISK_COOKIE_SECURE=true`, Caddy перезаписывает `X-Forwarded-Proto`, порт привязан к `127.0.0.1:8080` | Доверять `X-Forwarded-Proto` только от `NORISK_TRUSTED_PROXIES` |
+| При `NORISK_COOKIE_SECURE=false` сервер читает `X-Forwarded-Proto` для флага `Secure` cookie; старт `DEMO_MODE=true && PUBLIC_LANDING=true` при `NORISK_COOKIE_SECURE=false` разрешён с `WARN` в логе | Medium | В `docker-compose.yml` задано `NORISK_COOKIE_SECURE=true` по умолчанию, сервер пишет `WARN` при `false`, Caddy перезаписывает `X-Forwarded-Proto`, порт привязан к `127.0.0.1:8080` | Доверять `X-Forwarded-Proto` только от `NORISK_TRUSTED_PROXIES` |
+| Общее демо-состояние: при `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=0` (дефолт) cooldown на `/demo/start` (смена `queue_mode`), `/demo/load` (перезагрузка/сброс), `/demo/reset` и `/customers/{id}/erase` выключен | Low | Для публичного стенда в `docs/product-radar-launch.md` задаётся `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s` (глобально на инстанс, `429` + `Retry-After`) | Включить `60s` в качестве ненулевого дефолта после согласования E2E/unit-тестов |
 | Общий пароль `NORISK_ADMIN_PASSWORD` без разделения ролей и проверки минимальной длины | Low | Рекомендуется пароль ≥ 16 символов в `.env` внутри закрытого контура | Индивидуальные аккаунты (Argon2id/bcrypt), RBAC (admin / operator / viewer) и отдельное право на `/erase` |
 | Локально не запускался `govulncheck` по Go-зависимостям (`modernc.org/sqlite`, `golang.org/x/text`) | Low | Зависимости минимальны (2 прямых пакета), `npm audit` показал `0 vulnerabilities` | Добавить `govulncheck ./...` в CI на этапе P2 |

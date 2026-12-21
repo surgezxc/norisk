@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"sort"
 	"strconv"
@@ -168,6 +170,7 @@ type landingPageData struct {
 	FeedbackError         string
 	RoleInput             string
 	MessageInput          string
+	ConsentChecked        bool
 	DefaultControlPercent int
 	SelectedQueueMode     string
 	Preview               landingPreviewData
@@ -208,6 +211,16 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, retryAfter := s.landingIPLimiter.AllowAndRecord(s.clientIP(r)); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("landing rate limited", "retry_after_sec", secs)
+		}
+		http.Error(w, fmt.Sprintf("Слишком много запросов. Повторите попытку через %d сек.", secs), http.StatusTooManyRequests)
+		return
+	}
+
 	sess, ok := s.sessionFromRequest(r)
 	if !ok || !sess.Authenticated {
 		var err error
@@ -237,6 +250,66 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
 		Preview:               getDemoLandingPreview(),
 	})
+}
+
+func (s *Server) handlePrivacyGet(w http.ResponseWriter, r *http.Request) {
+	s.renderLegalPage(w, r, "privacy.html", "Политика обработки персональных данных", "privacy")
+}
+
+func (s *Server) handleTermsGet(w http.ResponseWriter, r *http.Request) {
+	s.renderLegalPage(w, r, "terms.html", "Пользовательское соглашение", "terms")
+}
+
+func (s *Server) handleContactsRequisitesGet(w http.ResponseWriter, r *http.Request) {
+	s.renderLegalPage(w, r, "contacts_requisites.html", "Контакты и реквизиты", "contacts-requisites")
+}
+
+type legalPageData struct {
+	basePageData
+	OperatorName       string
+	OperatorStatus     string
+	OperatorINN        string
+	OperatorEmail      string
+	OperatorEmailValid bool
+}
+
+func isValidOperatorEmail(email string) bool {
+	if email == "" || strings.TrimSpace(email) != email {
+		return false
+	}
+	if strings.ContainsAny(email, " \t\r\n<>\"'(),:;[]\\?&#/%") {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || addr.Address != email {
+		return false
+	}
+	at := strings.LastIndexByte(email, '@')
+	if at <= 0 || at >= len(email)-1 {
+		return false
+	}
+	domainPart := email[at+1:]
+	if !strings.Contains(domainPart, ".") || strings.HasPrefix(domainPart, ".") || strings.HasSuffix(domainPart, ".") {
+		return false
+	}
+	return true
+}
+
+func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageName, title, activeNav string) {
+	sess, _ := s.sessionFromRequest(r)
+	base := s.baseData(sess, title, activeNav)
+	base.IsLanding = true
+
+	email := strings.TrimSpace(s.cfg.OperatorEmail)
+	data := legalPageData{
+		basePageData:       base,
+		OperatorName:       strings.TrimSpace(s.cfg.OperatorName),
+		OperatorStatus:     strings.TrimSpace(s.cfg.OperatorStatus),
+		OperatorINN:        strings.TrimSpace(s.cfg.OperatorINN),
+		OperatorEmail:      email,
+		OperatorEmailValid: isValidOperatorEmail(email),
+	}
+	s.renderPage(w, http.StatusOK, pageName, data)
 }
 
 const (
@@ -299,7 +372,15 @@ func (s *Server) ensureDemoSeeded(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-func (s *Server) ensureDemoSeededWithMode(ctx context.Context, sessionID string, controlPercent int) error {
+type demoCooldownError struct {
+	retryAfter time.Duration
+}
+
+func (e *demoCooldownError) Error() string {
+	return fmt.Sprintf("demo destructive operation cooldown active (%s)", e.retryAfter)
+}
+
+func (s *Server) ensureDemoSeededWithMode(ctx context.Context, r *http.Request, sessionID string, controlPercent int) error {
 	s.demoSeedMu.Lock()
 	defer s.demoSeedMu.Unlock()
 
@@ -318,6 +399,11 @@ func (s *Server) ensureDemoSeededWithMode(ctx context.Context, sessionID string,
 	}
 
 	if totalRuns > 0 {
+		if currentPct != controlPercent {
+			if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
+				return &demoCooldownError{retryAfter: retryAfter}
+			}
+		}
 		if err := s.resetDemoTablesWithControlTx(ctx, &controlPercent); err != nil {
 			return err
 		}
@@ -730,6 +816,16 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, retryAfter := s.demoStartIPLimiter.AllowAndRecord(s.clientIP(r)); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("demo start rate limited", "retry_after_sec", secs)
+		}
+		http.Error(w, fmt.Sprintf("Слишком много запусков демо с вашего IP. Повторите попытку через %d сек.", secs), http.StatusTooManyRequests)
+		return
+	}
+
 	rawMode := strings.TrimSpace(r.PostFormValue("queue_mode"))
 	if rawMode != "" {
 		desiredPct, modeOK := s.parseQueueMode(rawMode)
@@ -737,7 +833,17 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
-		if err := s.ensureDemoSeededWithMode(r.Context(), sess.ID, desiredPct); err != nil {
+		if err := s.ensureDemoSeededWithMode(r.Context(), r, sess.ID, desiredPct); err != nil {
+			var cooldownErr *demoCooldownError
+			if errors.As(err, &cooldownErr) {
+				secs := retryAfterSeconds(cooldownErr.retryAfter)
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				if s.logger != nil {
+					s.logger.Warn("demo start mode change cooldown active", "retry_after_sec", secs)
+				}
+				http.Error(w, fmt.Sprintf("Смена режима песочницы временно ограничена. Повторите попытку через %d сек.", secs), http.StatusTooManyRequests)
+				return
+			}
 			s.logger.Error("demo start seed with mode failed", "err", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
@@ -817,28 +923,56 @@ func (s *Server) handleFeedbackPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	clientIP := s.clientIP(r)
+	if allowed, retryAfter := s.feedbackIPLimiter.AllowAndRecord(clientIP); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("feedback IP rate limited", "retry_after_sec", secs)
+		}
+		s.renderFeedbackError(w, r, sess, http.StatusTooManyRequests, "Слишком много отправок с вашего IP. Попробуйте снова позже.", "", "", false)
+		return
+	}
+
 	rateLimitKey := sess.ID
 	if allowed, retryAfter := s.feedbackLimiter.Allow(rateLimitKey); !allowed {
 		secs := retryAfterSeconds(retryAfter)
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
-		s.renderFeedbackError(w, r, sess, http.StatusTooManyRequests, "Слишком много отправок. Попробуйте снова позже.", "", "")
+		s.renderFeedbackError(w, r, sess, http.StatusTooManyRequests, "Слишком много отправок. Попробуйте снова позже.", "", "", false)
+		return
+	}
+
+	if allowed, retryAfter := s.feedbackGlobalLimiter.Allow("global"); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("feedback global rate limited", "retry_after_sec", secs)
+		}
+		s.renderFeedbackError(w, r, sess, http.StatusTooManyRequests, "Превышен общий лимит отправки отзывов. Попробуйте снова позже.", "", "", false)
 		return
 	}
 
 	roleOrContact := strings.TrimSpace(r.PostFormValue("role_or_contact"))
 	message := strings.TrimSpace(r.PostFormValue("message"))
 	sourcePage := normalizeSourcePage(r.PostFormValue("source_page"))
+	consentAccepted := isConsentAccepted(r.PostFormValue("privacy_consent"))
 
 	if utf8.RuneCountInString(roleOrContact) > maxFeedbackRoleRunes {
 		s.renderFeedbackError(w, r, sess, http.StatusUnprocessableEntity,
-			"Поле «Роль или контакт» должно быть не длиннее 160 символов.", roleOrContact, message)
+			"Поле «Роль или контакт» должно быть не длиннее 160 символов.", roleOrContact, message, consentAccepted)
 		return
 	}
 
 	msgLen := utf8.RuneCountInString(message)
 	if msgLen < minFeedbackMsgRunes || msgLen > maxFeedbackMsgRunes {
 		s.renderFeedbackError(w, r, sess, http.StatusUnprocessableEntity,
-			"Сообщение должно содержать от 3 до 2000 символов.", roleOrContact, message)
+			"Сообщение должно содержать от 3 до 2000 символов.", roleOrContact, message, consentAccepted)
+		return
+	}
+
+	if !consentAccepted {
+		s.renderFeedbackError(w, r, sess, http.StatusUnprocessableEntity,
+			"Подтвердите согласие с политикой обработки персональных данных.", roleOrContact, message, false)
 		return
 	}
 
@@ -858,6 +992,7 @@ func (s *Server) handleFeedbackPost(w http.ResponseWriter, r *http.Request) {
 
 	s.recordProductEvent(r, "feedback_submit")
 	s.feedbackLimiter.RecordFailure(rateLimitKey)
+	s.feedbackGlobalLimiter.RecordFailure("global")
 	s.logger.Info("feedback submitted", "source_page", sourcePage, "message_len", msgLen)
 
 	s.renderFeedbackSuccess(w, r)
@@ -882,6 +1017,7 @@ func (s *Server) renderFeedbackError(
 	errMsg string,
 	roleInput string,
 	messageInput string,
+	consentChecked bool,
 ) {
 	if isHTMX(r) {
 		s.renderBlock(w, status, "landing.html", "feedback_result", feedbackResultView{
@@ -904,10 +1040,20 @@ func (s *Server) renderFeedbackError(
 		FeedbackError:         errMsg,
 		RoleInput:             roleInput,
 		MessageInput:          messageInput,
+		ConsentChecked:        consentChecked,
 		DefaultControlPercent: s.defaultControlPercent(),
 		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
 		Preview:               getDemoLandingPreview(),
 	})
+}
+
+func isConsentAccepted(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) recordProductEvent(r *http.Request, eventName string) {
@@ -971,4 +1117,38 @@ func normalizeSourcePage(raw string) string {
 	default:
 		return "landing"
 	}
+}
+
+const (
+	feedbackRetentionYears = 1
+	productEventRetentionDays = 90
+)
+
+func (s *Server) cleanupRetention(ctx context.Context) error {
+	if s.db == nil {
+		return nil
+	}
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	now := nowFn().UTC()
+	feedbackCutoff := now.AddDate(-feedbackRetentionYears, 0, 0).Format(time.RFC3339)
+	eventsCutoff := now.AddDate(0, 0, -productEventRetentionDays).Format(time.RFC3339)
+
+	fbRes, err := s.db.ExecContext(ctx, `DELETE FROM feedback_entries WHERE created_at < ?`, feedbackCutoff)
+	if err != nil {
+		return fmt.Errorf("delete expired feedback_entries: %w", err)
+	}
+	evRes, err := s.db.ExecContext(ctx, `DELETE FROM product_events WHERE created_at < ?`, eventsCutoff)
+	if err != nil {
+		return fmt.Errorf("delete expired product_events: %w", err)
+	}
+
+	fbDeleted, _ := fbRes.RowsAffected()
+	evDeleted, _ := evRes.RowsAffected()
+	if (fbDeleted > 0 || evDeleted > 0) && s.logger != nil {
+		s.logger.Info("retention cleanup completed", "feedback_deleted", fbDeleted, "events_deleted", evDeleted)
+	}
+	return nil
 }

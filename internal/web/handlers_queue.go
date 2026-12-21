@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"html/template"
@@ -474,6 +475,57 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			EraseError:   eraseErrMsg,
+		})
+		return
+	}
+
+	if s.db != nil {
+		var erasedAt sql.NullString
+		err := s.db.QueryRowContext(r.Context(), `SELECT erased_at FROM accounts WHERE id = ?`, accountID).Scan(&erasedAt)
+		if errors.Is(err, sql.ErrNoRows) || erasedAt.Valid {
+			if isHTMX(r) {
+				http.NotFound(w, r)
+				return
+			}
+			s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+			return
+		}
+		if err != nil {
+			s.logger.Error("check account before erase failed", "account_id", accountID, "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+	}
+
+	if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
+		secs := retryAfterSeconds(retryAfter)
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		if s.logger != nil {
+			s.logger.Warn("demo customer erase cooldown active", "retry_after_sec", secs)
+		}
+		eraseCooldownMsg := fmt.Sprintf("Обезличивание клиентов в демо-режиме временно ограничено. Повторите попытку через %d сек.", secs)
+		if isHTMX(r) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = fmt.Fprintf(w, `<div id="erase-result" class="alert-error mt-md" role="alert" data-testid="erase-error">%s</div>`, template.HTMLEscapeString(eraseCooldownMsg))
+			return
+		}
+		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
+		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		if err != nil {
+			if errors.Is(err, cohort.ErrAccountNotFound) {
+				s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
+				return
+			}
+			s.logger.Error("reload customer after erase cooldown failed", "account_id", accountID, "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		s.renderPage(w, http.StatusTooManyRequests, "customer.html", customerPageData{
+			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+			Detail:       detail,
+			MinLossRub:   minLossRub,
+			EraseError:   eraseCooldownMsg,
 		})
 		return
 	}

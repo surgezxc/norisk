@@ -107,6 +107,12 @@
     <main id="main-content" class="ant-content" tabindex="-1">
       <div id="htmx-global-error" class="global-error-slot" role="alert" aria-live="assertive"></div>
       {{template "content" .}}
+      {{if .DemoMode}}
+      <footer class="app-legal-footer">
+        <span>NoRisk · демо-режим</span>
+        {{template "legal_links" .}}
+      </footer>
+      {{end}}
     </main>
   </div>
   {{else}}
@@ -128,8 +134,65 @@
   <main id="main-content" class="{{if .IsLanding}}ant-landing-main{{else}}ant-auth-main{{end}}" tabindex="-1">
     <div id="htmx-global-error" class="global-error-slot" role="alert" aria-live="assertive"></div>
     {{template "content" .}}
+    {{if and .DemoMode (not .IsLanding)}}
+    <footer class="app-legal-footer app-legal-footer-auth">
+      {{template "legal_links" .}}
+    </footer>
+    {{end}}
   </main>
   {{end}}
 </body>
 </html>
+{{end}}
+
+{{define "legal_links"}}
+<nav class="legal-links-nav" aria-label="Правовая информация и реквизиты">
+  <a href="/privacy">Политика обработки ПДн</a>
+  <a href="/terms">Пользовательское соглашение</a>
+  <a href="/contacts-requisites">Контакты и реквизиты</a>
+</nav>
+{{end}}
+
+{{define "legal_topbar"}}
+<header class="landing-topbar">
+  <div class="landing-container landing-topbar-inner">
+    <a class="landing-brand" href="{{if .PublicLanding}}/landing{{else}}/{{end}}">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 2.5 16.5 5v4.8c0 3.7-2.6 6.8-6.5 7.7-3.9-.9-6.5-4-6.5-7.7V5L10 2.5Z"/>
+          <path d="M7.2 10.2 9.1 12l3.8-4"/>
+        </svg>
+      </span>
+      <span class="landing-brand-name">NoRisk</span>
+    </a>
+
+    <nav class="landing-nav" aria-label="Навигация по документам">
+      {{if .PublicLanding}}
+      <a class="landing-nav-link" href="/landing">На главную</a>
+      {{end}}
+      <a class="landing-nav-link" href="/privacy"{{if eq .ActiveNav "privacy"}} aria-current="page"{{end}}>Политика ПДн</a>
+      <a class="landing-nav-link" href="/terms"{{if eq .ActiveNav "terms"}} aria-current="page"{{end}}>Соглашение</a>
+      <a class="landing-nav-link" href="/contacts-requisites"{{if eq .ActiveNav "contacts-requisites"}} aria-current="page"{{end}}>Реквизиты</a>
+      <div class="landing-nav-actions">
+        {{if .Authenticated}}
+        <a href="/queue" class="btn btn-sm">В очередь</a>
+        {{else}}
+        <a href="/login" class="btn btn-sm btn-text landing-login-link">Войти</a>
+        {{end}}
+        {{if .PublicLanding}}
+        <a href="/landing#feedback" class="btn btn-primary btn-sm">Обратная связь</a>
+        {{end}}
+      </div>
+    </nav>
+  </div>
+</header>
+{{end}}
+
+{{define "landing_footer"}}
+<footer class="landing-footer">
+  <div class="landing-container landing-footer-inner">
+    <span>NoRisk — контроль рисков оттока для хостинг-провайдеров (152-ФЗ)</span>
+    {{template "legal_links" .}}
+  </div>
+</footer>
 {{end}}

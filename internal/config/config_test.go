@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func mapLookup(env map[string]string) func(string) (string, bool) {
@@ -205,5 +206,130 @@ func TestLoadProductRadarConfig(t *testing.T) {
 				t.Fatalf("expected error for NORISK_FEEDBACK_URL=%q", raw)
 			}
 		})
+	}
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	cfg, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "s3cr3t-password",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("TrustedProxies = %v, want empty by default", cfg.TrustedProxies)
+	}
+
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD":  "s3cr3t-password",
+		"NORISK_TRUSTED_PROXIES": " 127.0.0.1/32, 10.0.0.5/8 , ::1/128 ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error with valid CIDRs: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 3 {
+		t.Fatalf("len(TrustedProxies) = %d, want 3", len(cfg.TrustedProxies))
+	}
+	if got := cfg.TrustedProxies[1].String(); got != "10.0.0.0/8" {
+		t.Errorf("TrustedProxies[1] = %q, want masked 10.0.0.0/8", got)
+	}
+
+	for _, bad := range []string{"not-a-cidr", "127.0.0.1", "10.0.0.0/33", "2001:db8::/129"} {
+		t.Run("bad_"+bad, func(t *testing.T) {
+			_, err := Load(mapLookup(map[string]string{
+				"NORISK_ADMIN_PASSWORD":  "s3cr3t-password",
+				"NORISK_TRUSTED_PROXIES": bad,
+			}))
+			if err == nil {
+				t.Fatalf("expected error for invalid NORISK_TRUSTED_PROXIES=%q", bad)
+			}
+		})
+	}
+}
+
+func TestLoadDemoDestructiveCooldown(t *testing.T) {
+	cfg, err := Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE": "true",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.DemoDestructiveCooldown != 0 {
+		t.Fatalf("DemoDestructiveCooldown = %v, want 0 by default", cfg.DemoDestructiveCooldown)
+	}
+
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":                "true",
+		"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": " 60s ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.DemoDestructiveCooldown != 60*time.Second {
+		t.Fatalf("DemoDestructiveCooldown = %v, want 60s", cfg.DemoDestructiveCooldown)
+	}
+
+	for _, bad := range []string{"-1s", "60", "invalid"} {
+		t.Run("bad_"+bad, func(t *testing.T) {
+			_, err := Load(mapLookup(map[string]string{
+				"NORISK_DEMO_MODE":                "true",
+				"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": bad,
+			}))
+			if err == nil {
+				t.Fatalf("expected error for invalid NORISK_DEMO_DESTRUCTIVE_COOLDOWN=%q", bad)
+			}
+		})
+	}
+}
+
+func TestLoadOperatorDetails(t *testing.T) {
+	// Empty/missing NORISK_OPERATOR_* must succeed in both production and demo modes.
+	cfg, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "s3cr3t-password",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error without NORISK_OPERATOR_*: %v", err)
+	}
+	if cfg.OperatorName != "" || cfg.OperatorStatus != "" || cfg.OperatorINN != "" || cfg.OperatorEmail != "" {
+		t.Fatalf("expected empty operator fields by default, got %+v", cfg)
+	}
+
+	// Whitespace-only values are trimmed to empty strings without error.
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":       "true",
+		"NORISK_OPERATOR_NAME":   "   ",
+		"NORISK_OPERATOR_STATUS": "\t ",
+		"NORISK_OPERATOR_INN":    "  ",
+		"NORISK_OPERATOR_EMAIL":  " \n ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error with whitespace NORISK_OPERATOR_*: %v", err)
+	}
+	if cfg.OperatorName != "" || cfg.OperatorStatus != "" || cfg.OperatorINN != "" || cfg.OperatorEmail != "" {
+		t.Fatalf("expected trimmed empty operator fields, got %+v", cfg)
+	}
+
+	// Non-empty values are trimmed.
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":       "true",
+		"NORISK_OPERATOR_NAME":   "  Иванов Иван Иванович  ",
+		"NORISK_OPERATOR_STATUS": "  Самозанятый (плательщик НПД)  ",
+		"NORISK_OPERATOR_INN":    "  123456789012  ",
+		"NORISK_OPERATOR_EMAIL":  "  operator@example.test  ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error with valid NORISK_OPERATOR_*: %v", err)
+	}
+	if cfg.OperatorName != "Иванов Иван Иванович" {
+		t.Errorf("OperatorName = %q, want %q", cfg.OperatorName, "Иванов Иван Иванович")
+	}
+	if cfg.OperatorStatus != "Самозанятый (плательщик НПД)" {
+		t.Errorf("OperatorStatus = %q, want %q", cfg.OperatorStatus, "Самозанятый (плательщик НПД)")
+	}
+	if cfg.OperatorINN != "123456789012" {
+		t.Errorf("OperatorINN = %q, want %q", cfg.OperatorINN, "123456789012")
+	}
+	if cfg.OperatorEmail != "operator@example.test" {
+		t.Errorf("OperatorEmail = %q, want %q", cfg.OperatorEmail, "operator@example.test")
 	}
 }

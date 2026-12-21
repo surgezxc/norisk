@@ -6,11 +6,15 @@
 #      NORISK_COOKIE_SECURE=true
 #      NORISK_TRUSTED_ORIGINS=https://norisk.example.com
 # 2. Публикуйте NoRisk только на loopback (127.0.0.1:8080:8080 в docker-compose.yml).
-# 3. Учитывайте rate-limit входа: NoRisk ограничивает неудачные попытки POST /login
-#    по r.RemoteAddr (10 ошибок за 5 минут). За локальным reverse proxy все запросы
-#    приходят с 127.0.0.1, поэтому лимит становится общим для всех пользователей.
-#    Для боевого инстанса рекомендуется ограничить доступ по VPN/allowlist IP ниже
-#    или включить per-IP rate-limit на уровне прокси.
+# 3. Для корректного определения клиентского IP в rate-limit за Caddy задайте:
+#      - в Docker bridge (ports: 127.0.0.1:8080:8080):
+#          NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12
+#        (контейнер видит трафик от Caddy на хосте с IP шлюза Docker-моста, напр. 172.17.0.1/172.18.0.1;
+#         для максимальной строгости можно сузить до точного IP шлюза сети из `docker network inspect`);
+#      - при запуске бинарника напрямую на хосте:
+#          NORISK_TRUSTED_PROXIES=127.0.0.1/32
+#    (если список пуст, NoRisk игнорирует X-Forwarded-For / X-Real-IP и использует r.RemoteAddr).
+#    Для боевого инстанса также рекомендуется ограничить доступ по VPN/allowlist IP ниже.
 
 {
 	# Укажите email для уведомлений Let's Encrypt
@@ -36,6 +40,7 @@ norisk.example.com {
 	reverse_proxy 127.0.0.1:8080 {
 		# Caddy автоматически передаёт Host, X-Forwarded-For и X-Forwarded-Proto: https.
 		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
 	}
 }
 
@@ -49,12 +54,20 @@ voxly.example.com {
 }
 
 # --- Опционально: отдельный публичный демо-стенд NoRisk (NORISK_DEMO_MODE=true) ---
-# Поднимается вторым контейнером на 127.0.0.1:8081:8080 с NORISK_DEMO_MODE=true
-# и NORISK_TRUSTED_ORIGINS=https://demo.norisk.example.com.
+# Поднимается вторым контейнером на 127.0.0.1:8081:8080 с NORISK_DEMO_MODE=true,
+# NORISK_COOKIE_SECURE=true, NORISK_TRUSTED_ORIGINS=https://demo.norisk.example.com
+# и NORISK_TRUSTED_PROXIES=127.0.0.1/32,172.16.0.0/12 (для Docker bridge; при запуске на хосте достаточно 127.0.0.1/32).
 # demo.norisk.example.com {
 # 	encode zstd gzip
 # 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#
+# 	# В демо-режиме загрузка CSV отключена — ограничиваем тело формы до 128KB.
+# 	request_body {
+# 		max_size 128KB
+# 	}
+#
 # 	reverse_proxy 127.0.0.1:8081 {
 # 		header_up X-Forwarded-Proto {scheme}
+# 		header_up X-Real-IP {remote_host}
 # 	}
 # }

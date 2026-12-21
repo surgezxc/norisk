@@ -29,27 +29,46 @@ import (
 )
 
 const (
-	defaultDemoOperatorName = "Демо-оператор"
-	maxOperatorNameRunes    = 64
-	defaultLoginFailDelay   = 250 * time.Millisecond
+	defaultDemoOperatorName  = "Демо-оператор"
+	maxOperatorNameRunes     = 64
+	defaultLoginFailDelay    = 250 * time.Millisecond
+	retentionCleanupInterval = 24 * time.Hour
+	feedbackIPLimit          = 10
+	feedbackIPWindow         = 10 * time.Minute
+	feedbackGlobalLimit      = 100
+	feedbackGlobalWindow     = 1 * time.Hour
+	demoStartIPLimit         = 10
+	demoStartIPWindow        = 5 * time.Minute
+	landingIPLimit           = 30
+	landingIPWindow          = 5 * time.Minute
 )
 
 // Server wires HTTP routes, auth/CSRF middleware, domain services, templates, and static assets.
 type Server struct {
-	cfg             config.Config
-	db              *sql.DB
-	sessions        *SessionStore
-	loginLimiter    *loginRateLimiter
-	feedbackLimiter *loginRateLimiter
-	loginFailDelay  time.Duration
-	demoSeedMu      sync.Mutex
-	pendingStore    *ingest.PendingStore
-	importer        *ingest.Importer
-	cohortSvc       *cohort.Service
-	reportSvc       *report.Service
-	templates       map[string]*template.Template
-	handler         http.Handler
-	logger          *slog.Logger
+	cfg                          config.Config
+	db                           *sql.DB
+	sessions                     *SessionStore
+	loginLimiter                 *loginRateLimiter
+	feedbackLimiter              *loginRateLimiter
+	feedbackIPLimiter            *loginRateLimiter
+	feedbackGlobalLimiter        *loginRateLimiter
+	demoStartIPLimiter           *loginRateLimiter
+	landingIPLimiter             *loginRateLimiter
+	demoDestructiveGlobalLimiter *loginRateLimiter
+	demoDestructiveMu            sync.Mutex
+	loginFailDelay               time.Duration
+	demoSeedMu                   sync.Mutex
+	pendingStore                 *ingest.PendingStore
+	importer                     *ingest.Importer
+	cohortSvc                    *cohort.Service
+	reportSvc                    *report.Service
+	templates                    map[string]*template.Template
+	handler                      http.Handler
+	logger                       *slog.Logger
+	now                          func() time.Time
+	retentionStopCh              chan struct{}
+	retentionDoneCh              chan struct{}
+	retentionCloseOnce           sync.Once
 }
 
 type basePageData struct {
@@ -102,19 +121,59 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	}, pendingStore)
 
 	s := &Server{
-		cfg:             cfg,
-		db:              db,
-		sessions:        NewSessionStore(DefaultSessionTTL),
-		loginLimiter:    newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
-		feedbackLimiter: newLoginRateLimiter(5, 10*time.Minute, 4096),
-		loginFailDelay:  defaultLoginFailDelay,
-		pendingStore:    pendingStore,
-		importer:        importer,
-		cohortSvc:       cohort.NewService(db).WithLogger(logger),
-		reportSvc:       report.NewService(db),
-		templates:       tmpls,
-		logger:          logger,
+		cfg:                   cfg,
+		db:                    db,
+		sessions:              NewSessionStore(DefaultSessionTTL),
+		loginLimiter:          newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
+		feedbackLimiter:       newLoginRateLimiter(5, 10*time.Minute, 4096),
+		feedbackIPLimiter:     newLoginRateLimiter(feedbackIPLimit, feedbackIPWindow, 4096),
+		feedbackGlobalLimiter: newLoginRateLimiter(feedbackGlobalLimit, feedbackGlobalWindow, 1),
+		demoStartIPLimiter:    newLoginRateLimiter(demoStartIPLimit, demoStartIPWindow, 4096),
+		landingIPLimiter:      newLoginRateLimiter(landingIPLimit, landingIPWindow, 4096),
+		loginFailDelay:        defaultLoginFailDelay,
+		pendingStore:          pendingStore,
+		importer:              importer,
+		cohortSvc:             cohort.NewService(db).WithLogger(logger),
+		reportSvc:             report.NewService(db),
+		templates:             tmpls,
+		logger:                logger,
+		now:                   func() time.Time { return time.Now().UTC() },
+		retentionStopCh:       make(chan struct{}),
+		retentionDoneCh:       make(chan struct{}),
 	}
+
+	if cfg.DemoMode && cfg.PublicLanding && cfg.DemoDestructiveCooldown > 0 {
+		s.demoDestructiveGlobalLimiter = newLoginRateLimiter(1, cfg.DemoDestructiveCooldown, 1)
+	}
+	if cfg.DemoMode && cfg.PublicLanding && !cfg.CookieSecure {
+		logger.Warn("insecure cookie configuration for public demo: NORISK_COOKIE_SECURE is false while NORISK_DEMO_MODE=true and NORISK_PUBLIC_LANDING=true; set NORISK_COOKIE_SECURE=true behind HTTPS")
+	}
+	if cfg.DemoMode && cfg.PublicLanding {
+		var missing []string
+		if strings.TrimSpace(cfg.OperatorName) == "" {
+			missing = append(missing, "NORISK_OPERATOR_NAME")
+		}
+		if strings.TrimSpace(cfg.OperatorINN) == "" {
+			missing = append(missing, "NORISK_OPERATOR_INN")
+		}
+		trimmedEmail := strings.TrimSpace(cfg.OperatorEmail)
+		if trimmedEmail == "" {
+			missing = append(missing, "NORISK_OPERATOR_EMAIL")
+		} else if !isValidOperatorEmail(trimmedEmail) {
+			logger.Warn("NORISK_OPERATOR_EMAIL is invalid for public demo: mailto link will be disabled on /privacy, /terms, and /contacts-requisites until a valid email is set")
+		}
+		if len(missing) > 0 {
+			logger.Warn("legal operator details are incomplete for public demo: set missing env vars for /privacy, /terms, and /contacts-requisites",
+				"missing", strings.Join(missing, ", "))
+		}
+	}
+
+	if s.db != nil {
+		if err := s.cleanupRetention(context.Background()); err != nil {
+			s.logger.Warn("startup retention cleanup failed", "err", err)
+		}
+	}
+	s.startRetentionCleanup(retentionCleanupInterval)
 
 	if cfg.DemoMode && cfg.DemoAutoSeed {
 		if err := s.ensureDemoSeeded(context.Background(), "autoseed"); err != nil {
@@ -131,6 +190,9 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.HandleFunc("GET /login", s.handleLoginGet)
 	mux.HandleFunc("POST /login", s.handleLoginPost)
 	mux.HandleFunc("GET /landing", s.handleLandingGet)
+	mux.HandleFunc("GET /privacy", s.handlePrivacyGet)
+	mux.HandleFunc("GET /terms", s.handleTermsGet)
+	mux.HandleFunc("GET /contacts-requisites", s.handleContactsRequisitesGet)
 	mux.HandleFunc("POST /demo/start", s.handleDemoStartPost)
 	mux.HandleFunc("POST /feedback", s.handleFeedbackPost)
 
@@ -165,10 +227,18 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
-// Close stops background workers (PendingStore, SessionStore, loginRateLimiter) and wipes RAM buffers.
+// Close stops background workers (PendingStore, SessionStore, rate limiters, retention cleanup) and wipes RAM buffers.
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.retentionStopCh != nil {
+		s.retentionCloseOnce.Do(func() {
+			close(s.retentionStopCh)
+			if s.retentionDoneCh != nil {
+				<-s.retentionDoneCh
+			}
+		})
 	}
 	if s.pendingStore != nil {
 		s.pendingStore.Close()
@@ -182,6 +252,62 @@ func (s *Server) Close() {
 	if s.feedbackLimiter != nil {
 		s.feedbackLimiter.Close()
 	}
+	if s.feedbackIPLimiter != nil {
+		s.feedbackIPLimiter.Close()
+	}
+	if s.feedbackGlobalLimiter != nil {
+		s.feedbackGlobalLimiter.Close()
+	}
+	if s.demoStartIPLimiter != nil {
+		s.demoStartIPLimiter.Close()
+	}
+	if s.landingIPLimiter != nil {
+		s.landingIPLimiter.Close()
+	}
+	if s.demoDestructiveGlobalLimiter != nil {
+		s.demoDestructiveGlobalLimiter.Close()
+	}
+}
+
+func (s *Server) clientIP(r *http.Request) string {
+	return clientIPFromRequest(r, s.cfg.TrustedProxies)
+}
+
+func (s *Server) allowDemoDestructiveOp(_ *http.Request) (bool, time.Duration) {
+	if !s.cfg.DemoMode || !s.cfg.PublicLanding || s.cfg.DemoDestructiveCooldown <= 0 {
+		return true, 0
+	}
+	s.demoDestructiveMu.Lock()
+	defer s.demoDestructiveMu.Unlock()
+
+	if allowed, retryAfter := s.demoDestructiveGlobalLimiter.Allow("global"); !allowed {
+		return false, retryAfter
+	}
+	s.demoDestructiveGlobalLimiter.RecordFailure("global")
+	return true, 0
+}
+
+func (s *Server) startRetentionCleanup(interval time.Duration) {
+	if interval <= 0 {
+		interval = retentionCleanupInterval
+	}
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		defer close(s.retentionDoneCh)
+		for {
+			select {
+			case <-s.retentionStopCh:
+				return
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := s.cleanupRetention(ctx); err != nil {
+					s.logger.Warn("scheduled retention cleanup failed", "err", err)
+				}
+				cancel()
+			}
+		}
+	}()
 }
 
 func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
@@ -290,7 +416,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		clientIP := clientIPFromRemoteAddr(r)
+		clientIP := s.clientIP(r)
 		if allowed, retryAfter := s.loginLimiter.Allow(clientIP); !allowed {
 			secs := retryAfterSeconds(retryAfter)
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
@@ -500,7 +626,18 @@ func parseTemplates(assets fs.FS) (map[string]*template.Template, error) {
 		}
 		return "/static/" + name
 	}
-	pages := []string{"login.html", "landing.html", "import.html", "queue.html", "customer.html", "report.html", "error.html"}
+	pages := []string{
+		"login.html",
+		"landing.html",
+		"privacy.html",
+		"terms.html",
+		"contacts_requisites.html",
+		"import.html",
+		"queue.html",
+		"customer.html",
+		"report.html",
+		"error.html",
+	}
 	out := make(map[string]*template.Template, len(pages))
 	for _, page := range pages {
 		tmpl, err := template.New("layout.html").Funcs(funcs).ParseFS(assets, "templates/layout.html", "templates/"+page)
