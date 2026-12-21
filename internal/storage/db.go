@@ -48,9 +48,9 @@ func normalizeRuSortKey(s string) string {
 //go:embed schema.sql
 var schemaSQL string
 
-// Open opens a SQLite database with WAL mode (for file-backed DBs),
-// foreign_keys=ON, busy_timeout=5000, single writer connection pool,
-// and applies idempotent schema migrations.
+// Open opens a SQLite database with WAL mode and synchronous=NORMAL (for file-backed DBs),
+// temp_store=MEMORY, foreign_keys=ON, busy_timeout=5000, secure_delete=ON,
+// single writer connection pool, and applies idempotent schema migrations.
 func Open(ctx context.Context, dbPath string) (*sql.DB, error) {
 	trimmed := strings.TrimSpace(dbPath)
 	if trimmed == "" {
@@ -333,10 +333,14 @@ func buildDSN(path string, isMemory bool) string {
 		"_pragma=foreign_keys(1)",
 		"_pragma=busy_timeout(5000)",
 		"_pragma=secure_delete(1)",
+		"_pragma=temp_store(MEMORY)",
 		"_txlock=immediate",
 	}
 	if !isMemory {
-		pragmas = append(pragmas, "_pragma=journal_mode(WAL)")
+		pragmas = append(pragmas,
+			"_pragma=journal_mode(WAL)",
+			"_pragma=synchronous(NORMAL)",
+		)
 	}
 	sep := "?"
 	if strings.Contains(path, "?") {
@@ -355,6 +359,9 @@ func applyPragmas(ctx context.Context, db *sql.DB, isMemory bool) error {
 	if _, err := db.ExecContext(ctx, "PRAGMA secure_delete = ON;"); err != nil {
 		return fmt.Errorf("enable secure_delete: %w", err)
 	}
+	if _, err := db.ExecContext(ctx, "PRAGMA temp_store = MEMORY;"); err != nil {
+		return fmt.Errorf("set temp_store: %w", err)
+	}
 	if !isMemory {
 		var mode string
 		if err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL;").Scan(&mode); err != nil {
@@ -362,6 +369,9 @@ func applyPragmas(ctx context.Context, db *sql.DB, isMemory bool) error {
 		}
 		if !strings.EqualFold(mode, "wal") {
 			return fmt.Errorf("expected journal_mode=wal, got %q", mode)
+		}
+		if _, err := db.ExecContext(ctx, "PRAGMA synchronous = NORMAL;"); err != nil {
+			return fmt.Errorf("set synchronous=NORMAL: %w", err)
 		}
 	}
 	return nil

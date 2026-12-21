@@ -373,3 +373,45 @@ func TestSettingsAndControlPercentCRUDValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenFileDBSetsSynchronousNormalAndTempStoreMemory(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "pragmas.db")
+
+	check := func(db *sql.DB, phase string) {
+		t.Helper()
+		var syncMode int
+		if err := db.QueryRowContext(ctx, "PRAGMA synchronous;").Scan(&syncMode); err != nil {
+			t.Fatalf("%s: query PRAGMA synchronous: %v", phase, err)
+		}
+		// SQLite synchronous levels: 0=OFF, 1=NORMAL, 2=FULL, 3=EXTRA.
+		if syncMode != 1 {
+			t.Fatalf("%s: PRAGMA synchronous = %d, want 1 (NORMAL)", phase, syncMode)
+		}
+
+		var tempStore int
+		if err := db.QueryRowContext(ctx, "PRAGMA temp_store;").Scan(&tempStore); err != nil {
+			t.Fatalf("%s: query PRAGMA temp_store: %v", phase, err)
+		}
+		// SQLite temp_store levels: 0=DEFAULT, 1=FILE, 2=MEMORY.
+		if tempStore != 2 {
+			t.Fatalf("%s: PRAGMA temp_store = %d, want 2 (MEMORY)", phase, tempStore)
+		}
+	}
+
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) failed: %v", dbPath, err)
+	}
+	check(db, "initial open")
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	db2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-open(%q) failed: %v", dbPath, err)
+	}
+	defer func() { _ = db2.Close() }()
+	check(db2, "reopen")
+}

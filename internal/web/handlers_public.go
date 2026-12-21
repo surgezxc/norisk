@@ -1111,7 +1111,14 @@ func (s *Server) recordProductEvent(r *http.Request, eventName string) {
 	utmSource := truncateRunes(strings.TrimSpace(r.URL.Query().Get("utm_source")), maxEventUTMSourceRunes)
 	path := truncateRunes(r.URL.Path, maxEventPathRunes)
 
-	if _, err := s.db.ExecContext(r.Context(), `
+	timeout := s.eventWriteTimeout
+	if timeout <= 0 {
+		timeout = productEventWriteTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+
+	if _, err := s.db.ExecContext(ctx, `
 		INSERT INTO product_events (event_name, path, referrer_host, utm_source)
 		VALUES (?, ?, ?, ?)
 	`, eventName, path, referrerHost, utmSource); err != nil {

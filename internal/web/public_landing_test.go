@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1868,5 +1869,67 @@ func TestPublicLandingFaviconOGTagsFitFAQAndSeparateConsent(t *testing.T) {
 			t.Errorf("expected separate /terms acceptance note under submit button")
 		}
 	})
+}
+
+func TestRecordProductEventBoundedTimeoutDoesNotBlockLanding(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "slow-analytics.db")
+
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cfg := defaultTestConfig()
+	cfg.DemoMode = true
+	cfg.PublicLanding = true
+	cfg.DemoAutoSeed = false
+
+	var logBuf bytes.Buffer
+	srv, err := NewServer(cfg, db, slog.New(slog.NewTextHandler(&logBuf, nil)))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+	srv.eventWriteTimeout = 120 * time.Millisecond
+
+	// Hold an exclusive write lock from a second connection so INSERT into product_events
+	// would otherwise stall for the full 5s busy_timeout (or longer on slow cloud storage).
+	locker, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(0)&_txlock=immediate")
+	if err != nil {
+		t.Fatalf("open locker conn: %v", err)
+	}
+	defer func() { _ = locker.Close() }()
+
+	lockTx, err := storage.BeginImmediate(ctx, locker)
+	if err != nil {
+		t.Fatalf("locker BeginImmediate: %v", err)
+	}
+	defer func() { _ = lockTx.Rollback() }()
+
+	start := time.Now()
+	req := httptest.NewRequest(http.MethodGet, "http://example.local/", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	elapsed := time.Since(start)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / under write lock = %d, want 200", rec.Code)
+	}
+	if elapsed < 100*time.Millisecond || elapsed >= 1*time.Second {
+		t.Fatalf("GET / took %s under DB write lock, want within [100ms, 1s)", elapsed)
+	}
+	logOut := logBuf.String()
+	if !strings.Contains(logOut, "record product event failed") || !strings.Contains(logOut, "context deadline exceeded") {
+		t.Fatalf("expected timeout warning for product_events write, got logs: %s", logOut)
+	}
+	var evCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM product_events`).Scan(&evCount); err != nil {
+		t.Fatalf("count product_events: %v", err)
+	}
+	if evCount != 0 {
+		t.Fatalf("product_events count = %d, want 0 after write timeout", evCount)
+	}
 }
 

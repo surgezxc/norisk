@@ -32,6 +32,7 @@ const (
 	defaultDemoOperatorName  = "Демо-оператор"
 	maxOperatorNameRunes     = 64
 	defaultLoginFailDelay    = 250 * time.Millisecond
+	productEventWriteTimeout = 2 * time.Second
 	retentionCleanupInterval = 24 * time.Hour
 	feedbackIPLimit          = 10
 	feedbackIPWindow         = 10 * time.Minute
@@ -57,6 +58,7 @@ type Server struct {
 	demoDestructiveGlobalLimiter *loginRateLimiter
 	demoDestructiveMu            sync.Mutex
 	loginFailDelay               time.Duration
+	eventWriteTimeout            time.Duration
 	demoSeedMu                   sync.Mutex
 	pendingStore                 *ingest.PendingStore
 	importer                     *ingest.Importer
@@ -136,6 +138,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		demoStartIPLimiter:    newLoginRateLimiter(demoStartIPLimit, demoStartIPWindow, 4096),
 		landingIPLimiter:      newLoginRateLimiter(landingIPLimit, landingIPWindow, 4096),
 		loginFailDelay:        defaultLoginFailDelay,
+		eventWriteTimeout:     productEventWriteTimeout,
 		pendingStore:          pendingStore,
 		importer:              importer,
 		cohortSvc:             cohort.NewService(db).WithLogger(logger),
