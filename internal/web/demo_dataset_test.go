@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"norisk/internal/cohort"
+	"norisk/internal/config"
 	"norisk/internal/domain"
 	"norisk/internal/ingest"
 	"norisk/internal/report"
@@ -91,6 +92,28 @@ func TestEmbeddedDemoDatasetProfiles(t *testing.T) {
 			t.Fatalf("snap2 status = %q, want completed (missing=%d)", res2.Status, res2.MissingActiveCount)
 		}
 
+		qWork2, err := cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1, PageSize: cohort.DefaultPageSize})
+		if err != nil {
+			t.Fatalf("ListQueue work after snap2: %v", err)
+		}
+		if qWork2.TabCounts.Work != 41 || qWork2.TabCounts.Control != 13 || qWork2.TabCounts.LowRisk != 88 || qWork2.TabCounts.NoScore != 28 {
+			t.Errorf("70/30 snap2 queue counts = %+v, want work=41 control=13 low_risk=88 no_score=28", qWork2.TabCounts)
+		}
+		if len(qWork2.Items) == 0 || qWork2.Items[0].ExternalID != "demo_001" {
+			t.Fatalf("expected demo_001 at top of 70/30 work queue after snap2, got %+v", qWork2.Items)
+		}
+		detail, err := cohortSvc.GetCustomerDetail(ctx, qWork2.Items[0].AccountID, 0)
+		if err != nil || !detail.CanAct {
+			t.Fatalf("GetCustomerDetail after snap2 failed: err=%v detail=%+v", err, detail)
+		}
+		if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
+			AccountID:  qWork2.Items[0].AccountID,
+			OperatorID: "Оператор",
+			Status:     domain.ContactStatusContacted,
+		}); err != nil {
+			t.Fatalf("RecordAction after snap2 failed: %v", err)
+		}
+
 		repSvc := report.NewService(db)
 		rep, err := repSvc.BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: false})
 		if err != nil {
@@ -161,6 +184,17 @@ func TestEmbeddedDemoDatasetProfiles(t *testing.T) {
 			t.Fatalf("ImportCSV snap2: %v", err)
 		}
 
+		qWork2All, err := cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1, PageSize: cohort.DefaultPageSize})
+		if err != nil {
+			t.Fatalf("ListQueue work after snap2 (100/0): %v", err)
+		}
+		if qWork2All.TabCounts.Work != 54 || qWork2All.TabCounts.Control != 0 || qWork2All.TabCounts.LowRisk != 88 || qWork2All.TabCounts.NoScore != 28 {
+			t.Errorf("100/0 snap2 queue counts = %+v, want work=54 control=0 low_risk=88 no_score=28", qWork2All.TabCounts)
+		}
+		if qWork2All.TotalPages != 2 || len(qWork2All.Items) != 50 {
+			t.Errorf("100/0 snap2 pagination: pages=%d items=%d, want 2 and 50", qWork2All.TotalPages, len(qWork2All.Items))
+		}
+
 		repSvc := report.NewService(db)
 		rep, err := repSvc.BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: true})
 		if err != nil {
@@ -172,4 +206,93 @@ func TestEmbeddedDemoDatasetProfiles(t *testing.T) {
 			t.Errorf("unexpected 100/0 report: work=%+v control=%+v", rep.Work, rep.Control)
 		}
 	})
+}
+
+func TestDemoSeedManagerActionsBreakdown(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name           string
+		controlPercent int
+		wantWorkDay1   int
+	}{
+		{name: "70/30", controlPercent: 30, wantWorkDay1: 52},
+		{name: "100/0", controlPercent: 0, wantWorkDay1: 74},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := storage.OpenInMemory(ctx)
+			if err != nil {
+				t.Fatalf("OpenInMemory: %v", err)
+			}
+			defer func() { _ = db.Close() }()
+
+			srv, err := NewServer(config.Config{
+				Addr:           ":8080",
+				DBPath:         ":memory:",
+				DemoMode:       true,
+				PublicLanding:  true,
+				DemoAutoSeed:   true,
+				ControlPercent: tc.controlPercent,
+				WindowDays:     30,
+			}, db, nil)
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			defer srv.Close()
+
+			qDay1, err := srv.cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1, PageSize: cohort.MaxPageSize})
+			if err != nil {
+				t.Fatalf("ListQueue Day 1: %v", err)
+			}
+			if qDay1.TabCounts.Work != tc.wantWorkDay1 {
+				t.Fatalf("Day 1 work count = %d, want %d", qDay1.TabCounts.Work, tc.wantWorkDay1)
+			}
+			reducedDay1 := 0
+			for _, it := range qDay1.Items {
+				if it.RiskScore != nil && *it.RiskScore < 40 {
+					reducedDay1++
+				}
+			}
+			if reducedDay1 != 0 {
+				t.Fatalf("Day 1 reduced (<40) count = %d, want 0", reducedDay1)
+			}
+
+			srv.demoSeedMu.Lock()
+			adv, _, err := srv.advanceDemoToDay8(ctx, "test-advance")
+			srv.demoSeedMu.Unlock()
+			if err != nil || !adv {
+				t.Fatalf("advanceDemoToDay8: adv=%v err=%v", adv, err)
+			}
+
+			var ctrlActions int
+			if err := db.QueryRow(`
+				SELECT COUNT(1) FROM action_logs al
+				JOIN work_assignments wa ON wa.id = al.assignment_id
+				WHERE wa.cohort = 'control'
+			`).Scan(&ctrlActions); err != nil {
+				t.Fatalf("query control action_logs: %v", err)
+			}
+			if ctrlActions != 0 {
+				t.Fatalf("control action_logs = %d, want 0", ctrlActions)
+			}
+
+			rep, err := srv.reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: tc.controlPercent == 0})
+			if err != nil {
+				t.Fatalf("BuildReport: %v", err)
+			}
+			wb := rep.WorkBreakdown
+			t.Logf("%s breakdown: Contacted(assigned=%d resolved=%d renewed=%d churned=%d mixed=%d rate=%.1f%% rev=%d) Skipped(assigned=%d resolved=%d renewed=%d churned=%d mixed=%d rate=%.1f%% rev=%d) NoAction(assigned=%d resolved=%d renewed=%d churned=%d mixed=%d rate=%.1f%% rev=%d)",
+				tc.name,
+				wb.Contacted.AssignedTotal, wb.Contacted.CustomersResolved, wb.Contacted.Renewed, wb.Contacted.Churned, wb.Contacted.Mixed, wb.Contacted.RenewedOfResolvedRate*100, wb.Contacted.RenewedRevenueMinor,
+				wb.Skipped.AssignedTotal, wb.Skipped.CustomersResolved, wb.Skipped.Renewed, wb.Skipped.Churned, wb.Skipped.Mixed, wb.Skipped.RenewedOfResolvedRate*100, wb.Skipped.RenewedRevenueMinor,
+				wb.NoAction.AssignedTotal, wb.NoAction.CustomersResolved, wb.NoAction.Renewed, wb.NoAction.Churned, wb.NoAction.Mixed, wb.NoAction.RenewedOfResolvedRate*100, wb.NoAction.RenewedRevenueMinor,
+			)
+			if wb.Contacted.CustomersResolved == 0 || wb.Skipped.CustomersResolved == 0 || wb.NoAction.CustomersResolved == 0 {
+				t.Fatalf("expected all 3 breakdown buckets populated: %+v", wb)
+			}
+			if wb.Contacted.RenewedOfResolvedRate <= wb.NoAction.RenewedOfResolvedRate {
+				t.Fatalf("expected Contacted rate (%.3f) > NoAction rate (%.3f)",
+					wb.Contacted.RenewedOfResolvedRate, wb.NoAction.RenewedOfResolvedRate)
+			}
+		})
+	}
 }

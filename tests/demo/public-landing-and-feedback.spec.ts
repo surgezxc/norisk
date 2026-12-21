@@ -71,7 +71,7 @@ test.describe('Публичный лендинг, обратная связь и
     await expect(feedbackResult).toBeVisible();
     await expect(feedbackResult).toContainText('Спасибо! Отзыв сохранён.');
 
-    // 5. Клик «Открыть живое демо в 1 клик» (POST /demo/start) -> прямой редирект на /queue с предзагруженными клиентами.
+    // 5. Клик «Открыть живое демо в 1 клик» (POST /demo/start) -> прямой редирект на /queue Дня 1 (горячие клиенты, 0 «Сниженных»).
     const demoStartPromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/demo/start' && res.request().method() === 'POST',
     );
@@ -84,6 +84,42 @@ test.describe('Публичный лендинг, обратная связь и
     await expect(queueTable).toBeVisible();
     await expect(queueTable).toContainText('ООО «СеверЛогистик»');
     await expect(queueTable).toContainText('24 460,00 ₽');
+    await expect(queueTable.locator('.score-reduced-tag')).toHaveCount(0);
+
+    // 5.1. Открыть карточку верхнего клиента Дня 1 и отметить контакт, затем в /report нажать «Прокрутить 7 дней (День 8) и рассчитать отчёт».
+    await page.getByRole('link', { name: 'ООО «СеверЛогистик»', exact: true }).click();
+    await expect(page).toHaveURL(/\/customers\/\d+/);
+    const contactPromise = page.waitForResponse(
+      (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }).click();
+    expect((await contactPromise).status()).toBe(200);
+    await expect(page.locator('#action-panel')).toContainText('Статус: Связались');
+
+    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Отчёт' }).click();
+    await expect(page).toHaveURL(/\/report$/);
+    const advanceBtn = page.getByTestId('demo-advance-btn');
+    await expect(advanceBtn).toBeVisible();
+
+    const advancePromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/demo/advance' && res.request().method() === 'POST',
+    );
+    await advanceBtn.click();
+    expect((await advancePromise).status()).toBe(303);
+    await expect(page).toHaveURL(/\/report$/);
+
+    const reportBody = page.locator('#report-body');
+    await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
+    await expect(reportBody).toContainText('70.8%');
+    await expect(reportBody).toContainText('47.6%');
+    await expect(reportBody).toContainText('+23.2 п.п.');
+    await expect(reportBody).toContainText('233 270,00 ₽');
+    await expect(reportBody).toContainText('59 610,00 ₽');
+    await expect(page.getByTestId('row-work-itt')).toContainText('233 270,00 ₽');
+    await expect(page.getByTestId('row-work-contacted')).toContainText('81.1%');
+    await expect(page.getByTestId('row-work-contacted')).toContainText('224 480,00 ₽');
+    await expect(page.getByTestId('row-work-skipped')).toContainText('33.3%');
+    await expect(page.getByTestId('row-work-none')).toContainText('37.5%');
 
     // 6. Демо-баннер сохраняет точный текст и ссылки на /landing и /landing#feedback.
     const demoBanner = page.locator('.demo-banner');
@@ -105,25 +141,39 @@ test.describe('Публичный лендинг, обратная связь и
     await expect(page.locator('.ant-sider')).toHaveCount(0);
     await expect(page.locator('.ant-header')).toHaveCount(0);
 
-    // 7. Перейти на /import, нажать «Сбросить демо» -> 200, восстановлен снимок 1, на /queue всё ещё есть ООО «СеверЛогистик».
+    // 7. Перейти на /import: статус 2 снимков, и «Сбросить к Дню 1» очищает отметки и восстанавливает чистый День 1.
     await page.goto('/import');
     await expect(page).toHaveURL(/\/import$/);
+    await expect(page.getByTestId('demo-load-step-1')).toHaveCount(0);
+    await expect(page.getByTestId('demo-load-step-2')).toHaveCount(0);
+    await expect(page.getByTestId('demo-sandbox-status')).toContainText(
+      'Загружены 2 снимка за 7 дней (День 1 и День 8): отчёт по продлениям рассчитан',
+    );
+    await expect(page.getByTestId('demo-request-csv-link')).toHaveAttribute('href', '/landing#feedback');
 
     const resetPromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/demo/reset' && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Сбросить демо' }).click();
+    await page.getByTestId('demo-reset').click();
     const resetRes = await resetPromise;
     expect(resetRes.status()).toBe(200);
 
     const importResult = page.locator('#import-result');
     await expect(importResult).toBeVisible();
-    await expect(importResult).toContainText('снимок 1');
+    await expect(importResult).toContainText('Песочница сброшена к исходным данным (День 1)');
+    await expect(importResult.getByRole('link', { name: 'Перейти в очередь →' })).toHaveAttribute('href', '/queue');
+    await expect(importResult.getByRole('link', { name: 'Открыть отчёт →' })).toHaveAttribute('href', '/report');
 
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Очередь' }).click();
     await expect(page).toHaveURL(/\/queue$/);
     await expect(queueTable).toContainText('ООО «СеверЛогистик»');
     await expect(queueTable).toContainText('24 460,00 ₽');
+    await expect(queueTable.locator('.score-reduced-tag')).toHaveCount(0);
+    await expect(page.locator('#queue-table tbody tr', { hasText: 'demo_001' })).toContainText('Не отработан');
+
+    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Отчёт' }).click();
+    await expect(page).toHaveURL(/\/report$/);
+    await expect(page.getByTestId('demo-advance-btn')).toBeVisible();
 
     // Финальная гигиена браузера: допускается только ожидаемая запись браузера о намеренном HTTP 422 на POST /feedback.
     expect(runtimeMonitor.pageErrors, 'Expected strictly 0 unhandled pageerror events').toEqual([]);

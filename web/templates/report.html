@@ -11,6 +11,13 @@
         {{end}}
       </p>
     </div>
+    {{if and .DemoMode .Report.HasOutcomes}}
+    <form method="post" action="/demo/reset" class="report-demo-reset-form">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="redirect" value="/report">
+      <button type="submit" class="btn btn-sm" data-testid="report-demo-reset">Сбросить к Дню 1</button>
+    </form>
+    {{end}}
   </div>
 </div>
 
@@ -137,19 +144,36 @@
   {{end}}
 
   {{if not .Report.HasOutcomes}}
-  <div class="alert-info" role="status" data-testid="report-no-outcomes">
-    <div class="alert-inline-row">
-      <div class="alert-inline-main">
-        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5"/>
-          <path d="M10 9v4.5"/>
-          <path d="M10 6.5h.01"/>
-        </svg>
-        <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
+    {{if .DemoMode}}
+    <section class="card card-compact demo-advance-card" role="status" data-testid="report-demo-advance">
+      <div class="demo-advance-row">
+        <div class="demo-advance-copy">
+          <div class="demo-advance-title">Загружен День 1 — активные назначения в очереди сформированы</div>
+          <p class="demo-advance-desc">Нажмите кнопку, чтобы прокрутить 7 дней пилота: система учтёт ваши отметки, добавит контакты команды за неделю и покажет фактический эффект в рублях.</p>
+        </div>
+        <form method="post" action="/demo/advance" class="demo-advance-form">
+          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+          <button type="submit" class="btn btn-primary btn-wrap" data-testid="demo-advance-btn">
+            Прокрутить 7 дней (День 8) и рассчитать отчёт
+          </button>
+        </form>
       </div>
-      <a class="btn btn-sm" href="/import">Перейти к импорту →</a>
+    </section>
+    {{else}}
+    <div class="alert-info" role="status" data-testid="report-no-outcomes">
+      <div class="alert-inline-row">
+        <div class="alert-inline-main">
+          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5"/>
+            <path d="M10 9v4.5"/>
+            <path d="M10 6.5h.01"/>
+          </svg>
+          <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
+        </div>
+        <a class="btn btn-sm" href="/import">Перейти к импорту →</a>
+      </div>
     </div>
-  </div>
+    {{end}}
   {{end}}
 
   {{if .NoControlMode}}
@@ -157,7 +181,11 @@
     <div class="report-takeaway-label">Итоги периода</div>
     <p class="report-takeaway-text">
       {{if not .Report.HasOutcomes}}
-      Первый снимок загружен, но исходов продления или ухода ещё нет. Загрузите следующий снимок, чтобы увидеть итоги продлений.
+        {{if .DemoMode}}
+        Загружен День 1 — исходы появятся сразу после прокрутки 7 дней пилота выше.
+        {{else}}
+        Первый снимок загружен, но исходов продления или ухода ещё нет. Загрузите следующий снимок, чтобы увидеть итоги продлений.
+        {{end}}
       {{else}}
       В рабочей группе продлили <strong>{{.Report.Work.Renewed}}</strong> из <strong>{{.Report.Work.CustomersResolved}}</strong> клиентов с исходом на сумму <strong>{{formatMoney .Report.Work.RenewedRevenueMinor "RUB"}}</strong>.
       {{end}}
@@ -200,7 +228,11 @@
     <div class="report-takeaway-label">Что показывает сравнение</div>
     <p class="report-takeaway-text">
       {{if not .Report.HasOutcomes}}
-      Первый снимок загружен, но исходов продления или ухода ещё нет. Загрузите следующий снимок, чтобы увидеть разницу между рабочей и контрольной группами.
+        {{if .DemoMode}}
+        Загружен День 1 — исходы появятся сразу после прокрутки 7 дней пилота выше.
+        {{else}}
+        Первый снимок загружен, но исходов продления или ухода ещё нет. Загрузите следующий снимок, чтобы увидеть разницу между рабочей и контрольной группами.
+        {{end}}
       {{else if .HasResolvedDelta}}
         {{if gt .DeltaResolvedPP 0.05}}
         В рабочей группе доля продлений среди клиентов с исходом сейчас <strong>выше, чем в контрольной</strong> (точные значения — в карточках ниже).

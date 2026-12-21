@@ -13,9 +13,9 @@
       </a>
 
       <nav class="landing-nav" aria-label="Навигация по странице">
-        <a class="landing-nav-link" href="#advantages">Преимущества</a>
-        <a class="landing-nav-link" href="#how-it-works">Сценарий</a>
-        <a class="landing-nav-link" href="#feedback">Обратная связь</a>
+        <a class="landing-nav-link" href="#how-it-works">Как работает</a>
+        <a class="landing-nav-link" href="#deployment">Подключение</a>
+        <a class="landing-nav-link" href="#feedback">Пилот и связь</a>
         <div class="landing-nav-actions">
           {{if .Authenticated}}
           <a href="/queue" class="btn btn-sm">В очередь</a>
@@ -24,6 +24,8 @@
           {{end}}
           {{if .DemoMode}}
           <button type="submit" form="landing-demo-form" class="btn btn-primary btn-sm">Запустить демо</button>
+          {{else}}
+          <a href="#feedback" class="btn btn-primary btn-sm">Запросить пилот</a>
           {{end}}
         </div>
       </nav>
@@ -33,21 +35,21 @@
   <section class="landing-hero-band" aria-labelledby="landing-hero-title">
     <div class="landing-container landing-hero">
       <div class="landing-hero-copy">
-        <p class="landing-audience">Для хостеров на BILLmanager</p>
+        <p class="landing-audience">Для хостинг-провайдеров · 152-ФЗ</p>
 
         <h1 id="landing-hero-title" class="landing-hero-title">
-          Находите клиентов, которые тихо уйдут в следующем месяце
+          Находите клиентов, которые не&nbsp;продлят услуги в&nbsp;следующем месяце
         </h1>
 
         <p class="landing-hero-lead">
-          Загружаете CSV из биллинга — за 5 минут получаете очередь клиентов с оценкой потерь в рублях, причиной риска и честным сравнением с контрольной группой. Данные не покидают ваш сервер.
+          Работает с CSV-выгрузками из BILLmanager и других биллингов — формат колонок проверяем на вашем обезличенном файле до старта. За 5 минут строит очередь приоритетов в рублях с причиной риска и контрольной группой для замера эффекта.
         </p>
 
         {{if .DemoMode}}
         <form id="landing-demo-form" method="post" action="/demo/start" class="landing-demo-form">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="landing-mode-picker">
-            <span class="landing-mode-label">Режим распределения очереди</span>
+            <span class="landing-mode-label">Интерактивная песочница без регистрации — режим очереди</span>
             <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Режим распределения очереди">
               <label class="ant-segmented-option">
                 <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="landing-mode-ab">
@@ -67,24 +69,16 @@
                 <path d="m11 5 5 5-5 5"/>
               </svg>
             </button>
-            <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает за 60 сек</a>
+            <a href="#feedback" class="btn btn-lg landing-secondary-btn">Запросить расчёт / пилот</a>
           </div>
         </form>
-        {{else}}
-        <div class="landing-hero-actions">
-          {{if .Authenticated}}
-          <a href="/queue" class="btn btn-primary btn-lg landing-cta-btn">Перейти в рабочую очередь</a>
-          {{end}}
-          <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает за 60 сек</a>
-        </div>
-        {{end}}
 
-        <ul class="landing-trust-row" aria-label="Как устроен запуск">
+        <ul class="landing-trust-row" aria-label="Условия песочницы и боевого запуска">
           <li>
             <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 10.5 8.5 14 15 6.5"/>
             </svg>
-            <span>Без регистрации</span>
+            <span>Песочница без регистрации</span>
           </li>
           <li>
             <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -92,13 +86,51 @@
             </svg>
             <span>{{.Preview.AccountsTotal}} тестовых клиентов уже загружены</span>
           </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 10.5 8.5 14 15 6.5"/>
+            </svg>
+            <span>Боевая версия — по договору под вашу компанию</span>
+          </li>
         </ul>
+        {{else}}
+        <div class="landing-hero-actions">
+          {{if .Authenticated}}
+          <a href="/queue" class="btn btn-primary btn-lg landing-cta-btn">Перейти в рабочую очередь</a>
+          <a href="#feedback" class="btn btn-lg landing-secondary-btn">Запросить расчёт / пилот</a>
+          {{else}}
+          <a href="#feedback" class="btn btn-primary btn-lg landing-cta-btn">
+            <span>Запросить расчёт / пилот</span>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 10h12"/>
+              <path d="m11 5 5 5-5 5"/>
+            </svg>
+          </a>
+          <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает</a>
+          {{end}}
+        </div>
+
+        <ul class="landing-trust-row" aria-label="Условия подключения">
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 10.5 8.5 14 15 6.5"/>
+            </svg>
+            <span>Проверка формата CSV до старта</span>
+          </li>
+          <li>
+            <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 10.5 8.5 14 15 6.5"/>
+            </svg>
+            <span>Выделенный сервер в РФ или on-prem (152-ФЗ)</span>
+          </li>
+        </ul>
+        {{end}}
       </div>
 
-      <div class="preview-window" aria-label="Предпросмотр очереди приоритетов NoRisk на демо-данных">
+      <div class="preview-window" aria-label="Пример очереди приоритетов NoRisk на синтетических данных">
         <div class="preview-window-chrome">
-          <span class="preview-chrome-label">Очередь приоритетов</span>
-          <span class="preview-chrome-meta">День 1, {{.Preview.AccountsTotal}} клиентов</span>
+          <span class="preview-chrome-label">{{if .DemoMode}}Очередь приоритетов · песочница{{else}}Очередь приоритетов · пример экрана{{end}}</span>
+          <span class="preview-chrome-meta">Синтетическая база · {{.Preview.AccountsTotal}} клиентов</span>
         </div>
 
         <div class="preview-kpi-strip" aria-label="Сводка снимка">
@@ -144,7 +176,7 @@
         </div>
 
         <div class="preview-window-foot">
-          <span>Сортировка по ожидаемым потерям</span>
+          <span>Синтетические данные — без сбора чужих ПДн</span>
           <span class="preview-foot-split">70% рабочая / 30% контроль</span>
         </div>
       </div>
@@ -157,21 +189,21 @@
         <article class="landing-proof-item">
           <h2>Потери в рублях</h2>
           <p>
-            Очередь сортируется по сумме ближайшего платежа с учётом баланса. Если данных не хватает — клиент честно помечается «без оценки», без выдуманных нулей.
+            Очередь сортируется по сумме ближайшего платежа с учётом баланса. Если обязательных данных в выгрузке не хватает — клиент честно помечается «без оценки», без подстановки нулей.
           </p>
         </article>
 
         <article class="landing-proof-item">
           <h2>Честный контроль 70/30</h2>
           <p>
-            Часть клиентов замораживается в контрольной группе на окно наблюдения. Отчёт сравнивает всю рабочую группу с контролем и предупреждает при малой выборке.
+            Долю клиентов можно заморозить в контрольной группе на окно наблюдения или отправить всю базу в работу (100/0). Отчёт сравнивает всю рабочую группу с контролем и предупреждает при малой выборке.
           </p>
         </article>
 
         <article class="landing-proof-item">
-          <h2>Данные остаются у вас</h2>
+          <h2>Совместимость и 152-ФЗ</h2>
           <p>
-            Ставится на ваш сервер рядом с биллингом: база клиентов не передаётся в чужие облака и остаётся в вашем контуре.
+            Работает с CSV-выгрузками из BILLmanager и других биллингов; формат колонок проверяем на вашем обезличенном файле до старта. Боевой стенд разворачивается изолированно в РФ или полностью в вашем контуре.
           </p>
         </article>
       </div>
@@ -181,8 +213,10 @@
   <section id="how-it-works" class="landing-timeline-band" aria-labelledby="landing-steps-title">
     <div class="landing-container">
       <div class="landing-section-head">
-        <h2 id="landing-steps-title">Что вы увидите за 60 секунд в демо</h2>
-        <p class="landing-section-lead">Реальный рабочий цикл оператора поддержки или аккаунт-менеджера на синтетических данных.</p>
+        <h2 id="landing-steps-title">Как устроен рабочий цикл</h2>
+        <p class="landing-section-lead">
+          Один процесс для ежедневной работы команды удержания: от загрузки выгрузки до отчёта по продлённым рублям.{{if .DemoMode}} В песочнице в 1 клик попадаете в горячую очередь Дня 1, а в Отчёте одной кнопкой прокручиваете 7 дней пилота и сразу видите эффект в рублях.{{end}}
+        </p>
       </div>
 
       <ol class="landing-timeline">
@@ -198,28 +232,117 @@
           <span class="landing-timeline-marker" aria-hidden="true">2</span>
           <div class="landing-timeline-content">
             <h3>Карточка клиента и черновик</h3>
-            <p>Разбор услуг под риском, история событий и готовый черновик письма для копирования — без автоматической спам-рассылки.</p>
+            <p>Разбор услуг под риском, история событий и готовый черновик письма для оператора — вы контролируете каждое обращение, без автоматической спам-рассылки.</p>
           </div>
         </li>
 
         <li class="landing-timeline-step">
           <span class="landing-timeline-marker" aria-hidden="true">3</span>
           <div class="landing-timeline-content">
-            <h3>Отчёт за период</h3>
-            <p>Сравнение фактических продлений в рабочей и контрольной группах по уникальным клиентам с явным предупреждением при малой выборке.</p>
+            <h3>Отчёт по продлениям</h3>
+            <p>Фактические продления и удержанная выручка по уникальным клиентам: сравнение рабочей группы с контрольной и явное предупреждение при малой выборке.</p>
           </div>
         </li>
       </ol>
 
-      <div class="landing-cli-box" aria-label="Проверка на истории до пилота">
-        <div class="landing-cli-head">
-          <span class="landing-cli-title">Проверка на истории до пилота</span>
-          <span class="landing-cli-meta">CLI, офлайн</span>
+      <div class="landing-sandbox-note">
+        <div class="landing-sandbox-note-text">
+          {{if .DemoMode}}
+          <strong>Интерактивная песочница без регистрации</strong>
+          <span>Открытый стенд работает на синтетических данных, чтобы не собирать чужие ПДн. Боевая версия подключается под вашу компанию на реальных выгрузках.</span>
+          {{else}}
+          <strong>Старт без передачи персональных данных</strong>
+          <span>До запуска пилота проверяем формат колонок и считаем потенциал удержания на обезличенных выгрузках — без ФИО, телефонов и email.</span>
+          {{end}}
         </div>
-        <pre class="landing-cli-cmd"><code><span class="landing-cli-prompt">$</span> norisk backtest --snapshots=oct.csv:2026-10-01,nov.csv:2026-11-01</code></pre>
-        <p class="landing-cli-caption">
-          За 5 минут на 2+ прошлых выгрузках CSV покажет, оказываются ли реально ушедшие клиенты наверху списка — ещё до подключения поддержки.
+        <a href="#deployment" class="landing-sandbox-note-link">Как подключаем в прод →</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="deployment" class="landing-deploy-band" aria-labelledby="landing-deployment-title">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-deployment-title">Как подключаем в прод</h2>
+        <p class="landing-section-lead">
+          Продукт подключается коммерчески по договору: сначала проверяем пользу на вашей истории, затем проводим 30-дневный пилот и запускаем постоянный контур.
         </p>
+      </div>
+
+      <ol class="landing-deploy-stages">
+        <li class="landing-deploy-stage">
+          <span class="landing-stage-num">Шаг 1</span>
+          <h3>Бесплатный расчёт на истории</h3>
+          <p>
+            Вы присылаете обезличенные CSV за 3–6 месяцев (без ФИО и контактов). Мы проверяем формат колонок вашего биллинга и за 5 минут делаем ретроспективный расчёт на истории, чтобы показать, сколько денег было в зоне риска и какой эффект дал бы отбор.
+          </p>
+        </li>
+
+        <li class="landing-deploy-stage">
+          <span class="landing-stage-num">Шаг 2</span>
+          <h3>30-дневный боевой пилот</h3>
+          <p>
+            Запускаем инструмент на реальных данных со сплитом <code>70/30</code> (или в режиме <code>100/0</code>, если вся база идёт в работу) и по итогам окна наблюдения фиксируем результат в деньгах.
+          </p>
+        </li>
+      </ol>
+
+      <div class="landing-deploy-formats-block">
+        <p class="landing-deploy-subhead">Шаг 3 · Два формата боевого подключения по договору</p>
+        <div class="landing-deploy-formats">
+          <article class="landing-deploy-card">
+            <div class="landing-deploy-card-head">
+              <h3>Выделенный сервер под вас (РФ)</h3>
+              <span class="ant-tag ant-tag-neutral">Наше сопровождение</span>
+            </div>
+            <p>
+              Изолированный инстанс и отдельная база только для вашей компании. Разворачиваем, обновляем и обслуживаем мы.
+            </p>
+            <ul class="landing-deploy-list">
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Отдельный контур без смешивания данных с другими провайдерами</span>
+              </li>
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Быстрый запуск без нагрузки на ваших администраторов</span>
+              </li>
+            </ul>
+          </article>
+
+          <article class="landing-deploy-card">
+            <div class="landing-deploy-card-head">
+              <h3>On-prem в вашем контуре (152-ФЗ)</h3>
+              <span class="ant-tag ant-tag-primary">Внутри периметра</span>
+            </div>
+            <p>
+              Установка на ваш Linux-сервер рядом с биллингом. Персональные данные клиентов вообще не покидают ваш периметр.
+            </p>
+            <ul class="landing-deploy-list">
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Полный контроль хранения базы и доступа операторов</span>
+              </li>
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Локальная работа без внешних сетевых запросов</span>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </div>
+
+      <div class="landing-deploy-foot">
+        <p>Условия договора и формат запуска обсуждаем по итогам расчёта на вашей обезличенной выгрузке.</p>
+        <a href="#feedback" class="btn btn-primary">Запросить расчёт на истории</a>
       </div>
     </div>
   </section>
@@ -228,14 +351,14 @@
     <div class="landing-container">
       <div class="landing-feedback-shell">
         <div class="landing-feedback-intro">
-          <h2 id="landing-feedback-title">Обратная связь или тест на ваших выгрузках</h2>
+          <h2 id="landing-feedback-title">Запросить бесплатный расчёт, пилот или оставить отзыв</h2>
           <p class="landing-feedback-lead">
-            Напишите коротко, как устроен ваш процесс удержания, или запросите прогон на обезличенных CSV.
+            Напишите, какой биллинг используете, или поделитесь замечаниями после работы в песочнице. Формат колонок проверим на вашем обезличенном файле до старта.
           </p>
           <ul class="landing-feedback-prompts">
-            <li>Какого поля из вашего биллинга не хватает в очереди?</li>
-            <li>Что неудобно в интерфейсе, формулировках или фильтрах?</li>
-            <li>Хотите прогнать <code>norisk backtest</code> на ваших выгрузках CSV?</li>
+            <li>Хочу сделать бесплатный расчёт на обезличенных CSV за 3–6 месяцев</li>
+            <li>Хочу обсудить 30-дневный пилот (выделенный сервер в РФ или on-prem)</li>
+            <li>Нашёл замечание в песочнице или не хватает поля из нашего биллинга</li>
           </ul>
           {{if .FeedbackURL}}
           <a href="{{.FeedbackURL}}" target="_blank" rel="noopener noreferrer" class="btn landing-external-btn">Внешняя форма опроса</a>
@@ -245,6 +368,8 @@
         <div class="landing-feedback-form-wrap">
           <form method="post" action="/feedback"
                 hx-post="/feedback" hx-target="#feedback-result" hx-swap="outerHTML"
+                hx-disabled-elt="find button[type='submit']"
+                aria-labelledby="landing-feedback-title"
                 class="stack" data-testid="feedback-form">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
             <input type="hidden" name="source_page" value="landing">
@@ -256,16 +381,19 @@
 
             <div class="field">
               <label for="role_or_contact">Роль или контакт (необязательно)</label>
-              <input id="role_or_contact" name="role_or_contact" type="text" maxlength="160" value="{{.RoleInput}}" placeholder="Техдиректор, @telegram или email">
+              <input id="role_or_contact" name="role_or_contact" type="text" maxlength="160" value="{{.RoleInput}}" placeholder="Техдиректор, @telegram или рабочий email">
             </div>
 
             <div class="field">
               <label for="message">Сообщение</label>
-              <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required placeholder="Что полезно, а что неудобно в демо или метриках?">{{.MessageInput}}</textarea>
+              <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required placeholder="Например: используем BILLmanager, хотим прогнать обезличенные CSV за 4 месяца или обсудить пилот">{{.MessageInput}}</textarea>
             </div>
 
             <div class="landing-feedback-submit">
-              <button type="submit" class="btn btn-primary" data-testid="feedback-submit-btn">Отправить отзыв</button>
+              <button type="submit" class="btn btn-primary" data-testid="feedback-submit-btn">
+                <span class="spinner htmx-indicator" aria-hidden="true"></span>
+                <span>Отправить отзыв или запрос</span>
+              </button>
               <span class="landing-privacy-note">Сохраняется только в базе этого стенда, без передачи третьим лицам.</span>
             </div>
           </form>
@@ -278,7 +406,7 @@
 
   <footer class="landing-footer">
     <div class="landing-container landing-footer-inner">
-      <span>NoRisk — анализ рисков оттока для хостинг-провайдеров</span>
+      <span>NoRisk — контроль рисков оттока для хостинг-провайдеров (152-ФЗ)</span>
     </div>
   </footer>
 </div>

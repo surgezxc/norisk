@@ -5,7 +5,13 @@
       <h1>Импорт снимка</h1>
       <p class="page-subtitle">
         {{if .DemoMode}}
-        Пройдите полный цикл удержания на тестовых снимках: расчёт риска, распределение очереди, фиксация контактов и оценка продлений.
+          {{if ge .DemoStage 2}}
+          Загружены 2 снимка за 7 дней (День 1 и День 8): отчёт по продлениям рассчитан.
+          {{else if eq .DemoStage 1}}
+          В песочнице загружен День 1: очередь приоритетов готова к работе. Чтобы увидеть итоги недели, перейдите в Отчёт и нажмите «Прокрутить 7 дней».
+          {{else}}
+          Загрузите стартовый снимок Дня 1, чтобы посмотреть очередь приоритетов, карточки клиентов и затем рассчитать отчёт за 7 дней.
+          {{end}}
         {{else}}
         Загрузите выгрузку клиентов и услуг из BILLmanager или CSV для расчёта риска оттока и фиксации событий продления.
         {{end}}
@@ -141,98 +147,94 @@
 
 {{define "demo_card"}}
 <section id="demo-card" class="card card-compact"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
-  <ol class="ant-steps" aria-label="Маршрут демо-сценария">
-    <li class="ant-step{{if ge .DemoStage 1}} is-done{{else}} is-current{{end}}">
-      <span class="ant-step-icon" aria-hidden="true">
-        {{if ge .DemoStage 1}}
-        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
-        {{else}}1{{end}}
-      </span>
-      <div class="ant-step-content">
-        <div class="ant-step-title">День 1 · Срез 1</div>
-        <p class="ant-step-desc">Расчёт риска и распределение очереди.</p>
-      </div>
-    </li>
-    <li class="ant-step{{if gt .DemoActionsCount 0}} is-done{{else if eq .DemoStage 1}} is-current{{end}}">
-      <span class="ant-step-icon" aria-hidden="true">
-        {{if gt .DemoActionsCount 0}}
-        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
-        {{else}}2{{end}}
-      </span>
-      <div class="ant-step-content">
-        <div class="ant-step-title">Очередь</div>
-        <p class="ant-step-desc">В <a href="/queue">Очереди</a> отметьте «Связались» или «Пропустить»{{if gt .DemoActionsCount 0}} ({{.DemoActionsCount}}){{end}}.</p>
-      </div>
-    </li>
-    <li class="ant-step{{if ge .DemoStage 2}} is-done{{else if and (eq .DemoStage 1) (gt .DemoActionsCount 0)}} is-current{{end}}">
-      <span class="ant-step-icon" aria-hidden="true">
-        {{if ge .DemoStage 2}}
-        <svg class="icon icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-6.5"/></svg>
-        {{else}}3{{end}}
-      </span>
-      <div class="ant-step-content">
-        <div class="ant-step-title">День 8 · Срез 2</div>
-        <p class="ant-step-desc">Сравнение услуг: продления и уходы.</p>
-      </div>
-    </li>
-    <li class="ant-step{{if ge .DemoStage 2}} is-current{{end}}">
-      <span class="ant-step-icon" aria-hidden="true">4</span>
-      <div class="ant-step-content">
-        <div class="ant-step-title">Отчёт</div>
-        <p class="ant-step-desc">В <a href="/report">Отчёте</a> посмотрите итоги продлений и удержания.</p>
-      </div>
-    </li>
-  </ol>
+  <div class="demo-status-box" role="status" data-testid="demo-sandbox-status">
+    {{if ge .DemoStage 2}}
+    <div class="demo-status-title">
+      <span class="ant-status-dot ant-status-dot-success">Загружены 2 снимка за 7 дней (День 1 и День 8): отчёт по продлениям рассчитан</span>
+    </div>
+    <p class="demo-status-desc">
+      {{if eq .ActiveControlPercent 0}}
+      В рабочей очереди сейчас <strong>{{.DemoWorkCount}}</strong> клиентов (режим 100/0 без контрольной группы). Отчёт по продлениям уже рассчитан.
+      {{else}}
+      В рабочей очереди сейчас <strong>{{.DemoWorkCount}}</strong> клиентов, в контрольной группе — <strong>{{.DemoControlCount}}</strong> (режим {{sub 100 .ActiveControlPercent}}/{{.ActiveControlPercent}}). Отчёт по продлениям уже рассчитан.
+      {{end}}
+    </p>
+    {{else if eq .DemoStage 1}}
+    <div class="demo-status-title">
+      <span class="ant-status-dot ant-status-dot-processing">В песочнице загружен День 1: очередь приоритетов готова к работе</span>
+    </div>
+    <p class="demo-status-desc">
+      {{if eq .ActiveControlPercent 0}}
+      В рабочей очереди сейчас <strong>{{.DemoWorkCount}}</strong> клиентов (режим 100/0 без контрольной группы). Чтобы увидеть итоги недели, перейдите в Отчёт и нажмите «Прокрутить 7 дней».
+      {{else}}
+      В рабочей очереди сейчас <strong>{{.DemoWorkCount}}</strong> клиентов, в контрольной группе — <strong>{{.DemoControlCount}}</strong> (режим {{sub 100 .ActiveControlPercent}}/{{.ActiveControlPercent}}). Чтобы увидеть итоги недели, перейдите в Отчёт и нажмите «Прокрутить 7 дней».
+      {{end}}
+    </p>
+    {{else}}
+    <div class="demo-status-title">
+      <span class="ant-status-dot ant-status-dot-default">Данные песочницы ещё не загружены</span>
+    </div>
+    <p class="demo-status-desc">Нажмите «Загрузить День 1», чтобы загрузить стартовый снимок песочницы.</p>
+    {{end}}
+  </div>
 
   <div class="demo-policy-note" role="status" data-testid="demo-upload-disabled">
     <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <rect x="4" y="9" width="12" height="8" rx="2"/>
       <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
     </svg>
-    <span>152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена. Используйте встроенные тестовые снимки ниже.</span>
+    <div class="demo-policy-copy">
+      <strong>Как это работает в боевой версии</strong>
+      <p>Загрузка реальных CSV из BILLmanager или другого биллинга отключена в публичной песочнице ради 152-ФЗ. В боевой версии вы загружаете регулярные срезы, система сама сравнивает их и считает эффект в рублях.</p>
+      {{if .PublicLanding}}
+      <a class="demo-feedback-link" href="/landing#feedback" data-testid="demo-request-csv-link">Запросить расчёт на своих CSV →</a>
+      {{end}}
+    </div>
   </div>
 
   <div class="demo-controls-bar" data-testid="demo-controls">
-    <div class="actions-row demo-actions-grid">
-      <form id="demo-step1-form" method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML" class="demo-step1-form">
-        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        <input type="hidden" name="step" value="1">
-        <div class="demo-mode-field">
-          <span class="field-label">Распределение очереди для Дня 1</span>
-          <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Распределение очереди">
-            <label class="ant-segmented-option">
-              <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="demo-mode-ab">
-              <span>С контрольной группой ({{sub 100 .DefaultControlPercent}}/{{.DefaultControlPercent}})</span>
-            </label>
-            <label class="ant-segmented-option">
-              <input type="radio" name="queue_mode" value="all_work"{{if eq .SelectedQueueMode "all_work"}} checked{{end}} data-testid="demo-mode-all-work">
-              <span>Все в работу (без контроля)</span>
-            </label>
-          </div>
-          <span class="field-hint">Применяется при загрузке снимка 1 или сбросе демо.</span>
+    <form id="demo-control-form" method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML" class="demo-control-form">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <input type="hidden" name="step" value="1">
+      <div class="demo-mode-field">
+        <span class="field-label">Режим распределения очереди</span>
+        <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Распределение очереди">
+          <label class="ant-segmented-option">
+            <input type="radio" name="queue_mode" value="ab_70_30"{{if eq .SelectedQueueMode "ab_70_30"}} checked{{end}} data-testid="demo-mode-ab">
+            <span>С контрольной группой ({{sub 100 .DefaultControlPercent}}/{{.DefaultControlPercent}})</span>
+          </label>
+          <label class="ant-segmented-option">
+            <input type="radio" name="queue_mode" value="all_work"{{if eq .SelectedQueueMode "all_work"}} checked{{end}} data-testid="demo-mode-all-work">
+            <span>Все в работу (без контроля)</span>
+          </label>
         </div>
-        <button type="submit" class="btn{{if eq .DemoStage 0}} btn-primary{{end}}" data-testid="demo-load-step-1">
-          <span class="spinner htmx-indicator" aria-hidden="true"></span>
-          <span>1. Загрузить демо-снимок 1 (День 1)</span>
-        </button>
-      </form>
+        <span class="field-hint">Применяется при сбросе или загрузке песочницы.</span>
+      </div>
 
-      <form method="post" action="/demo/load" hx-post="/demo/load" hx-target="#import-result" hx-swap="outerHTML">
-        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-        <input type="hidden" name="step" value="2">
-        <button type="submit" class="btn{{if eq .DemoStage 1}} btn-primary{{end}}" data-testid="demo-load-step-2">
+      <div class="actions-row">
+        {{if ge .DemoStage 2}}
+        <a class="btn btn-primary" href="/report" data-testid="demo-go-report">Открыть отчёт</a>
+        <a class="btn" href="/queue" data-testid="demo-go-queue">Перейти в очередь</a>
+        {{else if eq .DemoStage 1}}
+        <a class="btn btn-primary" href="/queue" data-testid="demo-go-queue">Перейти в очередь</a>
+        <a class="btn" href="/report" data-testid="demo-go-report">Открыть отчёт</a>
+        {{else}}
+        <button type="submit" class="btn btn-primary" data-testid="demo-load-all">
           <span class="spinner htmx-indicator" aria-hidden="true"></span>
-          <span>2. Загрузить демо-снимок 2 (День 8)</span>
+          <span>Загрузить День 1</span>
         </button>
-      </form>
-    </div>
+        {{end}}
+      </div>
+    </form>
 
+    {{if gt .DemoStage 0}}
     <div class="demo-reset-slot">
-      <button type="submit" form="demo-step1-form" formaction="/demo/reset" hx-post="/demo/reset" hx-include="#demo-step1-form" hx-target="#import-result" hx-swap="outerHTML" class="btn btn-danger-outline" data-testid="demo-reset">
+      <button type="submit" form="demo-control-form" formaction="/demo/reset" hx-post="/demo/reset" hx-include="#demo-control-form" hx-target="#import-result" hx-swap="outerHTML" class="btn btn-danger-outline" data-testid="demo-reset">
         <span class="spinner htmx-indicator" aria-hidden="true"></span>
-        <span>Сбросить демо</span>
+        <span>{{if .DemoAutoSeed}}Сбросить к Дню 1{{else}}Сбросить песочницу{{end}}</span>
       </button>
     </div>
+    {{end}}
   </div>
 </section>
 {{end}}
@@ -335,6 +337,12 @@
       </svg>
       <span>{{.Message}}</span>
     </div>
+    {{if .ShowDemoLinks}}
+    <div class="actions-row mt-sm">
+      <a class="btn btn-primary btn-sm" href="/queue" data-testid="import-go-queue">Перейти в очередь →</a>
+      <a class="btn btn-sm" href="/report" data-testid="import-go-report">Открыть отчёт →</a>
+    </div>
+    {{end}}
   </section>
   {{- end -}}
 </div>
@@ -393,7 +401,7 @@
     </div>
     <div class="empty-state-title">Загруженных снимков пока нет</div>
     <p class="empty-state-desc">
-      {{if .DemoMode}}Нажмите «1. Загрузить демо-снимок 1 (День 1)» выше, чтобы сформировать первую очередь приоритетов.{{else}}Загрузите первую CSV-выгрузку из биллинга или скачайте шаблон CSV для проверки формата колонок.{{end}}
+      {{if .DemoMode}}Нажмите «Загрузить День 1» выше, чтобы загрузить стартовый снимок песочницы.{{else}}Загрузите первую CSV-выгрузку из биллинга или скачайте шаблон CSV для проверки формата колонок.{{end}}
     </p>
   </div>
   {{end}}

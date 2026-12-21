@@ -279,8 +279,8 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 			t.Fatalf("POST /customers/1/actions >64KiB status = %d, want 413", bigRec.Code)
 		}
 
-		// In normal mode (DemoMode=false), /demo/load and /demo/reset return 403 WITHOUT reading body.
-		for _, path := range []string{"/demo/load", "/demo/reset"} {
+		// In normal mode (DemoMode=false), /demo/load, /demo/advance and /demo/reset return 403 WITHOUT reading body.
+		for _, path := range []string{"/demo/load", "/demo/advance", "/demo/reset"} {
 			req := httptest.NewRequest(http.MethodPost, "http://example.local"+path, failOnReadReader{t: t})
 			req.Header.Set("Content-Type", "multipart/form-data; boundary=----norisk")
 			req.Header.Set("Origin", "http://example.local")

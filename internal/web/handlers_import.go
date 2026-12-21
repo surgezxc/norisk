@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"norisk/internal/cohort"
 	"norisk/internal/domain"
 	"norisk/internal/ingest"
 	"norisk/internal/storage"
@@ -52,6 +53,7 @@ type importResultView struct {
 	Errors             []domain.FieldError
 	Message            string
 	NextStepHint       string
+	ShowDemoLinks      bool
 }
 
 type importPageData struct {
@@ -59,8 +61,11 @@ type importPageData struct {
 	ImportResult          importResultView
 	Runs                  []scoreRunRow
 	OOB                   bool
+	DemoAutoSeed          bool
 	DemoStage             int // 0: no completed runs, 1: snapshot 1 loaded, 2: snapshot 2+ loaded
 	DemoActionsCount      int
+	DemoWorkCount         int
+	DemoControlCount      int
 	ActiveControlPercent  int
 	DefaultControlPercent int
 	SelectedQueueMode     string
@@ -78,29 +83,22 @@ func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
 
 	var resView importResultView
 	if r.URL.Query().Get("reset") == "1" {
-		msg := "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново."
+		msg := "Данные песочницы очищены. Нажмите «Загрузить День 1», чтобы загрузить стартовый снимок."
+		showLinks := false
 		if s.cfg.DemoAutoSeed {
-			msg = "Демо-данные сброшены к Дню 1 (снимок 1 автоматически восстановлен)."
+			msg = "Песочница сброшена к исходным данным (День 1)."
+			showLinks = true
 		}
 		resView = importResultView{
-			Kind:    "info",
-			Message: msg,
+			Kind:          "info",
+			Message:       msg,
+			ShowDemoLinks: showLinks,
 		}
 	}
 
-	demoStage, demoActions := s.loadDemoProgress(r.Context())
 	activePct := s.activeControlPercent(r.Context())
-	s.renderPage(w, http.StatusOK, "import.html", importPageData{
-		basePageData:          s.baseData(sess, "Импорт", "import"),
-		ImportResult:          resView,
-		Runs:                  runs,
-		DemoStage:             demoStage,
-		DemoActionsCount:      demoActions,
-		ActiveControlPercent:  activePct,
-		DefaultControlPercent: s.defaultControlPercent(),
-		SelectedQueueMode:     queueModeFromControlPercent(activePct),
-		HasActiveAssignments:  s.hasActiveAssignments(r.Context()),
-	})
+	data := s.buildImportPageData(r.Context(), sess, resView, runs, false, queueModeFromControlPercent(activePct))
+	s.renderPage(w, http.StatusOK, "import.html", data)
 }
 
 func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
@@ -303,15 +301,8 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	step := strings.TrimSpace(r.FormValue("step"))
-	var (
-		assetPath   string
-		asOf        time.Time
-		overridePct *int
-	)
-	switch step {
-	case "1":
-		assetPath = "demo/snapshot_1.csv"
-		asOf = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var overridePct *int
+	if step == "" || step == "all" || step == "1" {
 		if rawMode := strings.TrimSpace(r.FormValue("queue_mode")); rawMode != "" {
 			parsedPct, modeOK := s.parseQueueMode(rawMode)
 			if !modeOK {
@@ -323,15 +314,81 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 			}
 			overridePct = &parsedPct
 		}
+	}
+
+	switch step {
+	case "", "all":
+		s.demoSeedMu.Lock()
+		defer s.demoSeedMu.Unlock()
+
+		desiredPct := s.activeControlPercent(r.Context())
+		if overridePct != nil {
+			desiredPct = *overridePct
+		}
+
+		var existingRuns int
+		if qErr := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs`).Scan(&existingRuns); qErr != nil {
+			s.logger.Error("check existing demo runs failed", "err", qErr)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		if existingRuns > 0 {
+			if rErr := s.resetDemoTablesWithControlTx(r.Context(), &desiredPct); rErr != nil {
+				s.logger.Error("reset demo before full reload failed", "err", rErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if s.pendingStore != nil {
+				s.pendingStore.Clear()
+			}
+		} else {
+			if sErr := storage.SetControlPercent(r.Context(), s.db, desiredPct); sErr != nil {
+				s.logger.Error("save demo control_percent failed", "err", sErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+		}
+
+		res1, res2, err := s.importDemoBothSnapshots(r.Context(), sess.ID, &desiredPct)
+		if err != nil {
+			s.handleImportResult(w, r, sess, domain.RunSourceDemo, res2, err, "")
+			return
+		}
+		res2.AssignedWork += res1.AssignedWork
+		res2.AssignedControl += res1.AssignedControl
+		res2.AssignedVIP += res1.AssignedVIP
+
+		hint := "Песочница готова: загружены День 1 и День 8. Откройте Очередь для работы с карточками или Отчёт для оценки продлений."
+		if desiredPct == 0 {
+			hint = "Песочница готова (режим: все в работу). Загружены День 1 и День 8 — откройте Очередь или Отчёт."
+		}
+		s.handleImportResult(w, r, sess, domain.RunSourceDemo, res2, nil, hint)
+		return
+	case "advance":
+		s.handleDemoAdvanceLocked(w, r, sess, "/report")
+		return
+	case "1":
+		// Supported for Day 1 load and incremental step-by-step API compatibility.
 	case "2":
-		assetPath = "demo/snapshot_2.csv"
-		asOf = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+		if strings.TrimSpace(r.FormValue("seed_actions")) == "1" {
+			target := safeDemoRedirect(r.FormValue("redirect"), "/report")
+			s.handleDemoAdvanceLocked(w, r, sess, target)
+			return
+		}
+		// Supported for incremental step-by-step API compatibility and unit tests (no extra seeded actions).
 	default:
 		s.renderImportOutcome(w, r, sess, http.StatusBadRequest, importResultView{
 			Kind:    "error",
-			Message: "Некорректный шаг демо (ожидается шаг 1 или шаг 2).",
+			Message: "Некорректный шаг демо.",
 		})
 		return
+	}
+
+	assetPath := "demo/snapshot_1.csv"
+	asOf := demoSnap1AsOf
+	if step == "2" {
+		assetPath = "demo/snapshot_2.csv"
+		asOf = demoSnap2AsOf
 	}
 
 	raw, err := webassets.FS.ReadFile(assetPath)
@@ -379,11 +436,25 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if desiredPct == 0 {
-			hint = "Шаг 1 выполнен (режим: все в работу). Откройте Очередь, обработайте клиентов (отметьте «Связались» или «Пропустить»), затем вернитесь сюда и загрузите Демо-снимок 2."
+			hint = "Шаг 1 выполнен (режим: все в работу). Откройте Очередь для работы с карточками или перейдите в Отчёт и нажмите «Прокрутить 7 дней»."
 		} else {
-			hint = "Шаг 1 выполнен. Откройте Очередь, обработайте клиентов из рабочей группы (отметьте «Связались» или «Пропустить»), затем вернитесь сюда и загрузите Демо-снимок 2."
+			hint = "Шаг 1 выполнен. Откройте Очередь, отметьте клиентов из рабочей группы, затем перейдите в Отчёт и нажмите «Прокрутить 7 дней»."
 		}
 	} else {
+		_, completed, latestAsOf, qErr := s.demoSnapshotProgress(r.Context())
+		if qErr != nil {
+			s.logger.Error("check demo snapshot progress failed", "err", qErr)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		if completed >= 2 && latestAsOf >= demoLatestAsOfStr {
+			s.renderImportOutcome(w, r, sess, http.StatusOK, importResultView{
+				Kind:          "info",
+				Message:       "Демо-снимок 2 (День 8) уже загружен — данные актуальны.",
+				ShowDemoLinks: true,
+			})
+			return
+		}
 		if s.activeControlPercent(r.Context()) == 0 {
 			hint = "Шаг 2 выполнен. Откройте Отчёт, чтобы посмотреть показатели продлений и удержания."
 		} else {
@@ -404,6 +475,63 @@ func (s *Server) handleDemoLoadPost(w http.ResponseWriter, r *http.Request) {
 		s.recordProductEvent(r, "demo_step2")
 	}
 	s.handleImportResult(w, r, sess, domain.RunSourceDemo, res, err, hint)
+}
+
+func safeDemoRedirect(raw, fallback string) string {
+	switch strings.TrimSpace(raw) {
+	case "/report", "/import", "/queue":
+		return strings.TrimSpace(raw)
+	default:
+		return fallback
+	}
+}
+
+func (s *Server) handleDemoAdvancePost(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.DemoMode {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	sess, _ := SessionFromContext(r.Context())
+
+	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Request Entity Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+
+	target := safeDemoRedirect(r.FormValue("redirect"), "/report")
+	s.handleDemoAdvanceLocked(w, r, sess, target)
+}
+
+func (s *Server) handleDemoAdvanceLocked(w http.ResponseWriter, r *http.Request, sess Session, redirectTarget string) {
+	s.demoSeedMu.Lock()
+	defer s.demoSeedMu.Unlock()
+
+	advanced, res, err := s.advanceDemoToDay8(r.Context(), sess.ID)
+	if err != nil {
+		s.logger.Error("demo advance to day 8 failed", "err", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	if advanced {
+		s.recordProductEvent(r, "demo_step2")
+		s.logger.Info("demo advanced to day 8",
+			"run_id", res.RunID,
+			"renewed", res.RenewedEvents,
+			"churned", res.ChurnedEvents,
+		)
+	}
+
+	if isHTMX(r) {
+		w.Header().Set("HX-Redirect", redirectTarget)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.Redirect(w, r, redirectTarget, http.StatusSeeOther)
 }
 
 func (s *Server) handleDemoResetPost(w http.ResponseWriter, r *http.Request) {
@@ -450,29 +578,38 @@ func (s *Server) handleDemoResetPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Clear pending import snapshots across all active sessions.
-	s.pendingStore.Clear()
+	if s.pendingStore != nil {
+		s.pendingStore.Clear()
+	}
 
-	resetMsg := "Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново."
+	resetMsg := "Данные песочницы очищены. Нажмите «Загрузить День 1», чтобы загрузить стартовый снимок."
+	showLinks := false
 	if s.cfg.DemoAutoSeed {
-		if err := s.importDemoSnapshot1(r.Context(), sess.ID, &desiredPct); err != nil {
-			s.logger.Error("demo reset auto-reseed failed", "err", err)
+		res1, err := s.importDemoSnapshot(r.Context(), "demo/snapshot_1.csv", demoSnap1AsOf, sess.ID, &desiredPct)
+		if err != nil || res1.Status != domain.RunStatusCompleted {
+			s.logger.Error("demo reset auto-reseed failed", "err", err, "status", res1.Status)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
-		resetMsg = "Демо-данные сброшены к Дню 1 (снимок 1 автоматически восстановлен)."
+		resetMsg = "Песочница сброшена к исходным данным (День 1)."
+		showLinks = true
 	}
 
 	s.logger.Info("demo database reset completed")
 
 	if isHTMX(r) {
 		s.renderImportOutcome(w, r, sess, http.StatusOK, importResultView{
-			Kind:    "info",
-			Message: resetMsg,
+			Kind:          "info",
+			Message:       resetMsg,
+			ShowDemoLinks: showLinks,
 		})
 		return
 	}
-	http.Redirect(w, r, "/import?reset=1", http.StatusSeeOther)
+	target := safeDemoRedirect(r.FormValue("redirect"), "/import?reset=1")
+	if target == "/import" {
+		target = "/import?reset=1"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func (s *Server) handleDemoTemplateGet(w http.ResponseWriter, r *http.Request) {
@@ -579,13 +716,43 @@ func completedImportView(res ingest.ImportResult, hint string, noControlMode boo
 	}
 }
 
+func (s *Server) buildImportPageData(
+	ctx context.Context,
+	sess Session,
+	resView importResultView,
+	runs []scoreRunRow,
+	oob bool,
+	selectedMode string,
+) importPageData {
+	demoStage, demoActions, demoWork, demoControl := s.loadDemoStatus(ctx)
+	activePct := s.activeControlPercent(ctx)
+	hasActive := s.hasActiveAssignments(ctx)
+	if selectedMode == "" {
+		selectedMode = queueModeFromControlPercent(activePct)
+	}
+	return importPageData{
+		basePageData:          s.baseData(sess, "Импорт", "import"),
+		ImportResult:          resView,
+		Runs:                  runs,
+		OOB:                   oob,
+		DemoAutoSeed:          s.cfg.DemoAutoSeed,
+		DemoStage:             demoStage,
+		DemoActionsCount:      demoActions,
+		DemoWorkCount:         demoWork,
+		DemoControlCount:      demoControl,
+		ActiveControlPercent:  activePct,
+		DefaultControlPercent: s.defaultControlPercent(),
+		SelectedQueueMode:     selectedMode,
+		HasActiveAssignments:  hasActive,
+	}
+}
+
 func (s *Server) renderImportOutcome(w http.ResponseWriter, r *http.Request, sess Session, status int, resView importResultView) {
 	runs, err := s.loadRecentRuns(r.Context(), recentRunsLimit)
 	if err != nil {
 		s.logger.Error("load recent runs after import failed", "err", err)
 	}
 
-	demoStage, demoActions := s.loadDemoProgress(r.Context())
 	activePct := s.activeControlPercent(r.Context())
 	hasActive := s.hasActiveAssignments(r.Context())
 	selectedMode := queueModeFromControlPercent(activePct)
@@ -596,18 +763,7 @@ func (s *Server) renderImportOutcome(w http.ResponseWriter, r *http.Request, ses
 			}
 		}
 	}
-	data := importPageData{
-		basePageData:          s.baseData(sess, "Импорт", "import"),
-		ImportResult:          resView,
-		Runs:                  runs,
-		OOB:                   isHTMX(r),
-		DemoStage:             demoStage,
-		DemoActionsCount:      demoActions,
-		ActiveControlPercent:  activePct,
-		DefaultControlPercent: s.defaultControlPercent(),
-		SelectedQueueMode:     selectedMode,
-		HasActiveAssignments:  hasActive,
-	}
+	data := s.buildImportPageData(r.Context(), sess, resView, runs, isHTMX(r), selectedMode)
 
 	if isHTMX(r) {
 		s.renderBlock(w, status, "import.html", "import_htmx", data)
@@ -656,26 +812,31 @@ func (s *Server) loadRecentRuns(ctx context.Context, limit int) ([]scoreRunRow, 
 	return out, rows.Err()
 }
 
-func (s *Server) loadDemoProgress(ctx context.Context) (stage int, actions int) {
+func (s *Server) loadDemoStatus(ctx context.Context) (stage int, actions int, workCount int, controlCount int) {
 	if s.db == nil || !s.cfg.DemoMode {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	var completed int
-	var latestAsOf string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(1), COALESCE(MAX(as_of), '')
-		FROM score_runs
-		WHERE status = 'completed'
-	`).Scan(&completed, &latestAsOf)
+	_, completed, latestAsOf, err := s.demoSnapshotProgress(ctx)
 	if err != nil || completed == 0 {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
 	stage = 1
-	if latestAsOf >= "2026-12-08T00:00:00Z" || completed >= 2 {
+	if latestAsOf >= demoLatestAsOfStr || completed >= 2 {
 		stage = 2
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM action_logs`).Scan(&actions)
-	return stage, actions
+	if s.cohortSvc != nil {
+		if qRes, qErr := s.cohortSvc.ListQueue(ctx, cohort.QueueFilter{
+			Tab:          cohort.TabWork,
+			MinLossMinor: s.cfg.MinLossMinor(),
+			Page:         1,
+			PageSize:     1,
+		}); qErr == nil {
+			workCount = qRes.TabCounts.Work
+			controlCount = qRes.TabCounts.Control
+		}
+	}
+	return stage, actions, workCount, controlCount
 }
 
 func parseOptionalAsOf(raw string) (time.Time, error) {

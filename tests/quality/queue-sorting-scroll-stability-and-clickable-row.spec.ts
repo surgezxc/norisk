@@ -35,7 +35,7 @@ test.describe('Стабильность скролла при сортировк
     expect((await startPromise).status()).toBe(303);
     await expect(page).toHaveURL(/\/queue$/);
 
-    // Длинная таблица на 50 строк; страница заметно длиннее окна.
+    // Длинная таблица на 50 строк (1-я страница из 52 на Дне 1); страница заметно длиннее окна.
     const rows = page.locator('#queue-table tbody tr');
     await expect(rows).toHaveCount(50);
     const initialMetrics = await getScrollMetrics(page);

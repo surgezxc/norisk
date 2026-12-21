@@ -29,15 +29,11 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
 
     await expect(page.locator('input[type="file"]')).toHaveCount(0);
     await expect(page.locator('main')).toContainText(
-      '152-ФЗ · Демо-режим: загрузка произвольных CSV с реальными ПДн отключена.',
+      'Загрузка реальных CSV из BILLmanager или другого биллинга отключена в публичной песочнице ради 152-ФЗ.',
     );
-    await expect(
-      page.getByRole('button', { name: '1. Загрузить демо-снимок 1 (День 1)' }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole('button', { name: '2. Загрузить демо-снимок 2 (День 8)' }),
-    ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Сбросить демо' })).toBeVisible();
+    await expect(page.getByTestId('demo-load-step-1')).toHaveCount(0);
+    await expect(page.getByTestId('demo-load-step-2')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Загрузить День 1' })).toBeVisible();
     const templateLink = page.getByRole('link', { name: 'Скачать шаблон CSV' });
     await expect(templateLink).toBeVisible();
     await expect(templateLink).toHaveAttribute('href', '/demo/template.csv');
@@ -53,27 +49,31 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     expect(csvLines.length).toBeGreaterThanOrEqual(2);
     expect(csvLines[1]).toContain('@example.');
 
-    // 4. Нажать «1. Загрузить демо-снимок 1 (День 1)».
-    const load1Promise = page.waitForResponse(
+    // 4. Нажать «Загрузить День 1» — загружается стартовый снимок Дня 1.
+    const loadDay1Promise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/demo/load' && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: '1. Загрузить демо-снимок 1 (День 1)' }).click();
-    expect((await load1Promise).status()).toBe(200);
+    await page.getByRole('button', { name: 'Загрузить День 1' }).click();
+    expect((await loadDay1Promise).status()).toBe(200);
 
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('01.12.2026');
     await expect(importResult).toContainText('Клиентов: 170 (оценено: 165, без оценки: 5)');
     await expect(importResult).toContainText('Новые назначения: рабочая группа — 52, контрольная группа — 22');
-    await expect(importResult).toContainText('События за период: продлено — 0, ушло — 0');
 
-    const historyRow = page
+    await expect(page.getByTestId('demo-sandbox-status')).toContainText(
+      'В песочнице загружен День 1: очередь приоритетов готова к работе',
+    );
+    await expect(page.getByTestId('demo-reset')).toBeVisible();
+
+    const historyRows = page
       .getByRole('region', { name: 'История последних прогонов импорта' })
-      .locator('tbody tr')
-      .first();
-    await expect(historyRow).toContainText('Демо');
-    await expect(historyRow).toContainText('Завершён');
+      .locator('tbody tr');
+    await expect(historyRows).toHaveCount(1);
+    await expect(historyRows.first()).toContainText('Демо');
+    await expect(historyRows.first()).toContainText('Завершён');
 
-    // 5. Перейти по «Перейти в очередь →», проверить вкладку «Низкий риск (< 70)», пропустить demo_002 и отметить contacted для demo_001.
+    // 5. Перейти по «Перейти в очередь →», проверить вкладки Дня 1, пропустить demo_002 и отметить contacted для demo_001.
     await importResult.getByRole('link', { name: 'Перейти в очередь →' }).click();
     await expect(page).toHaveURL(/\/queue/);
 
@@ -82,16 +82,15 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 22' })).toBeVisible();
     await expect(tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 91' })).toBeVisible();
     await expect(tabsNav.getByRole('link', { name: 'Без оценки 5' })).toBeVisible();
-    await expect(page.getByRole('navigation', { name: 'Страницы очереди' })).toContainText('Страница 1 из 2 (всего 52)');
 
     await tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 91' }).click();
     await expect(page).toHaveURL(/tab=low_risk/);
     await expect(page.locator('#queue-table')).toContainText('ООО «СибСтрой»');
-    await expect(page.locator('#queue-table')).toContainText('ООО «УралТех»');
     await expect(page.locator('#queue-table tbody tr').first().getByRole('button')).toHaveCount(0);
 
     await tabsNav.getByRole('link', { name: 'Рабочая очередь 52' }).click();
     await expect(page).toHaveURL(/tab=work/);
+    await expect(page.locator('#queue-table .score-reduced-tag')).toHaveCount(0);
 
     const skipPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
@@ -114,24 +113,18 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     const actionPanel = page.locator('#action-panel');
     await expect(actionPanel).toContainText('Статус: Связались');
     await expect(actionPanel.getByRole('listitem').first()).toContainText('Оператор: Демо-оператор');
-    await expect(actionPanel.getByRole('listitem').first()).toContainText('Риск: 74');
 
-    // 6. Перейти в «Импорт» (/import) и нажать «2. Загрузить демо-снимок 2 (День 8)».
-    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();
-    await expect(page).toHaveURL(/\/import$/);
+    // 6. Перейти в «Отчёт» (/report), нажать «Прокрутить 7 дней (День 8) и рассчитать отчёт» и проверить показатели.
+    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Отчёт' }).click();
+    await expect(page).toHaveURL(/\/report$/);
+    const advanceBtn = page.getByTestId('demo-advance-btn');
+    await expect(advanceBtn).toBeVisible();
 
-    const load2Promise = page.waitForResponse(
-      (res) => new URL(res.url()).pathname === '/demo/load' && res.request().method() === 'POST',
+    const advancePromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/demo/advance' && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: '2. Загрузить демо-снимок 2 (День 8)' }).click();
-    expect((await load2Promise).status()).toBe(200);
-
-    await expect(importResult).toContainText('08.12.2026');
-    await expect(importResult).toContainText('Клиентов: 170 (оценено: 142, без оценки: 28)');
-    await expect(importResult).toContainText('Новые назначения: рабочая группа — 0, контрольная группа — 0');
-
-    // 7. Перейти по «Открыть отчёт →» на /report.
-    await importResult.getByRole('link', { name: 'Открыть отчёт →' }).click();
+    await advanceBtn.click();
+    expect((await advancePromise).status()).toBe(303);
     await expect(page).toHaveURL(/\/report$/);
 
     const reportBody = page.locator('#report-body');
@@ -146,19 +139,23 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
       mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
     ).toHaveText(['22', '21', '10', '11', '0', '47.6%', '45.5%', '59 610,00 ₽', '1 (1 усл.)']);
 
-    // 8. Вернуться на /import и нажать «Сбросить демо».
+    await expect(page.getByTestId('row-work-contacted')).toContainText('209 980,00 ₽');
+    await expect(page.getByTestId('row-work-skipped')).toContainText('16 910,00 ₽');
+    await expect(page.getByTestId('row-work-none')).toContainText('6 380,00 ₽');
+
+    // 7. Вернуться на /import и нажать «Сбросить песочницу».
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();
     await expect(page).toHaveURL(/\/import$/);
 
     const resetPromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/demo/reset' && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Сбросить демо' }).click();
+    await page.getByRole('button', { name: 'Сбросить песочницу' }).click();
     const resetRes = await resetPromise;
     expect([200, 303]).toContain(resetRes.status());
 
     await expect(page.locator('main')).toContainText(
-      'Демо-данные очищены. Нажмите «1. Загрузить демо-снимок 1 (День 1)», чтобы начать сценарий заново.',
+      'Данные песочницы очищены. Нажмите «Загрузить День 1», чтобы загрузить стартовый снимок.',
     );
     await expect(page.locator('main')).toContainText('Загруженных снимков пока нет');
 

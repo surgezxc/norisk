@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"norisk/internal/config"
+	"norisk/internal/report"
 	"norisk/internal/storage"
 )
 
@@ -82,13 +84,13 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 	srv.loginFailDelay = 0
 	defer srv.Close()
 
-	// AutoSeed populated Snapshot 1 on startup.
+	// AutoSeed populated clean Day 1 (Snapshot 1) on startup.
 	var completedRuns int
 	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completedRuns); err != nil {
 		t.Fatalf("query score_runs: %v", err)
 	}
 	if completedRuns != 1 {
-		t.Fatalf("expected 1 auto-seeded completed score_run, got %d", completedRuns)
+		t.Fatalf("expected 1 auto-seeded completed score_run (Day 1), got %d", completedRuns)
 	}
 
 	// 1. GET / unauthenticated -> 200 landing page + landing_view event + external lowercase referrer_host + utm_source.
@@ -177,6 +179,130 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 	}
 	if demoStartEvents != 1 {
 		t.Fatalf("demo_start events = %d, want 1", demoStartEvents)
+	}
+
+	// Re-checking demo_start must NOT duplicate runs when Day 1 is already seeded in same mode.
+	var runsAfterStart int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterStart); err != nil {
+		t.Fatalf("query runs after start: %v", err)
+	}
+	if runsAfterStart != 1 {
+		t.Fatalf("completed runs after /demo/start = %d, want 1", runsAfterStart)
+	}
+
+	// Day 1 /queue has 52 hot customers (all >= 70, 0 "Снижен" badges) and interactive card action works.
+	qRec := getPage(t, srv, authCookie, "/queue", false, "")
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "ООО «СеверЛогистик»") || !strings.Contains(qRec.Body.String(), "24 460,00 ₽") {
+		t.Fatalf("GET /queue after /demo/start missing expected Day 1 customer/loss; status=%d", qRec.Code)
+	}
+	if strings.Contains(qRec.Body.String(), "Снижен") {
+		t.Fatalf("Day 1 /queue must not contain 'Снижен' badges")
+	}
+	var coldWorkCount int
+	if err := db.QueryRow(`
+		SELECT COUNT(1) FROM accounts a
+		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+		WHERE wa.cohort IN ('work', 'vip_work') AND COALESCE(a.risk_score, 0) < 70
+	`).Scan(&coldWorkCount); err != nil {
+		t.Fatalf("count cold work accounts on Day 1: %v", err)
+	}
+	if coldWorkCount != 0 {
+		t.Fatalf("Day 1 cold work accounts = %d, want 0", coldWorkCount)
+	}
+
+	acc001ID := lookupAccountID(t, db, "demo_001")
+	const userNote = "Личный контакт пользователя с демо"
+	actRec := postForm(t, srv, authCookie, authSess.CSRFToken, "/customers/"+strconv.FormatInt(acc001ID, 10)+"/actions", url.Values{
+		"status": {"contacted"},
+		"note":   {userNote},
+	}, true, "action-panel")
+	if actRec.Code != http.StatusOK || !strings.Contains(actRec.Body.String(), "Связались") {
+		t.Fatalf("action on demo_001 on Day 1 failed: status=%d body=%s", actRec.Code, actRec.Body.String())
+	}
+
+	// Before advancing, /report shows the Day 1 -> Day 8 advance action button.
+	repBeforeRec := getPage(t, srv, authCookie, "/report?window=30&min_loss=0", false, "")
+	if repBeforeRec.Code != http.StatusOK {
+		t.Fatalf("GET /report on Day 1 = %d, want 200", repBeforeRec.Code)
+	}
+	if !strings.Contains(repBeforeRec.Body.String(), `data-testid="demo-advance-btn"`) {
+		t.Fatalf("GET /report on Day 1 missing demo-advance-btn")
+	}
+
+	// POST /demo/advance preserves user click on demo_001, seeds team actions for untouched work accounts,
+	// imports Snapshot 2, and redirects 303 -> /report.
+	advRec := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/advance", nil, false, "")
+	if advRec.Code != http.StatusSeeOther || advRec.Header().Get("Location") != "/report" {
+		t.Fatalf("POST /demo/advance = %d loc=%q, want 303 /report", advRec.Code, advRec.Header().Get("Location"))
+	}
+
+	// Duplicate POST /demo/advance is idempotent and does not create a 3rd run.
+	advDupRec := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/advance", nil, false, "")
+	if advDupRec.Code != http.StatusSeeOther || advDupRec.Header().Get("Location") != "/report" {
+		t.Fatalf("duplicate POST /demo/advance = %d loc=%q, want 303 /report", advDupRec.Code, advDupRec.Header().Get("Location"))
+	}
+	var runsAfterAdvance int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterAdvance); err != nil {
+		t.Fatalf("query runs after advance: %v", err)
+	}
+	if runsAfterAdvance != 2 {
+		t.Fatalf("completed runs after /demo/advance = %d, want 2", runsAfterAdvance)
+	}
+
+	// User's click/note on demo_001 was preserved (1 action_log row, not overwritten).
+	var demo001Logs int
+	var demo001LastNote string
+	if err := db.QueryRow(`SELECT COUNT(1), COALESCE(MAX(note), '') FROM action_logs WHERE account_id = ?`, acc001ID).Scan(&demo001Logs, &demo001LastNote); err != nil {
+		t.Fatalf("query demo_001 action_logs: %v", err)
+	}
+	if demo001Logs != 1 || demo001LastNote != userNote {
+		t.Fatalf("demo_001 action_logs overwritten: count=%d note=%q, want 1 / %q", demo001Logs, demo001LastNote, userNote)
+	}
+
+	// Control cohort MUST have strictly 0 action_logs entries.
+	var controlLogs int
+	if err := db.QueryRow(`
+		SELECT COUNT(1) FROM action_logs al
+		JOIN work_assignments wa ON wa.id = al.assignment_id
+		WHERE wa.cohort = 'control'
+	`).Scan(&controlLogs); err != nil {
+		t.Fatalf("query control action_logs: %v", err)
+	}
+	if controlLogs != 0 {
+		t.Fatalf("control cohort action_logs = %d, want 0", controlLogs)
+	}
+
+	// /report now shows 70/30 demo outcomes and realistic work breakdown.
+	repRec := getPage(t, srv, authCookie, "/report?window=30&min_loss=0", false, "")
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("GET /report = %d, want 200", repRec.Code)
+	}
+	repHTML := repRec.Body.String()
+	for _, want := range []string{"70.8%", "47.6%", "+23.2 п.п.", "233 270,00 ₽", "59 610,00 ₽"} {
+		if !strings.Contains(repHTML, want) {
+			t.Errorf("GET /report after /demo/advance missing %q", want)
+		}
+	}
+	if strings.Contains(repHTML, `data-testid="low-sample-warning"`) {
+		t.Errorf("GET /report must not show low-sample-warning on 70/30 demo dataset")
+	}
+
+	repStruct, err := srv.reportSvc.BuildReport(context.Background(), report.Filter{WindowDays: 30, MinLossMinor: 0})
+	if err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+	if repStruct.WorkBreakdown.Contacted.CustomersResolved == 0 || repStruct.WorkBreakdown.Contacted.Renewed == 0 {
+		t.Fatalf("expected non-zero contacted breakdown, got %+v", repStruct.WorkBreakdown.Contacted)
+	}
+	if repStruct.WorkBreakdown.Skipped.CustomersResolved == 0 {
+		t.Fatalf("expected non-zero skipped breakdown, got %+v", repStruct.WorkBreakdown.Skipped)
+	}
+	if repStruct.WorkBreakdown.NoAction.CustomersResolved == 0 {
+		t.Fatalf("expected non-zero no_action breakdown, got %+v", repStruct.WorkBreakdown.NoAction)
+	}
+	if repStruct.WorkBreakdown.Contacted.RenewedOfResolvedRate <= repStruct.WorkBreakdown.NoAction.RenewedOfResolvedRate {
+		t.Fatalf("expected contacted renewal rate (%.3f) > no_action renewal rate (%.3f)",
+			repStruct.WorkBreakdown.Contacted.RenewedOfResolvedRate, repStruct.WorkBreakdown.NoAction.RenewedOfResolvedRate)
 	}
 
 	// 3. POST /feedback validations, honeypot, valid submission (zero PII in logs), rate limit.
@@ -277,7 +403,7 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatal("expected Retry-After header on 429 feedback response")
 	}
 
-	// 4. POST /demo/reset with DemoAutoSeed=true restores Snapshot 1 AND preserves product_events & feedback_entries.
+	// 4. POST /demo/reset with DemoAutoSeed=true restores clean Day 1 (Snapshot 1), clears action_logs, AND preserves product_events & feedback_entries.
 	var eventsBeforeReset, feedbackBeforeReset int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&eventsBeforeReset)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM feedback_entries`).Scan(&feedbackBeforeReset)
@@ -293,19 +419,36 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("POST /demo/reset = %d, want 303", recReset.Code)
 	}
 
-	var runsAfterReset, eventsAfterReset, feedbackAfterReset int
+	var runsAfterReset, actionsAfterReset, eventsAfterReset, feedbackAfterReset int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReset)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsAfterReset)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&eventsAfterReset)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM feedback_entries`).Scan(&feedbackAfterReset)
 
 	if runsAfterReset != 1 {
-		t.Fatalf("expected Snapshot 1 auto-restored after reset (runs=%d, want 1)", runsAfterReset)
+		t.Fatalf("expected Day 1 auto-restored after reset (runs=%d, want 1)", runsAfterReset)
+	}
+	if actionsAfterReset != 0 {
+		t.Fatalf("expected action_logs cleared on demo reset to Day 1, got %d", actionsAfterReset)
 	}
 	if eventsAfterReset != eventsBeforeReset {
 		t.Fatalf("product_events lost on demo reset: before=%d after=%d", eventsBeforeReset, eventsAfterReset)
 	}
 	if feedbackAfterReset != feedbackBeforeReset {
 		t.Fatalf("feedback_entries lost on demo reset: before=%d after=%d", feedbackBeforeReset, feedbackAfterReset)
+	}
+
+	// Edge case: if DB has 0 completed runs, ensureDemoSeeded cleanly seeds Day 1.
+	if err := srv.resetDemoTablesWithControlTx(context.Background(), nil); err != nil {
+		t.Fatalf("reset demo tables for empty DB simulation: %v", err)
+	}
+	if err := srv.ensureDemoSeeded(context.Background(), "reseed-test"); err != nil {
+		t.Fatalf("ensureDemoSeeded on empty DB: %v", err)
+	}
+	var runsAfterReseed int
+	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReseed)
+	if runsAfterReseed != 1 {
+		t.Fatalf("expected 1 run after empty DB reseed, got %d", runsAfterReseed)
 	}
 }
 

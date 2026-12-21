@@ -92,7 +92,7 @@ func (s *Server) requireCSRF(next http.Handler) http.Handler {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		if (r.URL.Path == "/demo/load" || r.URL.Path == "/demo/reset") && !s.cfg.DemoMode {
+		if (r.URL.Path == "/demo/load" || r.URL.Path == "/demo/advance" || r.URL.Path == "/demo/reset") && !s.cfg.DemoMode {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}

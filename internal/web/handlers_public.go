@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"norisk/internal/cohort"
 	"norisk/internal/domain"
 	"norisk/internal/ingest"
 	"norisk/internal/storage"
@@ -238,6 +239,27 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const (
+	demoLatestAsOfStr    = "2026-12-08T00:00:00Z"
+	demoTeamOperatorName = "Менеджер удержания"
+)
+
+var (
+	demoSnap1AsOf = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	demoSnap2AsOf = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+)
+
+func (s *Server) demoSnapshotProgress(ctx context.Context) (totalRuns int, completed int, latestAsOf string, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+			COALESCE(MAX(CASE WHEN status = 'completed' THEN as_of ELSE '' END), '')
+		FROM score_runs
+	`).Scan(&totalRuns, &completed, &latestAsOf)
+	return totalRuns, completed, latestAsOf, err
+}
+
 func (s *Server) ensureDemoSeeded(ctx context.Context, sessionID string) error {
 	s.demoSeedMu.Lock()
 	defer s.demoSeedMu.Unlock()
@@ -246,16 +268,35 @@ func (s *Server) ensureDemoSeeded(ctx context.Context, sessionID string) error {
 		return errors.New("database is not initialized")
 	}
 
-	var completed int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completed); err != nil {
+	totalRuns, completed, _, err := s.demoSnapshotProgress(ctx)
+	if err != nil {
 		return err
 	}
-	if completed > 0 {
+	if completed >= 1 {
 		return nil
 	}
 
 	pct := s.activeControlPercent(ctx)
-	return s.importDemoSnapshot1(ctx, sessionID, &pct)
+	if totalRuns > 0 {
+		if err := s.resetDemoTablesWithControlTx(ctx, &pct); err != nil {
+			return err
+		}
+		if s.pendingStore != nil {
+			s.pendingStore.Clear()
+		}
+	} else {
+		if err := storage.SetControlPercent(ctx, s.db, pct); err != nil {
+			return err
+		}
+	}
+	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
+	if err != nil {
+		return err
+	}
+	if res1.Status != domain.RunStatusCompleted {
+		return errors.New("demo snapshot 1 did not complete")
+	}
+	return nil
 }
 
 func (s *Server) ensureDemoSeededWithMode(ctx context.Context, sessionID string, controlPercent int) error {
@@ -266,17 +307,17 @@ func (s *Server) ensureDemoSeededWithMode(ctx context.Context, sessionID string,
 		return errors.New("database is not initialized")
 	}
 
-	var completed int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completed); err != nil {
+	totalRuns, completed, _, err := s.demoSnapshotProgress(ctx)
+	if err != nil {
 		return err
 	}
 
 	currentPct := s.activeControlPercent(ctx)
-	if completed > 0 && currentPct == controlPercent {
+	if completed >= 1 && currentPct == controlPercent {
 		return nil
 	}
 
-	if completed > 0 {
+	if totalRuns > 0 {
 		if err := s.resetDemoTablesWithControlTx(ctx, &controlPercent); err != nil {
 			return err
 		}
@@ -288,7 +329,14 @@ func (s *Server) ensureDemoSeededWithMode(ctx context.Context, sessionID string,
 			return err
 		}
 	}
-	return s.importDemoSnapshot1(ctx, sessionID, &controlPercent)
+	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &controlPercent)
+	if err != nil {
+		return err
+	}
+	if res1.Status != domain.RunStatusCompleted {
+		return errors.New("demo snapshot 1 did not complete")
+	}
+	return nil
 }
 
 func (s *Server) resetDemoTablesWithControlTx(ctx context.Context, controlPercent *int) error {
@@ -330,21 +378,309 @@ func (s *Server) resetDemoTablesWithControlTx(ctx context.Context, controlPercen
 	return nil
 }
 
-func (s *Server) importDemoSnapshot1(ctx context.Context, sessionID string, controlPercent *int) error {
-	raw, err := webassets.FS.ReadFile("demo/snapshot_1.csv")
+func (s *Server) importDemoSnapshot(ctx context.Context, assetPath string, asOf time.Time, sessionID string, controlPercent *int) (ingest.ImportResult, error) {
+	raw, err := webassets.FS.ReadFile(assetPath)
 	if err != nil {
-		return err
+		return ingest.ImportResult{}, err
 	}
-	_, err = s.importer.ImportCSV(ctx, ingest.ImportRequest{
+	return s.importer.ImportCSV(ctx, ingest.ImportRequest{
 		Reader:         bytes.NewReader(raw),
 		Source:         domain.RunSourceDemo,
-		AsOf:           time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+		AsOf:           asOf,
 		PriceUnit:      domain.PriceUnitRub,
 		SessionID:      sessionID,
 		ConfirmDrop:    false,
 		ControlPercent: controlPercent,
 	})
-	return err
+}
+
+func (s *Server) importDemoBothSnapshots(ctx context.Context, sessionID string, controlPercent *int) (ingest.ImportResult, ingest.ImportResult, error) {
+	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, controlPercent)
+	if err != nil {
+		return ingest.ImportResult{}, ingest.ImportResult{}, err
+	}
+	if res1.Status != domain.RunStatusCompleted {
+		return ingest.ImportResult{}, ingest.ImportResult{}, errors.New("demo snapshot 1 did not complete")
+	}
+	if err := s.seedDemoManagerActions(ctx); err != nil {
+		return res1, ingest.ImportResult{}, err
+	}
+	res2, err := s.importDemoSnapshot(ctx, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
+	if err != nil {
+		return res1, ingest.ImportResult{}, err
+	}
+	if res2.Status != domain.RunStatusCompleted {
+		return res1, res2, errors.New("demo snapshot 2 did not complete")
+	}
+	return res1, res2, nil
+}
+
+// advanceDemoToDay8 transitions the demo sandbox from Day 1 (or empty DB) to Day 8:
+// seeds deterministic team actions for untouched work-cohort accounts while preserving
+// any user-recorded actions, then imports demo/snapshot_2.csv. Idempotent when Day 8
+// is already loaded. Caller must hold s.demoSeedMu.
+func (s *Server) advanceDemoToDay8(ctx context.Context, sessionID string) (advanced bool, res ingest.ImportResult, err error) {
+	totalRuns, completed, latestAsOf, err := s.demoSnapshotProgress(ctx)
+	if err != nil {
+		return false, ingest.ImportResult{}, err
+	}
+	if completed >= 2 && latestAsOf >= demoLatestAsOfStr {
+		return false, ingest.ImportResult{}, nil
+	}
+	if completed == 0 {
+		pct := s.activeControlPercent(ctx)
+		if totalRuns > 0 {
+			if err := s.resetDemoTablesWithControlTx(ctx, &pct); err != nil {
+				return false, ingest.ImportResult{}, err
+			}
+			if s.pendingStore != nil {
+				s.pendingStore.Clear()
+			}
+		} else {
+			if err := storage.SetControlPercent(ctx, s.db, pct); err != nil {
+				return false, ingest.ImportResult{}, err
+			}
+		}
+		res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
+		if err != nil {
+			return false, ingest.ImportResult{}, err
+		}
+		if res1.Status != domain.RunStatusCompleted {
+			return false, ingest.ImportResult{}, errors.New("demo snapshot 1 did not complete")
+		}
+	}
+
+	if err := s.seedDemoManagerActions(ctx); err != nil {
+		return false, ingest.ImportResult{}, err
+	}
+	res2, err := s.importDemoSnapshot(ctx, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
+	if err != nil {
+		return false, res2, err
+	}
+	if res2.Status != domain.RunStatusCompleted {
+		return false, res2, errors.New("demo snapshot 2 did not complete")
+	}
+	return true, res2, nil
+}
+
+// seedDemoManagerActions inserts deterministic manager actions dated 2026-12-02..2026-12-06
+// for work/vip_work accounts that do not yet have any action_logs entries.
+// Control-cohort accounts are strictly excluded.
+func (s *Server) seedDemoManagerActions(ctx context.Context) error {
+	type workRow struct {
+		accountID         int64
+		externalID        string
+		expectedLossMinor int64
+		hasAction         bool
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.external_id, wa.expected_loss_minor,
+		       EXISTS (SELECT 1 FROM action_logs al WHERE al.assignment_id = wa.id) AS has_action
+		FROM work_assignments wa
+		JOIN accounts a ON a.id = wa.account_id
+		WHERE wa.is_active = 1
+		  AND a.erased_at IS NULL
+		  AND wa.cohort IN ('work', 'vip_work')
+		ORDER BY wa.expected_loss_minor DESC, a.external_id ASC
+	`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var workAccounts []workRow
+	for rows.Next() {
+		var r workRow
+		var hasInt int
+		if err := rows.Scan(&r.accountID, &r.externalID, &r.expectedLossMinor, &hasInt); err != nil {
+			return err
+		}
+		r.hasAction = hasInt != 0
+		workAccounts = append(workAccounts, r)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_ = rows.Close()
+	if len(workAccounts) == 0 {
+		return nil
+	}
+
+	type prevSvc struct {
+		externalID string
+		expiresAt  time.Time
+	}
+	prevByAcc := make(map[int64][]prevSvc, len(workAccounts))
+	svcRows, err := s.db.QueryContext(ctx, `
+		SELECT s.account_id, s.external_id, s.expires_at
+		FROM services s
+		JOIN work_assignments wa ON wa.account_id = s.account_id AND wa.is_active = 1
+		JOIN accounts a ON a.id = wa.account_id
+		WHERE a.erased_at IS NULL
+		  AND wa.cohort IN ('work', 'vip_work')
+		  AND s.status IN ('active', 'suspended')
+	`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = svcRows.Close() }()
+
+	for svcRows.Next() {
+		var accID int64
+		var extID, expStr string
+		if err := svcRows.Scan(&accID, &extID, &expStr); err != nil {
+			return err
+		}
+		expAt, err := domain.ParseUTC(expStr)
+		if err != nil {
+			return err
+		}
+		prevByAcc[accID] = append(prevByAcc[accID], prevSvc{externalID: extID, expiresAt: expAt})
+	}
+	if err := svcRows.Err(); err != nil {
+		return err
+	}
+	_ = svcRows.Close()
+
+	raw2, err := webassets.FS.ReadFile("demo/snapshot_2.csv")
+	if err != nil {
+		return err
+	}
+	snap2, err := domain.ParseCSV(bytes.NewReader(raw2), domain.CSVParseOptions{
+		PriceUnit: domain.PriceUnitRub,
+		Currency:  domain.DefaultCurrency,
+	})
+	if err != nil {
+		return err
+	}
+	snap2Services := make(map[string]domain.ParsedService, len(snap2.Accounts)*2)
+	for _, acc := range snap2.Accounts {
+		for _, svc := range acc.Services {
+			snap2Services[svc.ExternalID] = svc
+		}
+	}
+
+	var renewedList, mixedList, churnedList []workRow
+	for _, wr := range workAccounts {
+		var hasRenewed, hasChurned bool
+		for _, prev := range prevByAcc[wr.accountID] {
+			inc, found := snap2Services[prev.externalID]
+			if !found || inc.Status == domain.ServiceStatusCancelled || inc.Status == domain.ServiceStatusDeleted {
+				hasChurned = true
+			} else if inc.ExpiresAt.UTC().Truncate(time.Second).After(prev.expiresAt.UTC().Truncate(time.Second)) {
+				hasRenewed = true
+			}
+		}
+		switch {
+		case hasRenewed && hasChurned:
+			mixedList = append(mixedList, wr)
+		case hasRenewed:
+			renewedList = append(renewedList, wr)
+		case hasChurned:
+			churnedList = append(churnedList, wr)
+		}
+	}
+
+	renewedNotes := []string{
+		"Созвонились, клиент подтвердил продление",
+		"Отправили счёт на продление и согласовали оплату",
+		"Обсудили нагрузку в тикете, продлил тариф",
+		"Напомнили о дате списания, оплата прошла",
+		"Уточнили условия тарифа, клиент продлил услуги",
+	}
+	churnedNotes := []string{
+		"Связались по телефону, клиент планирует закрытие проекта",
+		"Предложили перенос на младший тариф, клиент отказался",
+		"Написали в тикет и на почту, продление не подтверждено",
+	}
+	skippedNotes := []string{
+		"Нет ответа по телефону, перенесли контакт",
+		"Не удалось дозвониться, оставили на повторный звонок",
+	}
+
+	type plannedAction struct {
+		row    workRow
+		status string
+		note   string
+	}
+	var planned []plannedAction
+
+	noActionRenewed := 0
+	if len(renewedList) >= 4 {
+		noActionRenewed = len(renewedList) / 10
+		if noActionRenewed < 3 {
+			noActionRenewed = 3
+		}
+	}
+	skipRenewedIdx := -1
+	if len(renewedList)-noActionRenewed >= 2 {
+		skipRenewedIdx = len(renewedList) - noActionRenewed - 1
+	}
+	for i, wr := range renewedList {
+		if i >= len(renewedList)-noActionRenewed {
+			continue
+		}
+		if i == skipRenewedIdx {
+			planned = append(planned, plannedAction{
+				row:    wr,
+				status: domain.ActionStatusSkipped,
+				note:   skippedNotes[len(planned)%len(skippedNotes)],
+			})
+			continue
+		}
+		planned = append(planned, plannedAction{
+			row:    wr,
+			status: domain.ActionStatusContacted,
+			note:   renewedNotes[i%len(renewedNotes)],
+		})
+	}
+
+	for i, wr := range mixedList {
+		planned = append(planned, plannedAction{
+			row:    wr,
+			status: domain.ActionStatusContacted,
+			note:   renewedNotes[(i+2)%len(renewedNotes)],
+		})
+	}
+
+	contactedChurned := (len(churnedList) + 1) * 4 / 10
+	skippedChurned := 0
+	if len(churnedList)-contactedChurned >= 3 {
+		skippedChurned = 2
+	}
+	for i, wr := range churnedList {
+		if i < contactedChurned {
+			planned = append(planned, plannedAction{
+				row:    wr,
+				status: domain.ActionStatusContacted,
+				note:   churnedNotes[i%len(churnedNotes)],
+			})
+		} else if i < contactedChurned+skippedChurned {
+			planned = append(planned, plannedAction{
+				row:    wr,
+				status: domain.ActionStatusSkipped,
+				note:   skippedNotes[i%len(skippedNotes)],
+			})
+		}
+	}
+
+	for idx, act := range planned {
+		if act.row.hasAction {
+			continue
+		}
+		actionTime := time.Date(2026, 12, 2+(idx%5), 10+(idx%8), (idx*7)%60, 0, 0, time.UTC)
+		svc := cohort.NewService(s.db).WithClock(func() time.Time { return actionTime })
+		if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
+			AccountID:  act.row.accountID,
+			OperatorID: demoTeamOperatorName,
+			Status:     act.status,
+			Note:       act.note,
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {

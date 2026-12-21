@@ -215,17 +215,16 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Fatalf("template.csv failed domain.ParseCSV: rows=%v err=%v", snap, err)
 	}
 
-	// 2. GET /import in demo mode shows warning banner & demo buttons (no file input).
+	// 2. GET /import in demo mode (DemoAutoSeed=false) shows sandbox policy & single load button (no file input, no 2-step buttons).
 	impGet := getPage(t, srv, cookie, "/import", false, "")
 	if impGet.Code != http.StatusOK {
 		t.Fatalf("GET /import status = %d, want 200", impGet.Code)
 	}
 	impHTML := impGet.Body.String()
 	for _, want := range []string{
-		"Демо-режим: загрузка произвольных CSV с реальными ПДн отключена",
-		"1. Загрузить демо-снимок 1 (День 1)",
-		"2. Загрузить демо-снимок 2 (День 8)",
-		"Сбросить демо",
+		"Загрузка реальных CSV из BILLmanager или другого биллинга отключена в публичной песочнице ради 152-ФЗ",
+		"Загрузить День 1",
+		`data-testid="demo-load-all"`,
 		`/demo/template.csv`,
 		`/static/app.js`,
 	} {
@@ -233,8 +232,10 @@ func TestDemoFullLifecycle(t *testing.T) {
 			t.Errorf("GET /import missing %q", want)
 		}
 	}
-	if strings.Contains(impHTML, `type="file"`) {
-		t.Error("GET /import in demo mode must not render custom file upload input")
+	for _, forbid := range []string{`type="file"`, `data-testid="demo-load-step-1"`, `data-testid="demo-load-step-2"`} {
+		if strings.Contains(impHTML, forbid) {
+			t.Errorf("GET /import in demo mode must not render %s", forbid)
+		}
 	}
 
 	// 3. Invalid demo step -> 400.
@@ -393,6 +394,19 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Errorf("step=2 summary mismatch: %s", step2Rec.Body.String())
 	}
 
+	// Duplicate POST /demo/load step=2 must NOT create an extra empty 0/0 run.
+	dupStep2 := postForm(t, srv, cookie, csrf, "/demo/load", url.Values{"step": {"2"}}, true, "import-result")
+	if dupStep2.Code != http.StatusOK || !strings.Contains(dupStep2.Body.String(), "уже загружен") {
+		t.Fatalf("duplicate step=2 response = %d body=%s", dupStep2.Code, dupStep2.Body.String())
+	}
+	var runsCount int
+	if err := srv.db.QueryRow(`SELECT COUNT(1) FROM score_runs`).Scan(&runsCount); err != nil {
+		t.Fatalf("count score_runs: %v", err)
+	}
+	if runsCount != 2 {
+		t.Fatalf("score_runs count after duplicate step=2 = %d, want 2", runsCount)
+	}
+
 	// 8. Report matches enriched demo expectations (work vs control + work breakdown, NO low sample warning because control >= 20).
 	repRec := getPage(t, srv, cookie, "/report?window=30&min_loss=0", false, "")
 	if repRec.Code != http.StatusOK {
@@ -417,7 +431,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 
 	// 9. Reset demo clears all domain & tombstone tables atomically while keeping app_meta salt.
 	resetRec := postForm(t, srv, cookie, csrf, "/demo/reset", nil, true, "import-result")
-	if resetRec.Code != http.StatusOK || !strings.Contains(resetRec.Body.String(), "Демо-данные очищены") {
+	if resetRec.Code != http.StatusOK || !strings.Contains(resetRec.Body.String(), "Данные песочницы очищены") {
 		t.Fatalf("POST /demo/reset failed: status=%d body=%s", resetRec.Code, resetRec.Body.String())
 	}
 	for _, tbl := range []string{"service_events", "action_logs", "work_assignments", "services", "accounts", "score_runs", "erased_external_ids"} {
@@ -603,6 +617,10 @@ func TestDemoAndProdRouteGuards(t *testing.T) {
 		loadRec := postForm(t, srv, cookie, csrf, "/demo/load", url.Values{"step": {"1"}}, false, "")
 		if loadRec.Code != http.StatusForbidden {
 			t.Fatalf("POST /demo/load in normal mode status = %d, want 403", loadRec.Code)
+		}
+		advRec := postForm(t, srv, cookie, csrf, "/demo/advance", nil, false, "")
+		if advRec.Code != http.StatusForbidden {
+			t.Fatalf("POST /demo/advance in normal mode status = %d, want 403", advRec.Code)
 		}
 		resetRec := postForm(t, srv, cookie, csrf, "/demo/reset", nil, false, "")
 		if resetRec.Code != http.StatusForbidden {

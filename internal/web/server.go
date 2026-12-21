@@ -145,6 +145,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.Handle("GET /import", s.protected(http.HandlerFunc(s.handleImportGet)))
 	mux.Handle("POST /import", s.protected(http.HandlerFunc(s.handleImportPost)))
 	mux.Handle("POST /demo/load", s.protected(http.HandlerFunc(s.handleDemoLoadPost)))
+	mux.Handle("POST /demo/advance", s.protected(http.HandlerFunc(s.handleDemoAdvancePost)))
 	mux.Handle("POST /demo/reset", s.protected(http.HandlerFunc(s.handleDemoResetPost)))
 	mux.Handle("GET /demo/template.csv", s.protected(http.HandlerFunc(s.handleDemoTemplateGet)))
 

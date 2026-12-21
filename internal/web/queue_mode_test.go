@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"norisk/internal/config"
+	"norisk/internal/report"
 	"norisk/internal/storage"
 )
 
@@ -139,11 +140,12 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 	srv.loginFailDelay = 0
 	defer srv.Close()
 
-	// AutoSeed initialized 70/30 (52 work, 22 control).
-	var ctrlInitial int
+	// AutoSeed initialized 70/30 Day 1 (52 work, 22 control assignments, 1 completed run).
+	var ctrlInitial, runsInitial int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlInitial)
-	if ctrlInitial != 22 {
-		t.Fatalf("expected 22 initial control assignments, got %d", ctrlInitial)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsInitial)
+	if ctrlInitial != 22 || runsInitial != 1 {
+		t.Fatalf("expected 22 initial control assignments and 1 run (Day 1), got ctrl=%d runs=%d", ctrlInitial, runsInitial)
 	}
 
 	// 1. GET /landing -> obtain pre-auth session + CSRF, then POST /demo/start with queue_mode=all_work.
@@ -164,52 +166,85 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 		t.Fatal("expected authenticated session")
 	}
 
-	var workAll, ctrlAll int
+	var workAll, ctrlAll, runsAll int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAll)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAll)
-	if workAll != 74 || ctrlAll != 0 {
-		t.Fatalf("after /demo/start all_work: work=%d control=%d, want 74/0", workAll, ctrlAll)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAll)
+	if workAll != 74 || ctrlAll != 0 || runsAll != 1 {
+		t.Fatalf("after /demo/start all_work: work=%d control=%d runs=%d, want 74/0/1", workAll, ctrlAll, runsAll)
 	}
 
-	// 2. Load step=2 in 100/0 mode -> /report shows NoControlMode with all 69 resolved outcomes.
-	step2All := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/load", url.Values{"step": {"2"}}, true, "import-result")
-	if step2All.Code != http.StatusOK {
-		t.Fatalf("POST /demo/load step=2 (all_work) = %d", step2All.Code)
+	// 2. /report shows Day 1 advance button, then POST /demo/advance computes 100/0 report with breakdown.
+	repDay1 := getPage(t, srv, authCookie, "/report?window=30", false, "")
+	if !strings.Contains(repDay1.Body.String(), `data-testid="demo-advance-btn"`) {
+		t.Fatalf("100/0 Day 1 /report missing demo-advance-btn")
 	}
+	advAll := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/advance", nil, false, "")
+	if advAll.Code != http.StatusSeeOther || advAll.Header().Get("Location") != "/report" {
+		t.Fatalf("POST /demo/advance (all_work) = %d loc=%q, want 303 /report", advAll.Code, advAll.Header().Get("Location"))
+	}
+
 	repAll := getPage(t, srv, authCookie, "/report?window=30", false, "")
 	repAllHTML := repAll.Body.String()
-	if !strings.Contains(repAllHTML, `data-testid="no-control-notice"`) || !strings.Contains(repAllHTML, "292 880,00 ₽") {
-		t.Fatalf("unexpected 100/0 demo report: missing notice or 292 880,00 ₽")
+	for _, want := range []string{`data-testid="no-control-notice"`, "63.8%", "292 880,00 ₽"} {
+		if !strings.Contains(repAllHTML, want) {
+			t.Fatalf("unexpected 100/0 demo report: missing %q", want)
+		}
 	}
 	if strings.Contains(repAllHTML, `data-testid="row-control"`) {
 		t.Fatalf("100/0 demo report must not contain row-control")
 	}
+	rep100, err := srv.reportSvc.BuildReport(context.Background(), report.Filter{WindowDays: 30, NoControlMode: true})
+	if err != nil {
+		t.Fatalf("BuildReport 100/0: %v", err)
+	}
+	if rep100.WorkBreakdown.Contacted.CustomersResolved == 0 ||
+		rep100.WorkBreakdown.Skipped.CustomersResolved == 0 ||
+		rep100.WorkBreakdown.NoAction.CustomersResolved == 0 {
+		t.Fatalf("100/0 breakdown missing populated buckets: %+v", rep100.WorkBreakdown)
+	}
+	if rep100.WorkBreakdown.Contacted.RenewedOfResolvedRate <= rep100.WorkBreakdown.NoAction.RenewedOfResolvedRate {
+		t.Fatalf("100/0 contacted rate (%.3f) should exceed no_action (%.3f)",
+			rep100.WorkBreakdown.Contacted.RenewedOfResolvedRate, rep100.WorkBreakdown.NoAction.RenewedOfResolvedRate)
+	}
 
-	// 3. Switch back to ab_70_30 via POST /demo/load step=1 on /import -> cleanly re-seeds 70/30 even after step=2!
-	step1AB := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/load", url.Values{
-		"step":       {"1"},
+	// 3. Switch back to ab_70_30 via POST /demo/load step=all -> cleanly re-seeds both snapshots (with seeded actions) in 70/30.
+	loadAllAB := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/load", url.Values{
+		"step":       {"all"},
 		"queue_mode": {"ab_70_30"},
 	}, true, "import-result")
-	if step1AB.Code != http.StatusOK {
-		t.Fatalf("POST /demo/load step=1 (ab_70_30) = %d; body=%s", step1AB.Code, step1AB.Body.String())
+	if loadAllAB.Code != http.StatusOK {
+		t.Fatalf("POST /demo/load step=all (ab_70_30) = %d; body=%s", loadAllAB.Code, loadAllAB.Body.String())
 	}
-	var workAB, ctrlAB int
+	var workAB, ctrlAB, runsAB int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAB)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAB)
-	if workAB != 52 || ctrlAB != 22 {
-		t.Fatalf("after switching back to ab_70_30: work=%d control=%d, want 52/22", workAB, ctrlAB)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAB)
+	if workAB != 52 || ctrlAB != 22 || runsAB != 2 {
+		t.Fatalf("after switching back to ab_70_30: work=%d control=%d runs=%d, want 52/22/2", workAB, ctrlAB, runsAB)
+	}
+	repAB := getPage(t, srv, authCookie, "/report?window=30", false, "")
+	for _, want := range []string{"70.8%", "47.6%", "+23.2 п.п.", "233 270,00 ₽", "59 610,00 ₽"} {
+		if !strings.Contains(repAB.Body.String(), want) {
+			t.Fatalf("70/30 demo report missing %q", want)
+		}
 	}
 
-	// 4. POST /demo/reset with queue_mode=all_work resets and auto-seeds in 100/0 mode.
+	// 4. POST /demo/reset with queue_mode=all_work resets and auto-seeds clean Day 1 in 100/0 mode.
 	resetRec := postForm(t, srv, authCookie, authSess.CSRFToken, "/demo/reset", url.Values{"queue_mode": {"all_work"}}, true, "import-result")
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("POST /demo/reset (all_work) = %d", resetRec.Code)
 	}
-	var workReset, ctrlReset int
+	if !strings.Contains(resetRec.Body.String(), "Песочница сброшена к исходным данным (День 1)") {
+		t.Fatalf("unexpected reset message: %s", resetRec.Body.String())
+	}
+	var workReset, ctrlReset, runsReset, actionsReset int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workReset)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlReset)
-	if workReset != 74 || ctrlReset != 0 {
-		t.Fatalf("after /demo/reset all_work: work=%d control=%d, want 74/0", workReset, ctrlReset)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsReset)
+	_ = db.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsReset)
+	if workReset != 74 || ctrlReset != 0 || runsReset != 1 || actionsReset != 0 {
+		t.Fatalf("after /demo/reset all_work: work=%d control=%d runs=%d actions=%d, want 74/0/1/0", workReset, ctrlReset, runsReset, actionsReset)
 	}
 }
 
