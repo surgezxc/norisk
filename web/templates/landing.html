@@ -15,6 +15,7 @@
       <nav class="landing-nav" aria-label="Навигация по странице">
         <a class="landing-nav-link" href="#how-it-works">Как работает</a>
         <a class="landing-nav-link" href="#deployment">Подключение</a>
+        <a class="landing-nav-link" href="#faq">Вопросы</a>
         <a class="landing-nav-link" href="#feedback">Пилот и связь</a>
         <div class="landing-nav-actions">
           {{if .Authenticated}}
@@ -316,7 +317,7 @@
 
           <article class="landing-deploy-card">
             <div class="landing-deploy-card-head">
-              <h3>On-prem в вашем контуре (152-ФЗ)</h3>
+              <h3>Локально в вашем контуре (152-ФЗ)</h3>
               <span class="ant-tag ant-tag-primary">Внутри периметра</span>
             </div>
             <p>
@@ -343,6 +344,158 @@
       <div class="landing-deploy-foot">
         <p>Условия договора и формат запуска обсуждаем по итогам расчёта на вашей обезличенной выгрузке.</p>
         <a href="#feedback" class="btn btn-primary">Запросить расчёт на истории</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="fit" class="landing-fit-band" aria-labelledby="landing-fit-title">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-fit-title">Кому подойдёт, а кому нет</h2>
+        <p class="landing-section-lead">
+          Честные границы инструмента: кому NoRisk принесёт пользу сразу, а в каких задачах лучше подойдёт другой подход.
+        </p>
+      </div>
+
+      <div class="landing-fit-grid">
+        <article class="landing-fit-card landing-fit-card-yes">
+          <div class="landing-fit-head">
+            <h3>Подойдёт</h3>
+            <span class="ant-tag ant-tag-primary">Целевой сценарий</span>
+          </div>
+          <ul class="landing-fit-list">
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-yes" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10.5 8.5 14 15 6.5"/>
+              </svg>
+              <span>Малым и средним хостинг-провайдерам на BILLmanager или других биллингах с помесячными тарифами, у которых нет своего отдела аналитики.</span>
+            </li>
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-yes" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10.5 8.5 14 15 6.5"/>
+              </svg>
+              <span>Командам поддержки и удержания, которым нужен ежедневный список приоритетов в рублях, причина риска и замер эффекта с контролем.</span>
+            </li>
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-yes" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10.5 8.5 14 15 6.5"/>
+              </svg>
+              <span>Провайдерам с жёсткими требованиями 152-ФЗ, которым нужна установка в свой контур или на выделенный изолированный сервер в РФ.</span>
+            </li>
+          </ul>
+        </article>
+
+        <article class="landing-fit-card landing-fit-card-no">
+          <div class="landing-fit-head">
+            <h3>Не подойдёт</h3>
+            <span class="ant-tag ant-tag-neutral">Вне рамок</span>
+          </div>
+          <ul class="landing-fit-list">
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-no" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10h10"/>
+              </svg>
+              <span>Крупным компаниям со своей BI-командой, хранилищем данных и собственной моделью прогноза оттока.</span>
+            </li>
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-no" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10h10"/>
+              </svg>
+              <span>Тем, кто ищет автоотправку писем или автообзвон: NoRisk сам клиентам ничего не рассылает, а готовит очередь и черновик для оператора.</span>
+            </li>
+            <li>
+              <svg class="icon icon-sm landing-fit-icon-no" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 10h10"/>
+              </svg>
+              <span>Тем, кто ждёт публичный облачный сервис для загрузки реальных клиентских баз через браузер без договора.</span>
+            </li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq" class="landing-faq-band" aria-labelledby="landing-faq-title">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-faq-title">Частые вопросы</h2>
+        <p class="landing-section-lead">
+          Коротко о 152-ФЗ, источниках данных, ограничениях песочницы и проверке на вашей истории.
+        </p>
+      </div>
+
+      <div class="landing-faq-list">
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Как соблюдается 152-ФЗ и что происходит с данными клиентов?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>В открытой песочнице используются только вымышленные синтетические профили. В боевом контуре система устанавливается на ваш сервер в РФ или на выделенный изолированный сервер под вашу компанию, не делает внешних сетевых запросов и поддерживает обезличивание ПДн клиента по запросу.</p>
+          </div>
+        </details>
+
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Можно ли загрузить свой CSV-файл в онлайн-демо?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>Нет. Загрузка произвольных CSV-файлов на публичном стенде технически заблокирована, чтобы не собирать и не хранить чужие персональные данные. Для проверки на ваших данных мы проводим отдельный расчёт на обезличенных выгрузках.</p>
+          </div>
+        </details>
+
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Откуда берутся данные и какие биллинги поддерживаются?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>NoRisk принимает CSV-выгрузки клиентов и услуг из BILLmanager и других биллингов по понятному контракту колонок (UTF-8 или Windows-1251, разделитель запятая или точка с запятой). Формат вашей выгрузки проверяем до старта на обезличенном файле.</p>
+          </div>
+        </details>
+
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Почему в сервисе нет автоматической отправки писем и звонков?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>Базовые автоматические напоминания об оплате уже есть в биллинге. Задача NoRisk — подсказать команде удержания, с какими ценными клиентами под риском стоит связаться лично, дать причину риска и черновик текста, не превращая работу в спам-рассылку.</p>
+          </div>
+        </details>
+
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Какой сейчас статус продукта и сколько стоит доступ?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>Сейчас продукт находится на этапе раннего MVP: интерактивная песочница полностью бесплатна и открыта без регистрации. Условия боевого пилота и подписки по договору обсуждаем после бесплатного расчёта на вашей истории.</p>
+          </div>
+        </details>
+
+        <details class="landing-faq-item">
+          <summary class="landing-faq-summary">
+            <span>Как попробовать NoRisk на своих исторических данных до пилота?</span>
+            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m5 7.5 5 5 5-5"/>
+            </svg>
+          </summary>
+          <div class="landing-faq-answer">
+            <p>Оставьте запрос в форме ниже и пришлите обезличенные CSV-выгрузки за 3–6 месяцев (без ФИО и контактов). Мы прогоним их через офлайн-бэктест по тем же правилам скоринга и покажем, сколько выручки попадало в риск и как точно отбирались ушедшие клиенты.</p>
+          </div>
+        </details>
       </div>
     </div>
   </section>
@@ -392,7 +545,7 @@
             <div class="field landing-consent-field">
               <label class="checkbox-label" for="privacy_consent">
                 <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox"{{if .ConsentChecked}} checked{{end}}>
-                <span>Согласен с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных</a> и <a href="/terms" target="_blank" rel="noopener noreferrer">Пользовательским соглашением</a></span>
+                <span>Даю согласие на обработку персональных данных в соответствии с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных</a></span>
               </label>
             </div>
 
@@ -401,7 +554,10 @@
                 <span class="spinner htmx-indicator" aria-hidden="true"></span>
                 <span>Отправить отзыв или запрос</span>
               </button>
-              <span class="landing-privacy-note">Сохраняется только в базе этого стенда, без передачи третьим лицам.</span>
+              <div class="landing-feedback-notes">
+                <span class="landing-privacy-note">Сохраняется только в базе этого стенда, без передачи третьим лицам.</span>
+                <span class="landing-terms-note">Отправляя сообщение, вы принимаете <a href="/terms" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>.</span>
+              </div>
             </div>
           </form>
 

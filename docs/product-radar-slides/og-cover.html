@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>NoRisk — обложка 1200×630</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f5f7fa;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --ink2: #475569;
+    --line: #d5dce6;
+    --line-soft: #e6ecf3;
+    --blue: #1677ff;
+    --blue-d: #0e63e6;
+    --blue-bg: #eef4fb;
+    --blue-line: #cdddf1;
+    --red: #c62828;
+    --red-bg: #fdecec;
+    --amb: #9a5b00;
+    --amb-bg: #fff3dc;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+  }
+
+  html,
+  body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+  }
+
+  body {
+    position: relative;
+    background:
+      radial-gradient(660px 540px at 82% 52%, rgba(22, 119, 255, 0.085), transparent 72%),
+      var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Верхняя фирменная полоса и тонкий контур для чёткой рамки на светлом фоне Telegram */
+  body::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 6px;
+    background: var(--blue);
+  }
+
+  body::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid rgba(15, 23, 42, 0.07);
+    pointer-events: none;
+  }
+
+  .og {
+    position: absolute;
+    inset: 6px 0 0 0;
+    padding: 46px 48px 42px;
+    display: grid;
+    grid-template-columns: 636px 440px;
+    gap: 28px;
+    align-items: stretch;
+  }
+
+  /* Левая колонка */
+  .copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 13px;
+    font-size: 34px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+
+  .brand i {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    background: var(--blue);
+    display: block;
+    position: relative;
+    flex: none;
+  }
+
+  .brand i::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    width: 22px;
+    height: 22px;
+    border: 4.5px solid #ffffff;
+    border-radius: 50%;
+    border-right-color: transparent;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.005em;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: var(--blue-bg);
+    color: var(--blue-d);
+    border: 1.5px solid var(--blue-line);
+    white-space: nowrap;
+  }
+
+  .hero-block {
+    margin-top: auto;
+    margin-bottom: auto;
+    padding-top: 10px;
+    padding-bottom: 12px;
+  }
+
+  h1 {
+    font-size: 45px;
+    line-height: 1.12;
+    letter-spacing: -0.032em;
+    font-weight: 800;
+    color: var(--ink);
+  }
+
+  h1 em {
+    font-style: normal;
+    color: var(--blue-d);
+  }
+
+  .sub {
+    margin-top: 26px;
+    font-size: 24px;
+    line-height: 1.38;
+    color: var(--ink2);
+    font-weight: 500;
+    text-wrap: pretty;
+  }
+
+  .sub-meta {
+    margin-top: 14px;
+    font-size: 20px;
+    line-height: 1.35;
+    color: var(--ink);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .sub-meta .dot {
+    color: var(--blue);
+    margin: 0 8px;
+  }
+
+  .foot {
+    padding-top: 20px;
+    border-top: 1.5px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .domain {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    color: var(--blue-d);
+  }
+
+  /* Правая колонка: мини-карточка очереди в стиле слайда 3 */
+  .preview {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .queue-card {
+    background: var(--card);
+    border: 1.5px solid var(--line);
+    border-radius: 26px;
+    padding: 28px 26px 22px;
+    box-shadow:
+      0 22px 46px -22px rgba(15, 23, 42, 0.16),
+      0 4px 12px -4px rgba(15, 23, 42, 0.06);
+  }
+
+  .q-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 12px;
+    padding-bottom: 18px;
+    border-bottom: 1.5px solid var(--line);
+  }
+
+  .q-title {
+    font-size: 21px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+
+  .q-sub {
+    margin-top: 4px;
+    font-size: 15.5px;
+    color: var(--ink2);
+  }
+
+  .q-total {
+    font-size: 34px;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.025em;
+    color: var(--red);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .q-rows {
+    margin-top: 4px;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 0;
+    border-top: 1.5px solid var(--line-soft);
+  }
+
+  .row:first-child {
+    border-top: 0;
+  }
+
+  .sc {
+    flex: none;
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    font-size: 23px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hi {
+    background: var(--red-bg);
+    color: var(--red);
+  }
+
+  .md {
+    background: var(--amb-bg);
+    color: var(--amb);
+  }
+
+  .row-info {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .n {
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .d {
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 1.25;
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+
+  .sum {
+    margin-left: auto;
+    font-size: 21px;
+    font-weight: 800;
+    letter-spacing: -0.015em;
+    color: var(--red);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .sum.is-md {
+    color: var(--amb);
+  }
+
+  .q-foot {
+    margin-top: 4px;
+    padding-top: 14px;
+    border-top: 1.5px solid var(--line-soft);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 14.5px;
+    color: var(--ink2);
+  }
+</style>
+</head>
+<body>
+<main class="og">
+  <section class="copy">
+    <div class="top">
+      <div class="brand"><i></i>NoRisk</div>
+      <span class="badge">Демо без регистрации</span>
+    </div>
+
+    <div class="hero-block">
+      <h1>Кому позвонить <em>сегодня</em>,<br>чтобы не&nbsp;потерять продления</h1>
+
+      <p class="sub">Анализатор риска оттока для хостинг-провайдеров</p>
+      <p class="sub-meta">BILLmanager / CSV<span class="dot" aria-hidden="true">•</span>Ранний MVP</p>
+    </div>
+
+    <div class="foot">
+      <span class="domain">noriskapp.ru</span>
+    </div>
+  </section>
+
+  <aside class="preview" aria-label="Пример очереди клиентов под риском">
+    <div class="queue-card">
+      <div class="q-head">
+        <div>
+          <div class="q-title">Очередь на сегодня</div>
+          <div class="q-sub">Под риском, 3 клиента</div>
+        </div>
+        <div class="q-total">102 700 ₽</div>
+      </div>
+
+      <div class="q-rows">
+        <div class="row">
+          <div class="sc hi">85</div>
+          <div class="row-info">
+            <div class="n">alpha.example.test</div>
+            <div class="d">до конца 2 дн. · баланс 0&nbsp;₽</div>
+          </div>
+          <div class="sum">48 000 ₽</div>
+        </div>
+
+        <div class="row">
+          <div class="sc hi">75</div>
+          <div class="row-info">
+            <div class="n">beta.example.test</div>
+            <div class="d">услуга приостановлена</div>
+          </div>
+          <div class="sum">36 500 ₽</div>
+        </div>
+
+        <div class="row">
+          <div class="sc md">58</div>
+          <div class="row-info">
+            <div class="n">delta.example.test</div>
+            <div class="d">автопродление выкл. · &lt;&nbsp;60&nbsp;дн.</div>
+          </div>
+          <div class="sum is-md">18 200 ₽</div>
+        </div>
+      </div>
+
+      <div class="q-foot">
+        <span>Макет экрана</span>
+        <span>синтетические данные</span>
+      </div>
+    </div>
+  </aside>
+</main>
+</body>
+</html>

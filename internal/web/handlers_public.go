@@ -25,6 +25,9 @@ import (
 
 const (
 	landingPageTitle       = "NoRisk — Анализ рисков оттока для хостинг-провайдеров"
+	landingOGTitle         = "NoRisk — контроль оттока клиентов для хостинг-провайдеров (152-ФЗ)"
+	landingMetaDescription = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и соответствие 152-ФЗ."
+	legalMetaDescription   = "Правовая информация и реквизиты демонстрационного стенда NoRisk для хостинг-провайдеров (152-ФЗ)."
 	feedbackSuccessMessage = "Спасибо! Отзыв сохранён."
 	maxEventPathRunes      = 128
 	maxEventReferrerRunes  = 128
@@ -234,15 +237,22 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 
 	s.recordProductEvent(r, "landing_view")
 
+	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta(r.URL.Path, landingOGTitle, landingMetaDescription)
+
 	s.renderPage(w, http.StatusOK, "landing.html", landingPageData{
 		basePageData: basePageData{
-			Title:         landingPageTitle,
-			Authenticated: sess.Authenticated,
-			OperatorName:  sess.OperatorName,
-			CSRFToken:     sess.CSRFToken,
-			DemoMode:      s.cfg.DemoMode,
-			PublicLanding: s.cfg.PublicLanding,
-			IsLanding:     true,
+			Title:           landingPageTitle,
+			Authenticated:   sess.Authenticated,
+			OperatorName:    sess.OperatorName,
+			CSRFToken:       sess.CSRFToken,
+			DemoMode:        s.cfg.DemoMode,
+			PublicLanding:   s.cfg.PublicLanding,
+			IsLanding:       true,
+			MetaDescription: metaDesc,
+			OGTitle:         ogTitle,
+			OGDescription:   ogDesc,
+			OGURL:           ogURL,
+			OGImage:         ogImage,
 		},
 		FeedbackURL:           s.cfg.FeedbackURL,
 		FeedbackSuccess:       r.URL.Query().Get("feedback") == "ok",
@@ -295,10 +305,30 @@ func isValidOperatorEmail(email string) bool {
 	return true
 }
 
+func (s *Server) publicPageMeta(pagePath, ogTitle, description string) (metaDesc, outTitle, outDesc, ogURL, ogImage string) {
+	normalizedPath := "/" + strings.TrimLeft(strings.TrimSpace(pagePath), "/")
+
+	origin := ""
+	if len(s.cfg.TrustedOrigins) > 0 {
+		origin = strings.TrimRight(strings.TrimSpace(s.cfg.TrustedOrigins[0]), "/")
+	}
+	if origin != "" {
+		ogURL = origin + normalizedPath
+		ogImage = origin + "/static/og-cover.png"
+	} else {
+		ogURL = ""
+		ogImage = "/static/og-cover.png"
+	}
+	return description, ogTitle, description, ogURL, ogImage
+}
+
 func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageName, title, activeNav string) {
 	sess, _ := s.sessionFromRequest(r)
 	base := s.baseData(sess, title, activeNav)
 	base.IsLanding = true
+	base.MetaDescription, base.OGTitle, base.OGDescription, base.OGURL, base.OGImage = s.publicPageMeta(
+		r.URL.Path, title+" — NoRisk", legalMetaDescription,
+	)
 
 	email := strings.TrimSpace(s.cfg.OperatorEmail)
 	data := legalPageData{
@@ -1026,15 +1056,21 @@ func (s *Server) renderFeedbackError(
 		})
 		return
 	}
+	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta("/landing", landingOGTitle, landingMetaDescription)
 	s.renderPage(w, status, "landing.html", landingPageData{
 		basePageData: basePageData{
-			Title:         landingPageTitle,
-			Authenticated: sess.Authenticated,
-			OperatorName:  sess.OperatorName,
-			CSRFToken:     sess.CSRFToken,
-			DemoMode:      s.cfg.DemoMode,
-			PublicLanding: s.cfg.PublicLanding,
-			IsLanding:     true,
+			Title:           landingPageTitle,
+			Authenticated:   sess.Authenticated,
+			OperatorName:    sess.OperatorName,
+			CSRFToken:       sess.CSRFToken,
+			DemoMode:        s.cfg.DemoMode,
+			PublicLanding:   s.cfg.PublicLanding,
+			IsLanding:       true,
+			MetaDescription: metaDesc,
+			OGTitle:         ogTitle,
+			OGDescription:   ogDesc,
+			OGURL:           ogURL,
+			OGImage:         ogImage,
 		},
 		FeedbackURL:           s.cfg.FeedbackURL,
 		FeedbackError:         errMsg,

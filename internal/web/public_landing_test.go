@@ -1695,3 +1695,178 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 		}
 	})
 }
+
+func TestPublicLandingFaviconOGTagsFitFAQAndSeparateConsent(t *testing.T) {
+	t.Run("favicon.svg returns 200 OK with image/svg+xml and is linked in layout", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		srv := newTestServer(t, cfg)
+
+		favRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(favRec, httptest.NewRequest(http.MethodGet, "http://example.local/static/favicon.svg", nil))
+		if favRec.Code != http.StatusOK {
+			t.Fatalf("GET /static/favicon.svg = %d, want 200", favRec.Code)
+		}
+		if ct := favRec.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+			t.Fatalf("GET /static/favicon.svg Content-Type = %q, want image/svg+xml", ct)
+		}
+		svgBody := favRec.Body.String()
+		if !strings.Contains(svgBody, "<svg") || !strings.Contains(svgBody, "#0e63e6") {
+			t.Fatalf("unexpected favicon.svg content: %s", svgBody)
+		}
+		if strings.Contains(svgBody, "xlink:href=") || strings.Contains(svgBody, "url(http") {
+			t.Fatalf("favicon.svg must not reference external resources")
+		}
+
+		landRec := getPage(t, srv, nil, "/landing", false, "")
+		if landRec.Code != http.StatusOK {
+			t.Fatalf("GET /landing = %d, want 200", landRec.Code)
+		}
+		if !strings.Contains(landRec.Body.String(), `<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">`) {
+			t.Fatalf("GET /landing missing SVG favicon link")
+		}
+	})
+
+	t.Run("og-cover.png returns 200 OK with image/png and valid PNG signature", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		srv := newTestServer(t, cfg)
+
+		ogRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(ogRec, httptest.NewRequest(http.MethodGet, "http://example.local/static/og-cover.png", nil))
+		if ogRec.Code != http.StatusOK {
+			t.Fatalf("GET /static/og-cover.png = %d, want 200", ogRec.Code)
+		}
+		if ct := ogRec.Header().Get("Content-Type"); !strings.Contains(ct, "image/png") {
+			t.Fatalf("GET /static/og-cover.png Content-Type = %q, want image/png", ct)
+		}
+		pngBytes := ogRec.Body.Bytes()
+		pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+		if len(pngBytes) <= len(pngSig) || !bytes.HasPrefix(pngBytes, pngSig) {
+			t.Fatalf("GET /static/og-cover.png body is empty or missing PNG signature (len=%d)", len(pngBytes))
+		}
+	})
+
+	t.Run("OG tags use absolute TrustedOrigins URL and clean Russian copy", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srv := newTestServer(t, cfg)
+
+		req := httptest.NewRequest(http.MethodGet, "http://internal-container:8080/", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+
+		for _, want := range []string{
+			`<meta name="description" content="`,
+			`<meta property="og:type" content="website">`,
+			`<meta property="og:title" content="` + landingOGTitle + `">`,
+			`<meta property="og:description" content="` + landingMetaDescription + `">`,
+			`<meta property="og:url" content="https://noriskapp.ru/">`,
+			`<meta property="og:image" content="https://noriskapp.ru/static/og-cover.png">`,
+			`<meta property="og:image:width" content="1200">`,
+			`<meta property="og:image:height" content="630">`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET / missing OG/meta tag %q", want)
+			}
+		}
+
+		for _, forbid := range []string{"B2B", "b2b", "умный", "революционный", "экосистема", " ИИ "} {
+			if strings.Contains(landingOGTitle, forbid) || strings.Contains(landingMetaDescription, forbid) {
+				t.Errorf("OG copy must not contain %q", forbid)
+			}
+		}
+
+		_, _, _, normURL, normImg := srv.publicPageMeta("//landing", "t", "d")
+		if normURL != "https://noriskapp.ru/landing" || normImg != "https://noriskapp.ru/static/og-cover.png" {
+			t.Errorf("publicPageMeta('//landing') = (%q, %q), want https://noriskapp.ru/landing and https://noriskapp.ru/static/og-cover.png", normURL, normImg)
+		}
+	})
+
+	t.Run("Host Header Injection blocked when TrustedOrigins is empty", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.CookieSecure = false
+		srv := newTestServer(t, cfg)
+
+		for _, evilHost := range []string{"evil.example", "evil.example/phish?x=1"} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/landing", nil)
+			req.Host = evilHost
+			req.Header.Set("X-Forwarded-Proto", "https")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /landing with Host=%q = %d, want 200", evilHost, rec.Code)
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, "evil.example") {
+				t.Errorf("Host Header Injection leaked %q into landing HTML", evilHost)
+			}
+			if strings.Contains(body, `<meta property="og:url"`) {
+				t.Errorf("GET /landing must omit og:url when TrustedOrigins is empty (Host=%q)", evilHost)
+			}
+			if !strings.Contains(body, `<meta property="og:image" content="/static/og-cover.png">`) {
+				t.Errorf("GET /landing must use relative og:image when TrustedOrigins is empty (Host=%q)", evilHost)
+			}
+		}
+	})
+
+	t.Run("landing renders fit block, 6-item native FAQ, and separate privacy consent", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		srv := newTestServer(t, cfg)
+
+		rec := getPage(t, srv, nil, "/landing", false, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /landing = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+
+		for _, want := range []string{
+			`id="fit"`,
+			"Кому подойдёт, а кому нет",
+			"Подойдёт",
+			"Не подойдёт",
+			`id="faq"`,
+			"Частые вопросы",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET /landing missing %q", want)
+			}
+		}
+
+		if got := strings.Count(body, `<details class="landing-faq-item">`); got != 6 {
+			t.Errorf("FAQ <details> count = %d, want 6", got)
+		}
+		if got := strings.Count(body, `<summary class="landing-faq-summary">`); got != 6 {
+			t.Errorf("FAQ <summary> count = %d, want 6", got)
+		}
+
+		consentLabelRe := regexp.MustCompile(`(?s)<label class="checkbox-label" for="privacy_consent">(.*?)</label>`)
+		match := consentLabelRe.FindStringSubmatch(body)
+		if len(match) < 2 {
+			t.Fatalf("privacy_consent label not found in landing HTML")
+		}
+		consentLabelHTML := match[1]
+		if !strings.Contains(consentLabelHTML, `href="/privacy"`) || !strings.Contains(consentLabelHTML, "обработку персональных данных") {
+			t.Errorf("privacy_consent label must reference personal data policy: %s", consentLabelHTML)
+		}
+		if strings.Contains(consentLabelHTML, "/terms") || strings.Contains(consentLabelHTML, "Пользовательским соглашением") {
+			t.Errorf("privacy_consent label must NOT bundle /terms: %s", consentLabelHTML)
+		}
+		if !strings.Contains(body, `Отправляя сообщение, вы принимаете <a href="/terms"`) {
+			t.Errorf("expected separate /terms acceptance note under submit button")
+		}
+	})
+}
+

@@ -72,14 +72,19 @@ type Server struct {
 }
 
 type basePageData struct {
-	Title         string
-	ActiveNav     string
-	Authenticated bool
-	OperatorName  string
-	CSRFToken     string
-	DemoMode      bool
-	PublicLanding bool
-	IsLanding     bool
+	Title           string
+	ActiveNav       string
+	Authenticated   bool
+	OperatorName    string
+	CSRFToken       string
+	DemoMode        bool
+	PublicLanding   bool
+	IsLanding       bool
+	MetaDescription string
+	OGTitle         string
+	OGDescription   string
+	OGURL           string
+	OGImage         string
 }
 
 type loginPageData struct {
