@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net"
@@ -24,7 +25,7 @@ import (
 )
 
 const (
-	landingPageTitle       = "NoRisk — Анализ рисков оттока для хостинг-провайдеров"
+	landingPageTitle       = "Анализ рисков оттока для хостинг-провайдеров"
 	landingOGTitle         = "NoRisk — контроль оттока клиентов для хостинг-провайдеров (152-ФЗ)"
 	landingMetaDescription = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и соответствие 152-ФЗ."
 	legalMetaDescription   = "Правовая информация и реквизиты демонстрационного стенда NoRisk для хостинг-провайдеров (152-ФЗ)."
@@ -305,13 +306,17 @@ func isValidOperatorEmail(email string) bool {
 	return true
 }
 
+func (s *Server) publicOrigin() string {
+	if len(s.cfg.TrustedOrigins) == 0 {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(s.cfg.TrustedOrigins[0]), "/")
+}
+
 func (s *Server) publicPageMeta(pagePath, ogTitle, description string) (metaDesc, outTitle, outDesc, ogURL, ogImage string) {
 	normalizedPath := "/" + strings.TrimLeft(strings.TrimSpace(pagePath), "/")
 
-	origin := ""
-	if len(s.cfg.TrustedOrigins) > 0 {
-		origin = strings.TrimRight(strings.TrimSpace(s.cfg.TrustedOrigins[0]), "/")
-	}
+	origin := s.publicOrigin()
 	if origin != "" {
 		ogURL = origin + normalizedPath
 		ogImage = origin + "/static/og-cover.png"
@@ -320,6 +325,78 @@ func (s *Server) publicPageMeta(pagePath, ogTitle, description string) (metaDesc
 		ogImage = "/static/og-cover.png"
 	}
 	return description, ogTitle, description, ogURL, ogImage
+}
+
+type sitemapURLSet struct {
+	XMLName xml.Name     `xml:"http://www.sitemaps.org/schemas/sitemap/0.9 urlset"`
+	URLs    []sitemapURL `xml:"url"`
+}
+
+type sitemapURL struct {
+	Loc string `xml:"loc"`
+}
+
+func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if !s.cfg.PublicLanding {
+		_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
+		return
+	}
+	var b strings.Builder
+	b.WriteString("User-agent: *\n")
+	b.WriteString("Allow: /$\n")
+	b.WriteString("Allow: /landing\n")
+	b.WriteString("Allow: /privacy\n")
+	b.WriteString("Allow: /terms\n")
+	b.WriteString("Allow: /contacts-requisites\n")
+	b.WriteString("Allow: /static/\n")
+	b.WriteString("Disallow: /queue\n")
+	b.WriteString("Disallow: /import\n")
+	b.WriteString("Disallow: /customers/\n")
+	b.WriteString("Disallow: /report\n")
+	b.WriteString("Disallow: /login\n")
+	b.WriteString("Disallow: /logout\n")
+	b.WriteString("Disallow: /demo/\n")
+	b.WriteString("Disallow: /feedback\n")
+	if origin := s.publicOrigin(); origin != "" {
+		b.WriteString("\nSitemap: ")
+		b.WriteString(origin)
+		b.WriteString("/sitemap.xml\n")
+	}
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.PublicLanding {
+		http.NotFound(w, r)
+		return
+	}
+	origin := s.publicOrigin()
+	if origin == "" {
+		http.NotFound(w, r)
+		return
+	}
+	doc := sitemapURLSet{
+		URLs: []sitemapURL{
+			{Loc: origin + "/"},
+			{Loc: origin + "/landing"},
+			{Loc: origin + "/privacy"},
+			{Loc: origin + "/terms"},
+			{Loc: origin + "/contacts-requisites"},
+		},
+	}
+	payload, err := xml.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Error("marshal sitemap.xml failed", "err", err)
+		}
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	_, _ = w.Write([]byte(xml.Header))
+	_, _ = w.Write(payload)
+	_, _ = w.Write([]byte("\n"))
 }
 
 func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageName, title, activeNav string) {

@@ -194,6 +194,8 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 
 	// Public endpoints.
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxtGet)
+	mux.HandleFunc("GET /sitemap.xml", s.handleSitemapXMLGet)
 	mux.Handle("GET /static/", staticHandler)
 	mux.HandleFunc("GET /login", s.handleLoginGet)
 	mux.HandleFunc("POST /login", s.handleLoginPost)

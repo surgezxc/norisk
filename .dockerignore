@@ -11,3 +11,4 @@ data/
 specs/
 tests/
 node_modules/
+.ua/

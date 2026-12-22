@@ -1933,3 +1933,133 @@ func TestRecordProductEventBoundedTimeoutDoesNotBlockLanding(t *testing.T) {
 	}
 }
 
+func TestLandingTitleAndSEOEndpoints(t *testing.T) {
+	t.Run("landing title has no duplicated brand suffix", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srv := newTestServer(t, cfg)
+
+		req := httptest.NewRequest(http.MethodGet, "https://noriskapp.ru/", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / = %d, want 200", rec.Code)
+		}
+		wantTitle := "<title>Анализ рисков оттока для хостинг-провайдеров — NoRisk</title>"
+		if !strings.Contains(rec.Body.String(), wantTitle) {
+			t.Fatalf("GET / missing expected title %q", wantTitle)
+		}
+		if strings.Contains(rec.Body.String(), "NoRisk — Анализ рисков оттока") {
+			t.Fatalf("GET / still contains duplicated NoRisk prefix in title")
+		}
+	})
+
+	t.Run("robots.txt and sitemap.xml when public landing enabled with trusted origin", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srv := newTestServer(t, cfg)
+
+		reqRobots := httptest.NewRequest(http.MethodGet, "http://evil.example/robots.txt", nil)
+		recRobots := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recRobots, reqRobots)
+		if recRobots.Code != http.StatusOK {
+			t.Fatalf("GET /robots.txt = %d, want 200", recRobots.Code)
+		}
+		robotsBody := recRobots.Body.String()
+		for _, want := range []string{
+			"User-agent: *",
+			"Allow: /$",
+			"Allow: /landing",
+			"Disallow: /queue",
+			"Disallow: /import",
+			"Disallow: /customers/",
+			"Disallow: /report",
+			"Sitemap: https://noriskapp.ru/sitemap.xml",
+		} {
+			if !strings.Contains(robotsBody, want) {
+				t.Errorf("robots.txt missing %q:\n%s", want, robotsBody)
+			}
+		}
+		if strings.Contains(robotsBody, "evil.example") {
+			t.Errorf("robots.txt leaked request Host:\n%s", robotsBody)
+		}
+
+		reqMap := httptest.NewRequest(http.MethodGet, "http://evil.example/sitemap.xml", nil)
+		recMap := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recMap, reqMap)
+		if recMap.Code != http.StatusOK {
+			t.Fatalf("GET /sitemap.xml = %d, want 200", recMap.Code)
+		}
+		if ct := recMap.Header().Get("Content-Type"); !strings.Contains(ct, "application/xml") {
+			t.Errorf("sitemap.xml Content-Type = %q, want application/xml", ct)
+		}
+		mapBody := recMap.Body.String()
+		for _, want := range []string{
+			"http://www.sitemaps.org/schemas/sitemap/0.9",
+			"<loc>https://noriskapp.ru/</loc>",
+			"<loc>https://noriskapp.ru/landing</loc>",
+			"<loc>https://noriskapp.ru/privacy</loc>",
+			"<loc>https://noriskapp.ru/terms</loc>",
+			"<loc>https://noriskapp.ru/contacts-requisites</loc>",
+		} {
+			if !strings.Contains(mapBody, want) {
+				t.Errorf("sitemap.xml missing %q:\n%s", want, mapBody)
+			}
+		}
+		if strings.Contains(mapBody, "evil.example") {
+			t.Errorf("sitemap.xml leaked request Host:\n%s", mapBody)
+		}
+	})
+
+	t.Run("public landing without TrustedOrigins omits sitemap", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.CookieSecure = false
+		srv := newTestServer(t, cfg)
+
+		recRobots := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recRobots, httptest.NewRequest(http.MethodGet, "http://evil.example/robots.txt", nil))
+		if recRobots.Code != http.StatusOK {
+			t.Fatalf("GET /robots.txt = %d, want 200", recRobots.Code)
+		}
+		if strings.Contains(recRobots.Body.String(), "Sitemap:") {
+			t.Errorf("robots.txt must omit Sitemap when TrustedOrigins is empty:\n%s", recRobots.Body.String())
+		}
+
+		recMap := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recMap, httptest.NewRequest(http.MethodGet, "http://evil.example/sitemap.xml", nil))
+		if recMap.Code != http.StatusNotFound {
+			t.Fatalf("GET /sitemap.xml = %d, want 404 when TrustedOrigins is empty", recMap.Code)
+		}
+	})
+
+	t.Run("private mode disallows crawling and returns 404 for sitemap", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = false
+		cfg.DemoMode = false
+		cfg.AdminPassword = "strong-test-password-123"
+		srv := newTestServer(t, cfg)
+
+		recRobots := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recRobots, httptest.NewRequest(http.MethodGet, "http://example.local/robots.txt", nil))
+		if recRobots.Code != http.StatusOK {
+			t.Fatalf("GET /robots.txt = %d, want 200", recRobots.Code)
+		}
+		if got := recRobots.Body.String(); got != "User-agent: *\nDisallow: /\n" {
+			t.Fatalf("private robots.txt = %q, want Disallow: /", got)
+		}
+
+		recMap := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recMap, httptest.NewRequest(http.MethodGet, "http://example.local/sitemap.xml", nil))
+		if recMap.Code != http.StatusNotFound {
+			t.Fatalf("private GET /sitemap.xml = %d, want 404", recMap.Code)
+		}
+	})
+}
+
