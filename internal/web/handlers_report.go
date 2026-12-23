@@ -63,7 +63,7 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := reportPageData{
-		basePageData:  s.baseData(sess, "Отчёт", "report"),
+		basePageData:  s.baseDataWithSidebar(r.Context(), sess, "Отчёт", "report"),
 		WindowDays:    rep.WindowDays,
 		MinLossRub:    minLossRub,
 		NoControlMode: noControlMode,

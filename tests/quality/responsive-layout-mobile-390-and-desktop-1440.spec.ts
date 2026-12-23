@@ -44,7 +44,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
+      .getByRole('button', { name: 'Отметить контакт' })
       .click();
     expect((await contactedPromise).status()).toBe(200);
 
@@ -52,7 +52,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
     const skipPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Пропустить Эпсилон' }).click();
+    await page.getByRole('button', { name: 'Пропустить ИП Бета' }).click();
     expect((await skipPromise).status()).toBe(200);
 
     expect((await importCsvSnapshot(page, 'snapshot_2.csv', '2026-12-08')).status()).toBe(200);
@@ -132,7 +132,7 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
         vp.width,
       );
       await assertFitsHorizontallyInViewport(
-        page.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }),
+        page.getByRole('button', { name: 'Отметить контакт' }),
         vp.width,
       );
 

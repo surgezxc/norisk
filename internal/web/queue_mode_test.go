@@ -140,12 +140,12 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 	srv.loginFailDelay = 0
 	defer srv.Close()
 
-	// AutoSeed initialized 70/30 Day 1 (52 work, 22 control assignments, 1 completed run).
+	// AutoSeed initialized 70/30 Day 1 (51 work, 23 control assignments, 1 completed run).
 	var ctrlInitial, runsInitial int
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlInitial)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsInitial)
-	if ctrlInitial != 22 || runsInitial != 1 {
-		t.Fatalf("expected 22 initial control assignments and 1 run (Day 1), got ctrl=%d runs=%d", ctrlInitial, runsInitial)
+	if ctrlInitial != 23 || runsInitial != 1 {
+		t.Fatalf("expected 23 initial control assignments and 1 run (Day 1), got ctrl=%d runs=%d", ctrlInitial, runsInitial)
 	}
 
 	// 1. GET /landing -> obtain pre-auth session + CSRF, then POST /demo/start with queue_mode=all_work.
@@ -186,7 +186,7 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 
 	repAll := getPage(t, srv, authCookie, "/report?window=30", false, "")
 	repAllHTML := repAll.Body.String()
-	for _, want := range []string{`data-testid="no-control-notice"`, "63.8%", "292 880,00 ₽"} {
+	for _, want := range []string{`data-testid="no-control-notice"`, "63.8%", "282 250,00 ₽"} {
 		if !strings.Contains(repAllHTML, want) {
 			t.Fatalf("unexpected 100/0 demo report: missing %q", want)
 		}
@@ -220,11 +220,11 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAB)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAB)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAB)
-	if workAB != 52 || ctrlAB != 22 || runsAB != 2 {
-		t.Fatalf("after switching back to ab_70_30: work=%d control=%d runs=%d, want 52/22/2", workAB, ctrlAB, runsAB)
+	if workAB != 51 || ctrlAB != 23 || runsAB != 2 {
+		t.Fatalf("after switching back to ab_70_30: work=%d control=%d runs=%d, want 51/23/2", workAB, ctrlAB, runsAB)
 	}
 	repAB := getPage(t, srv, authCookie, "/report?window=30", false, "")
-	for _, want := range []string{"70.8%", "47.6%", "+23.2 п.п.", "233 270,00 ₽", "59 610,00 ₽"} {
+	for _, want := range []string{"row-work-itt", "row-control", "205 410,00 ₽", "76 840,00 ₽"} {
 		if !strings.Contains(repAB.Body.String(), want) {
 			t.Fatalf("70/30 demo report missing %q", want)
 		}

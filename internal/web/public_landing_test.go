@@ -197,9 +197,9 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("completed runs after /demo/start = %d, want 1", runsAfterStart)
 	}
 
-	// Day 1 /queue has 52 hot customers (all >= 70, 0 "Снижен" badges) and interactive card action works.
+	// Day 1 /queue has 51 hot customers (all >= 70, 0 "Снижен" badges) and interactive card action works.
 	qRec := getPage(t, srv, authCookie, "/queue", false, "")
-	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "ООО «СеверЛогистик»") || !strings.Contains(qRec.Body.String(), "24 460,00 ₽") {
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "ООО «СеверЛогистик»") || !strings.Contains(qRec.Body.String(), "13 823,49 ₽") {
 		t.Fatalf("GET /queue after /demo/start missing expected Day 1 customer/loss; status=%d", qRec.Code)
 	}
 	if strings.Contains(qRec.Body.String(), "Снижен") {
@@ -285,7 +285,7 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("GET /report = %d, want 200", repRec.Code)
 	}
 	repHTML := repRec.Body.String()
-	for _, want := range []string{"70.8%", "47.6%", "+23.2 п.п.", "233 270,00 ₽", "59 610,00 ₽"} {
+	for _, want := range []string{"64.6%", "61.9%", "+2.7 п.п.", "205 410,00 ₽", "76 840,00 ₽"} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report after /demo/advance missing %q", want)
 		}

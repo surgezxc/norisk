@@ -11,7 +11,16 @@ import (
 	"strings"
 
 	"norisk/internal/cohort"
+	"norisk/internal/domain"
 )
+
+// QueueViewOption describes one available queue cohort/segment option in the view dropdown.
+type QueueViewOption struct {
+	Value    string
+	Label    string
+	Selected bool
+	TestID   string
+}
 
 // QueueSortOption describes one available sort option for the queue toolbar dropdown.
 type QueueSortOption struct {
@@ -36,8 +45,11 @@ type queuePageData struct {
 	Status           string
 	Sort             string
 	EffectiveSort    string
+	ViewOptions      []QueueViewOption
 	SortOptions      []QueueSortOption
+	OOB              bool
 	HasRuns          bool
+	LimitedDataMode  bool
 	ErasedFlash      bool
 	NoControlMode    bool
 	ControlPercent   int
@@ -171,6 +183,8 @@ type customerPageData struct {
 	basePageData
 	Detail      *cohort.CustomerDetail
 	MinLossRub  int64
+	BillingURL  string
+	ReasonTags  []domain.ReasonTagOption
 	ActionError string
 	EraseError  string
 }
@@ -237,12 +251,22 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	sortParam = normalizeSortForTab(res.Tab, sortParam)
 	effectiveSort := cohort.EffectiveQueueSort(res.Tab, sortParam)
 	sortOptions := buildQueueSortOptions(res.Tab, effectiveSort)
+	viewOptions := buildQueueViewOptions(res.Tab, res.TabCounts, noControlMode)
 
 	hasRuns := false
+	limitedDataMode := false
 	if s.db != nil {
 		var cnt int
 		if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&cnt); err == nil && cnt > 0 {
 			hasRuns = true
+			var lm int
+			if lmErr := s.db.QueryRowContext(r.Context(), `
+				SELECT limited_data_mode FROM score_runs
+				WHERE status = 'completed'
+				ORDER BY as_of DESC, id DESC LIMIT 1
+			`).Scan(&lm); lmErr == nil {
+				limitedDataMode = lm == 1
+			}
 		}
 	}
 
@@ -258,15 +282,19 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	isQueueHTMX := isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "queue-table"
 	data := queuePageData{
-		basePageData:     s.baseData(sess, "Очередь", "queue"),
+		basePageData:     s.baseDataWithSidebar(r.Context(), sess, "Очередь", "queue"),
 		Tab:              res.Tab,
 		MinLossRub:       minLossRub,
 		Status:           status,
 		Sort:             sortParam,
 		EffectiveSort:    effectiveSort,
+		ViewOptions:      viewOptions,
 		SortOptions:      sortOptions,
+		OOB:              isQueueHTMX,
 		HasRuns:          hasRuns,
+		LimitedDataMode:  limitedDataMode,
 		ErasedFlash:      q.Get("erased") == "1",
 		NoControlMode:    noControlMode,
 		ControlPercent:   activeControlPercent,
@@ -276,8 +304,8 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		Rows:             rows,
 	}
 
-	if isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "queue-table" {
-		s.renderBlock(w, http.StatusOK, "queue.html", "queue_table", data)
+	if isQueueHTMX {
+		s.renderBlock(w, http.StatusOK, "queue.html", "queue_htmx", data)
 		return
 	}
 	if !isHTMX(r) {
@@ -311,9 +339,11 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		s.recordProductEvent(r, "customer_view")
 	}
 	s.renderPage(w, http.StatusOK, "customer.html", customerPageData{
-		basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+		basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
 		Detail:       detail,
 		MinLossRub:   minLossRub,
+		BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
+		ReasonTags:   domain.AllReasonTags,
 	})
 }
 
@@ -335,6 +365,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	}
 	status := strings.TrimSpace(r.FormValue("status"))
 	note := r.FormValue("note")
+	reasonTag := strings.TrimSpace(r.FormValue("reason_tag"))
 	source := strings.TrimSpace(r.FormValue("source"))
 	tab := strings.TrimSpace(r.FormValue("tab"))
 	if tab != cohort.TabWork && tab != cohort.TabControl && tab != cohort.TabLowRisk && tab != cohort.TabNoScore {
@@ -355,6 +386,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		OperatorID: sess.OperatorName,
 		Status:     status,
 		Note:       note,
+		ReasonTag:  reasonTag,
 	})
 	if err != nil {
 		switch {
@@ -373,6 +405,9 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			return
 		case errors.Is(err, cohort.ErrNoteTooLong):
 			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Заметка слишком длинная (максимум 1000 символов).", true)
+			return
+		case errors.Is(err, cohort.ErrInvalidReasonTag):
+			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Недопустимый тег причины.", true)
 			return
 		case errors.Is(err, cohort.ErrInvalidActionStatus), errors.Is(err, cohort.ErrInvalidOperator):
 			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Некорректный статус действия.", true)
@@ -412,6 +447,8 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
+			BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
+			ReasonTags:   domain.AllReasonTags,
 		})
 		return
 	}
@@ -471,7 +508,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		s.renderPage(w, http.StatusBadRequest, "customer.html", customerPageData{
-			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+			basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			EraseError:   eraseErrMsg,
@@ -522,7 +559,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		s.renderPage(w, http.StatusTooManyRequests, "customer.html", customerPageData{
-			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+			basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			EraseError:   eraseCooldownMsg,
@@ -578,9 +615,11 @@ func (s *Server) renderActionError(
 		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err == nil {
 			data := customerPageData{
-				basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+				basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
 				Detail:       detail,
 				MinLossRub:   minLossRub,
+				BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
+				ReasonTags:   domain.AllReasonTags,
 				ActionError:  msg,
 			}
 			if isHTMX(r) {
@@ -613,17 +652,18 @@ func (s *Server) renderActionError(
 
 func queueItemFromDetail(d *cohort.CustomerDetail) cohort.QueueItem {
 	item := cohort.QueueItem{
-		AccountID:         d.AccountID,
-		ExternalID:        d.ExternalID,
-		DisplayName:       d.DisplayName,
-		Email:             d.Email,
-		Currency:          d.Currency,
-		ScoreStatus:       d.ScoreStatus,
-		RiskScore:         d.RiskScore,
-		ExpectedLossMinor: d.ExpectedLossMinor,
-		RiskReason:        d.RiskReason,
-		ActionStatus:      d.ActionStatus,
-		UpdatedAt:         d.UpdatedAt,
+		AccountID:           d.AccountID,
+		ExternalID:          d.ExternalID,
+		DisplayName:         d.DisplayName,
+		Email:               d.Email,
+		Currency:            d.Currency,
+		ScoreStatus:         d.ScoreStatus,
+		RiskScore:           d.RiskScore,
+		ExpectedLossMinor:   d.ExpectedLossMinor,
+		NearestPaymentMinor: d.NearestPaymentMinor,
+		RiskReason:          d.RiskReason,
+		ActionStatus:        d.ActionStatus,
+		UpdatedAt:           d.UpdatedAt,
 	}
 	if d.Assignment != nil {
 		item.Cohort = d.Assignment.Cohort
@@ -633,6 +673,14 @@ func queueItemFromDetail(d *cohort.CustomerDetail) cohort.QueueItem {
 		item.WindowEndAt = &we
 	}
 	return item
+}
+
+func (s *Server) buildBillingAccountURL(externalID string) string {
+	tmpl := strings.TrimSpace(s.cfg.BillingAccountURL)
+	if tmpl == "" || strings.TrimSpace(externalID) == "" {
+		return ""
+	}
+	return strings.ReplaceAll(tmpl, "{account_id}", url.QueryEscape(externalID))
 }
 
 func parsePositiveID(raw string) (int64, bool) {
@@ -662,6 +710,40 @@ func normalizeSortForTab(tab, rawSort string) string {
 	default:
 		return s
 	}
+}
+
+func buildQueueViewOptions(activeTab string, counts cohort.QueueTabCounts, noControlMode bool) []QueueViewOption {
+	opts := []QueueViewOption{
+		{
+			Value:    cohort.TabWork,
+			Label:    fmt.Sprintf("Рабочая очередь (%d)", counts.Work),
+			Selected: activeTab == cohort.TabWork,
+			TestID:   "tab-work",
+		},
+	}
+	if !(noControlMode && counts.Control == 0) {
+		opts = append(opts, QueueViewOption{
+			Value:    cohort.TabControl,
+			Label:    fmt.Sprintf("Контрольная группа (%d)", counts.Control),
+			Selected: activeTab == cohort.TabControl,
+			TestID:   "tab-control",
+		})
+	}
+	opts = append(opts,
+		QueueViewOption{
+			Value:    cohort.TabLowRisk,
+			Label:    fmt.Sprintf("Низкий риск < 70 (%d)", counts.LowRisk),
+			Selected: activeTab == cohort.TabLowRisk,
+			TestID:   "tab-low-risk",
+		},
+		QueueViewOption{
+			Value:    cohort.TabNoScore,
+			Label:    fmt.Sprintf("Без оценки (%d)", counts.NoScore),
+			Selected: activeTab == cohort.TabNoScore,
+			TestID:   "tab-no-score",
+		},
+	)
+	return opts
 }
 
 func buildQueueSortOptions(tab, effectiveSort string) []QueueSortOption {

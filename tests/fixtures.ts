@@ -293,7 +293,7 @@ export async function importCsvSnapshot(
   if (!page.url().endsWith('/import')) {
     await page.goto('/import');
   }
-  await page.locator('input[type="file"]').setInputFiles(fixturePath(fileName));
+  await page.locator('#csv-file').setInputFiles(fixturePath(fileName));
   if (asOf !== undefined) {
     await page.getByLabel('Дата среза (опционально)').fill(asOf);
   }

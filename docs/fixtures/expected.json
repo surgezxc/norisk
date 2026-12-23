@@ -9,22 +9,22 @@
     "accounts": {
       "acc_101": {
         "score_status": "scored",
-        "risk_score": 75,
-        "expected_loss_minor": 375000,
+        "risk_score": 78,
+        "expected_loss_minor": 196168,
         "loss_bucket": "mid",
         "balance_minor": 0
       },
       "acc_102": {
         "score_status": "scored",
         "risk_score": 70,
-        "expected_loss_minor": 105000,
-        "loss_bucket": "mid",
+        "expected_loss_minor": 56281,
+        "loss_bucket": "low",
         "balance_minor": 100000
       },
       "acc_103": {
         "score_status": "scored",
-        "risk_score": 28,
-        "expected_loss_minor": 84000,
+        "risk_score": 63,
+        "expected_loss_minor": 60544,
         "loss_bucket": null,
         "balance_minor": null
       },
@@ -37,8 +37,8 @@
       },
       "acc_105": {
         "score_status": "scored",
-        "risk_score": 74,
-        "expected_loss_minor": 338000,
+        "risk_score": 82,
+        "expected_loss_minor": 185076,
         "loss_bucket": "mid",
         "balance_minor": 0
       }
@@ -49,35 +49,35 @@
     "as_of": "2026-12-08T00:00:00Z",
     "assignments_before_import": {
       "acc_101": { "cohort": "work", "contact_status": "contacted" },
-      "acc_102": { "cohort": "control", "contact_status": "none" },
-      "acc_105": { "cohort": "work", "contact_status": "skipped" }
+      "acc_102": { "cohort": "work", "contact_status": "skipped" },
+      "acc_105": { "cohort": "control", "contact_status": "none" }
     },
     "expected_events": [
       { "service_id": "srv_1001", "account_id": "acc_101", "event_type": "renewed", "cohort": "work", "contact_status": "contacted", "amount_minor": 500000 },
-      { "service_id": "srv_1002", "account_id": "acc_102", "event_type": "churned", "cohort": "control", "contact_status": "none", "amount_minor": 200000 },
-      { "service_id": "srv_1005a", "account_id": "acc_105", "event_type": "renewed", "cohort": "work", "contact_status": "skipped", "amount_minor": 400000 },
-      { "service_id": "srv_1005b", "account_id": "acc_105", "event_type": "churned", "cohort": "work", "contact_status": "skipped", "amount_minor": 100000 }
+      { "service_id": "srv_1002", "account_id": "acc_102", "event_type": "churned", "cohort": "work", "contact_status": "skipped", "amount_minor": 200000 },
+      { "service_id": "srv_1005a", "account_id": "acc_105", "event_type": "renewed", "cohort": "control", "contact_status": "none", "amount_minor": 400000 },
+      { "service_id": "srv_1005b", "account_id": "acc_105", "event_type": "churned", "cohort": "control", "contact_status": "none", "amount_minor": 100000 }
     ],
     "report_30d": {
       "small_sample_warning": true,
       "work_itt": {
         "customers_resolved": 2,
         "renewed": 1,
-        "churned": 0,
-        "mixed": 1,
-        "renewed_revenue_minor": 900000
+        "churned": 1,
+        "mixed": 0,
+        "renewed_revenue_minor": 500000
       },
       "work_breakdown": {
         "contacted": { "customers_resolved": 1, "renewed": 1, "churned": 0, "mixed": 0, "renewed_revenue_minor": 500000 },
-        "skipped":   { "customers_resolved": 1, "renewed": 0, "churned": 0, "mixed": 1, "renewed_revenue_minor": 400000 },
+        "skipped":   { "customers_resolved": 1, "renewed": 0, "churned": 1, "mixed": 0, "renewed_revenue_minor": 0 },
         "none":      { "customers_resolved": 0, "renewed": 0, "churned": 0, "mixed": 0, "renewed_revenue_minor": 0 }
       },
       "control": {
         "customers_resolved": 1,
         "renewed": 0,
-        "churned": 1,
-        "mixed": 0,
-        "renewed_revenue_minor": 0
+        "churned": 0,
+        "mixed": 1,
+        "renewed_revenue_minor": 400000
       }
     }
   },

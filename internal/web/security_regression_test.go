@@ -412,9 +412,8 @@ func TestActionPanelPreservedOn400_ProgressiveEnhancement_AndErased409(t *testin
 		`id="action-panel"`,
 		`data-testid="action-error"`,
 		`Заметка слишком длинная`,
-		`data-testid="copy-and-contacted-btn"`,
+		`data-testid="mark-contacted-btn"`,
 		`data-testid="mark-skipped-btn"`,
-		`data-testid="mark-undone-btn"`,
 		`data-testid="contacted-with-note-form"`,
 		`id="action-note"`,
 		`data-testid="action-history"`,
@@ -439,7 +438,7 @@ func TestActionPanelPreservedOn400_ProgressiveEnhancement_AndErased409(t *testin
 	for _, want := range []string{
 		"<!DOCTYPE html>",
 		`data-testid="action-error"`,
-		`data-testid="copy-and-contacted-btn"`,
+		`data-testid="mark-contacted-btn"`,
 		`data-testid="contacted-with-note-form"`,
 	} {
 		if !strings.Contains(plainHTML, want) {
@@ -755,4 +754,61 @@ func TestXSSRegression_EscapedAcrossLoginActionsAndCSV(t *testing.T) {
 		t.Fatalf("GET /report bad query = %d, want 200", reportBadRes.Code)
 	}
 	assertNoRawPayloads(t, "GET /report bad query", reportBadRes.Body.String())
+}
+
+func TestImport_TwoCSV_SkippedOrderRows_AndLimitedDataBanner(t *testing.T) {
+	cfg := defaultTestConfig()
+	srv, _ := newTestServerWithLogs(t, cfg)
+	cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
+
+	servicesCSV := strings.Join([]string{
+		"account_id;service_id;price;status;expires_at",
+		"acc_m1;srv_m1;5 000,00 RUB;active;2026-12-03",
+		"acc_m1;srv_m2;1 200 ₽;обрабатывается;2026-12-04",
+	}, "\n")
+	clientsCSV := strings.Join([]string{
+		"account_id;display_name;phone",
+		"acc_m1;ООО Два Файла;+79991112233",
+	}, "\n")
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("_csrf", csrf)
+	_ = mw.WriteField("as_of", "2026-12-01")
+	fw1, err := mw.CreateFormFile("file", "services.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw1.Write([]byte(servicesCSV))
+	fw2, err := mw.CreateFormFile("clients_file", "clients.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw2.Write([]byte(clientsCSV))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/import", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /import (2 CSV) status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	html := rec.Body.String()
+	for _, want := range []string{"Пропущено промежуточных строк", "Только сроки и статусы"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("POST /import (2 CSV) missing %q in %s", want, html)
+		}
+	}
+
+	qRec := getPage(t, srv, cookie, "/queue", false, "")
+	if qRec.Code != http.StatusOK || !strings.Contains(qRec.Body.String(), "queue-limited-mode-banner") {
+		t.Fatalf("GET /queue missing limited-data-mode banner: status=%d", qRec.Code)
+	}
+	if !strings.Contains(qRec.Body.String(), "ООО Два Файла") {
+		t.Fatalf("GET /queue missing merged client display_name from clients.csv")
+	}
 }

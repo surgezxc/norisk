@@ -23,22 +23,25 @@ test.describe('Негативные и защитные сценарии (обы
 
     // 2. Перейти на /queue — состояние очереди после Снимка 1 полностью сохранено.
     await page.goto('/queue');
-    const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
-    await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 2' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Без оценки 1' })).toBeVisible();
+    const viewSelect = page.getByTestId('queue-view-select');
+    await expect(viewSelect.locator('option')).toHaveText([
+      'Рабочая очередь (2)',
+      'Контрольная группа (1)',
+      'Низкий риск < 70 (1)',
+      'Без оценки (1)',
+    ]);
 
     const table = page.getByRole('region', { name: 'Таблица очереди клиентов' });
     await expect(table).toContainText('ООО Альфа');
     await expect(table).toContainText('acc_101');
-    await expect(table).toContainText('Эпсилон');
-    await expect(table).toContainText('acc_105');
-
-    await tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' }).click();
     await expect(table).toContainText('ИП Бета');
     await expect(table).toContainText('acc_102');
 
-    await tabsNav.getByRole('link', { name: 'Без оценки 1' }).click();
+    await viewSelect.selectOption('control');
+    await expect(table).toContainText('Эпсилон');
+    await expect(table).toContainText('acc_105');
+
+    await viewSelect.selectOption('no_score');
     await expect(table).toContainText('Дельта');
     await expect(table).toContainText('acc_104');
   });

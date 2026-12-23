@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"mime"
 	"net/http"
@@ -50,6 +51,8 @@ type importResultView struct {
 	PrevActiveCount    int
 	MissingActiveCount int
 	MissingPct         string
+	SkippedOrderRows   int
+	LimitedDataMode    bool
 	CSRFToken          string
 	Errors             []domain.FieldError
 	Message            string
@@ -272,8 +275,15 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 		controlPctPtr = &parsedPct
 	}
 
+	var clientsFile io.ReadCloser
+	if cf, _, cfErr := r.FormFile("clients_file"); cfErr == nil {
+		clientsFile = cf
+		defer func() { _ = clientsFile.Close() }()
+	}
+
 	res, err := s.importer.ImportCSV(r.Context(), ingest.ImportRequest{
 		Reader:         file,
+		ClientsReader:  clientsFile,
 		Source:         domain.RunSourceCSV,
 		AsOf:           asOf,
 		PriceUnit:      priceUnit,
@@ -738,19 +748,21 @@ func (s *Server) handleImportResult(
 
 func completedImportView(res ingest.ImportResult, hint string, noControlMode bool) importResultView {
 	return importResultView{
-		Kind:            "completed",
-		RunID:           res.RunID,
-		AsOf:            res.AsOf,
-		AccountsTotal:   res.AccountsTotal,
-		ScoredCount:     res.ScoredCount,
-		NoScoreCount:    res.NoScoreCount,
-		RenewedEvents:   res.RenewedEvents,
-		ChurnedEvents:   res.ChurnedEvents,
-		AssignedWork:    res.AssignedWork,
-		AssignedControl: res.AssignedControl,
-		AssignedVIP:     res.AssignedVIP,
-		NoControlMode:   noControlMode && res.AssignedControl == 0,
-		NextStepHint:    hint,
+		Kind:             "completed",
+		RunID:            res.RunID,
+		AsOf:             res.AsOf,
+		AccountsTotal:    res.AccountsTotal,
+		ScoredCount:      res.ScoredCount,
+		NoScoreCount:     res.NoScoreCount,
+		RenewedEvents:    res.RenewedEvents,
+		ChurnedEvents:    res.ChurnedEvents,
+		AssignedWork:     res.AssignedWork,
+		AssignedControl:  res.AssignedControl,
+		AssignedVIP:      res.AssignedVIP,
+		SkippedOrderRows: res.SkippedOrderRows,
+		LimitedDataMode:  res.LimitedDataMode,
+		NoControlMode:    noControlMode && res.AssignedControl == 0,
+		NextStepHint:     hint,
 	}
 }
 
@@ -769,7 +781,7 @@ func (s *Server) buildImportPageData(
 		selectedMode = queueModeFromControlPercent(activePct)
 	}
 	return importPageData{
-		basePageData:          s.baseData(sess, "Импорт", "import"),
+		basePageData:          s.baseDataWithSidebar(ctx, sess, "Импорт", "import"),
 		ImportResult:          resView,
 		Runs:                  runs,
 		OOB:                   oob,

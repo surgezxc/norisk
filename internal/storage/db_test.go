@@ -55,16 +55,16 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("PRAGMA secure_delete = %d, want 1", secureDelete)
 	}
 
-	// Verify user_version=1 per docs/schema.sql.
+	// Verify user_version=2 per docs/schema.sql.
 	var userVersion int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 1 {
-		t.Fatalf("PRAGMA user_version = %d, want 1", userVersion)
+	if userVersion != 2 {
+		t.Fatalf("PRAGMA user_version = %d, want 2", userVersion)
 	}
 
-	// Verify all 8 domain/meta tables + schema_migrations exist.
+	// Verify all domain/meta tables + schema_migrations exist.
 	expectedTables := []string{
 		"score_runs",
 		"accounts",
@@ -74,6 +74,7 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		"service_events",
 		"app_meta",
 		"erased_external_ids",
+		"account_cohorts",
 		"schema_migrations",
 	}
 	for _, tbl := range expectedTables {
@@ -129,11 +130,11 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("second Migrate() call failed: %v", err)
 	}
 	var migCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 1").Scan(&migCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 2").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migCount != 1 {
-		t.Fatalf("schema_migrations count for version 1 = %d, want 1", migCount)
+		t.Fatalf("schema_migrations count for version 2 = %d, want 1", migCount)
 	}
 
 	// Close and re-open existing file DB to confirm persistence and idempotency.
@@ -414,4 +415,140 @@ func TestOpenFileDBSetsSynchronousNormalAndTempStoreMemory(t *testing.T) {
 	}
 	defer func() { _ = db2.Close() }()
 	check(db2, "reopen")
+}
+
+func TestMigrateV1ToV2PreservesDataAndBackfillsStickyCohorts(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open raw v1 db: %v", err)
+	}
+	v1DDL := `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE score_runs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source TEXT NOT NULL CHECK (source IN ('csv', 'demo', 'billmanager')),
+			as_of TEXT NOT NULL,
+			status TEXT NOT NULL CHECK (status IN ('completed', 'rejected', 'awaiting_confirm')),
+			accounts_total INTEGER NOT NULL DEFAULT 0,
+			scored_count INTEGER NOT NULL DEFAULT 0,
+			no_score_count INTEGER NOT NULL DEFAULT 0,
+			note TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE accounts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			external_id TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			email TEXT,
+			balance_minor INTEGER,
+			currency TEXT NOT NULL DEFAULT 'RUB',
+			score_status TEXT NOT NULL DEFAULT 'no_score',
+			risk_score INTEGER,
+			expected_loss_minor INTEGER,
+			risk_reason TEXT NOT NULL DEFAULT '',
+			last_run_id INTEGER NOT NULL REFERENCES score_runs(id),
+			updated_at TEXT NOT NULL,
+			erased_at TEXT
+		);
+		CREATE TABLE services (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			external_id TEXT NOT NULL UNIQUE,
+			plan_name TEXT NOT NULL DEFAULT '',
+			price_minor INTEGER NOT NULL,
+			payment_term TEXT NOT NULL DEFAULT 'month',
+			status TEXT NOT NULL,
+			created_at TEXT,
+			expires_at TEXT NOT NULL,
+			auto_prolong INTEGER,
+			last_run_id INTEGER NOT NULL REFERENCES score_runs(id)
+		);
+		CREATE TABLE work_assignments (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			assigned_run_id INTEGER NOT NULL REFERENCES score_runs(id),
+			cohort TEXT NOT NULL CHECK (cohort IN ('work', 'control', 'vip_work')),
+			loss_bucket TEXT NOT NULL,
+			window_start_at TEXT NOT NULL,
+			window_end_at TEXT NOT NULL,
+			initial_score INTEGER NOT NULL,
+			expected_loss_minor INTEGER NOT NULL,
+			is_active INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE TABLE action_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			assignment_id INTEGER NOT NULL REFERENCES work_assignments(id) ON DELETE CASCADE,
+			operator_id TEXT NOT NULL,
+			status TEXT NOT NULL,
+			score_at_action INTEGER NOT NULL,
+			note TEXT,
+			created_at TEXT NOT NULL
+		);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-12-01T00:00:00Z');
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+			VALUES ('csv', '2026-12-01T00:00:00Z', 'completed', 2, 2, 0, '', '2026-12-01T00:00:00Z');
+		INSERT INTO accounts (external_id, display_name, score_status, risk_score, expected_loss_minor, last_run_id, updated_at)
+			VALUES ('acc_w', 'Work Client', 'scored', 80, 100000, 1, '2026-12-01T00:00:00Z');
+		INSERT INTO accounts (external_id, display_name, score_status, risk_score, expected_loss_minor, last_run_id, updated_at)
+			VALUES ('acc_c', 'Control Client', 'scored', 75, 90000, 1, '2026-12-01T00:00:00Z');
+		INSERT INTO work_assignments (account_id, assigned_run_id, cohort, loss_bucket, window_start_at, window_end_at, initial_score, expected_loss_minor, is_active)
+			VALUES (1, 1, 'work', 'mid', '2026-12-01T00:00:00Z', '2026-12-31T00:00:00Z', 80, 100000, 1);
+		INSERT INTO work_assignments (account_id, assigned_run_id, cohort, loss_bucket, window_start_at, window_end_at, initial_score, expected_loss_minor, is_active)
+			VALUES (2, 1, 'control', 'low', '2026-12-01T00:00:00Z', '2026-12-31T00:00:00Z', 75, 90000, 1);
+		PRAGMA user_version = 1;
+	`
+	if _, err := rawDB.ExecContext(ctx, v1DDL); err != nil {
+		t.Fatalf("seed v1 db: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw v1 db: %v", err)
+	}
+
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open v1 db for migration failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var userVersion int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVersion); err != nil {
+		t.Fatalf("query user_version: %v", err)
+	}
+	if userVersion != 2 {
+		t.Fatalf("user_version = %d, want 2", userVersion)
+	}
+
+	// Verify sticky cohorts were backfilled.
+	var cohort1, cohort2 string
+	if err := db.QueryRowContext(ctx, `SELECT cohort FROM account_cohorts WHERE account_id = 1`).Scan(&cohort1); err != nil {
+		t.Fatalf("query account_cohorts[1]: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT cohort FROM account_cohorts WHERE account_id = 2`).Scan(&cohort2); err != nil {
+		t.Fatalf("query account_cohorts[2]: %v", err)
+	}
+	if cohort1 != "work" || cohort2 != "control" {
+		t.Fatalf("backfilled sticky cohorts = (%q, %q), want (work, control)", cohort1, cohort2)
+	}
+
+	// Re-open must be idempotent.
+	if err := db.Close(); err != nil {
+		t.Fatalf("close migrated db: %v", err)
+	}
+	db2, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("re-open migrated v2 db failed: %v", err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	var limitedMode int
+	if err := db2.QueryRowContext(ctx, `SELECT limited_data_mode FROM score_runs WHERE id = 1`).Scan(&limitedMode); err != nil {
+		t.Fatalf("query score_runs.limited_data_mode: %v", err)
+	}
+	if limitedMode != 0 {
+		t.Fatalf("limited_data_mode = %d, want 0", limitedMode)
+	}
 }

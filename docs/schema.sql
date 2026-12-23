@@ -1,4 +1,4 @@
--- NoRisk SQLite Schema (v1, PRAGMA user_version = 1)
+-- NoRisk SQLite Schema (v2, PRAGMA user_version = 2)
 -- Драйвер: modernc.org/sqlite (без CGO), режим WAL, foreign_keys = ON, busy_timeout = 5000.
 -- Контракт для всех пакетов (db, ingest, cohort, web) и команды ИИ-агентов.
 --
@@ -34,25 +34,28 @@ CREATE TABLE IF NOT EXISTS score_runs (
     accounts_total  INTEGER NOT NULL DEFAULT 0 CHECK (accounts_total >= 0),
     scored_count    INTEGER NOT NULL DEFAULT 0 CHECK (scored_count >= 0),
     no_score_count  INTEGER NOT NULL DEFAULT 0 CHECK (no_score_count >= 0),
-    note            TEXT    NOT NULL DEFAULT '', -- тех. пометка без ПДн (152-ФЗ)
-    created_at      TEXT    NOT NULL
+    note              TEXT    NOT NULL DEFAULT '', -- тех. пометка без ПДн (152-ФЗ)
+    limited_data_mode INTEGER NOT NULL DEFAULT 0 CHECK (limited_data_mode IN (0, 1)),
+    created_at        TEXT    NOT NULL
 );
 
 -- 2. Клиенты (обновляются UPSERT-ом по external_id, НЕ удаляются при замене снимка)
 CREATE TABLE IF NOT EXISTS accounts (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    external_id         TEXT    NOT NULL UNIQUE,
-    display_name        TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
-    email               TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
-    balance_minor       INTEGER, -- NULL = неизвестно (не 0!)
-    currency            TEXT    NOT NULL DEFAULT 'RUB',
-    score_status        TEXT    NOT NULL DEFAULT 'no_score' CHECK (score_status IN ('scored', 'no_score')),
-    risk_score          INTEGER CHECK (risk_score IS NULL OR (risk_score >= 0 AND risk_score <= 100)),
-    expected_loss_minor INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0),
-    risk_reason         TEXT    NOT NULL DEFAULT '',
-    last_run_id         INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
-    updated_at          TEXT    NOT NULL,
-    erased_at           TEXT, -- ISO-8601 UTC или NULL; заполняется при обезличивании ПДн по 152-ФЗ
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    external_id           TEXT    NOT NULL UNIQUE,
+    display_name          TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    email                 TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    phone                 TEXT, -- NULL при пропуске или после обезличивания по 152-ФЗ
+    balance_minor         INTEGER, -- NULL = неизвестно (не 0!)
+    currency              TEXT    NOT NULL DEFAULT 'RUB',
+    score_status          TEXT    NOT NULL DEFAULT 'no_score' CHECK (score_status IN ('scored', 'no_score')),
+    risk_score            INTEGER CHECK (risk_score IS NULL OR (risk_score >= 0 AND risk_score <= 100)),
+    expected_loss_minor   INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0),
+    nearest_payment_minor INTEGER CHECK (nearest_payment_minor IS NULL OR nearest_payment_minor >= 0),
+    risk_reason           TEXT    NOT NULL DEFAULT '',
+    last_run_id           INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
+    updated_at            TEXT    NOT NULL,
+    erased_at             TEXT, -- ISO-8601 UTC или NULL; заполняется при обезличивании ПДн по 152-ФЗ
     CHECK (
         (score_status = 'scored'   AND risk_score IS NOT NULL AND expected_loss_minor IS NOT NULL) OR
         (score_status = 'no_score' AND risk_score IS NULL     AND expected_loss_minor IS NULL)
@@ -103,6 +106,7 @@ CREATE TABLE IF NOT EXISTS action_logs (
     status          TEXT    NOT NULL CHECK (status IN ('contacted', 'skipped', 'undone')),
     score_at_action INTEGER NOT NULL CHECK (score_at_action >= 0 AND score_at_action <= 100),
     note            TEXT, -- NULL при отсутствии заметки или после обезличивания по 152-ФЗ
+    reason_tag      TEXT CHECK (reason_tag IS NULL OR reason_tag IN ('price', 'support_issue', 'payment_failed', 'accounting_delay', 'project_closed', 'competitor', 'will_renew', 'other')),
     created_at      TEXT    NOT NULL
 );
 
@@ -179,4 +183,11 @@ CREATE INDEX IF NOT EXISTS idx_feedback_entries_created ON feedback_entries (cre
 CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+
+-- 12. Закреплённая sticky-когорта клиента (не перетекает между work и control на окне 60/90 дн.)
+CREATE TABLE IF NOT EXISTS account_cohorts (
+    account_id  INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    cohort      TEXT    NOT NULL CHECK (cohort IN ('work', 'control')),
+    assigned_at TEXT    NOT NULL
 );

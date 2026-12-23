@@ -31,8 +31,11 @@ func TestRunBacktestJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		t.Fatalf("invalid json output: %v\n%s", err, stdout.String())
 	}
-	if res.EventsTotal != 4 || res.RenewedTotal != 2 || res.ChurnedTotal != 2 {
+	if res.EventsTotal != 3 || res.RenewedTotal != 1 || res.ChurnedTotal != 1 || res.MixedTotal != 1 {
 		t.Fatalf("unexpected counts: %+v", res)
+	}
+	if res.ServiceEventsTotal != 4 {
+		t.Fatalf("unexpected service_events_total: %+v", res)
 	}
 	if res.Lift == nil || *res.Lift != 1.0 {
 		t.Fatalf("expected lift=1.0, got %+v", res.Lift)
@@ -261,5 +264,25 @@ func TestRunStatsUnexpectedPositionalArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unexpected positional arguments") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunBacktestPresetAll(t *testing.T) {
+	snap1 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_1.csv")
+	snap2 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_2.csv")
+
+	var stdout, stderr bytes.Buffer
+	err := runBacktest(context.Background(), []string{
+		"--snapshots", snap1 + ":2026-12-01," + snap2 + ":2026-12-08",
+		"--preset", "all",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runBacktest --preset=all failed: %v (stderr=%s)", err, stderr.String())
+	}
+	out := stdout.String()
+	for _, p := range []string{"balanced", "money", "urgency", "status", "Active Lift", "Revenue Lift"} {
+		if !strings.Contains(out, p) {
+			t.Fatalf("preset=all output missing %q:\n%s", p, out)
+		}
 	}
 }

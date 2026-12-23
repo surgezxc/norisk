@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"norisk/internal/domain"
 )
 
 const (
@@ -32,6 +34,7 @@ type Config struct {
 	MinLossRub     int64
 	VIPLossRub     int64
 	WindowDays     int
+	ScoringPreset  domain.ScoringPreset
 	CookieSecure   bool
 	TrustedOrigins []string
 	TrustedProxies []netip.Prefix
@@ -39,6 +42,7 @@ type Config struct {
 	DemoAutoSeed            bool
 	DemoDestructiveCooldown time.Duration
 	FeedbackURL             string
+	BillingAccountURL       string
 	OperatorName            string
 	OperatorStatus          string
 	OperatorINN             string
@@ -69,6 +73,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		MinLossRub:     DefaultMinLossRub,
 		VIPLossRub:     DefaultVIPLossRub,
 		WindowDays:     DefaultWindowDays,
+		ScoringPreset:  domain.PresetBalanced,
 	}
 
 	if v, ok := lookup("NORISK_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -120,6 +125,14 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("NORISK_WINDOW_DAYS must be between 1 and 365, got %d", cfg.WindowDays)
 	}
 
+	if v, ok := lookup("NORISK_SCORING_PRESET"); ok && strings.TrimSpace(v) != "" {
+		preset, err := domain.ParseScoringPreset(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("NORISK_SCORING_PRESET: %w", err)
+		}
+		cfg.ScoringPreset = preset
+	}
+
 	if v, ok := lookup("NORISK_TRUSTED_ORIGINS"); ok && strings.TrimSpace(v) != "" {
 		origins, err := parseTrustedOrigins(v)
 		if err != nil {
@@ -160,6 +173,21 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 				return Config{}, fmt.Errorf("NORISK_FEEDBACK_URL must be a valid https URL: %q", trimmed)
 			}
 			cfg.FeedbackURL = trimmed
+		}
+	}
+
+	if v, ok := lookup("NORISK_BILLING_ACCOUNT_URL"); ok {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			if !strings.Contains(trimmed, "{account_id}") {
+				return Config{}, fmt.Errorf("NORISK_BILLING_ACCOUNT_URL must contain {account_id} placeholder: %q", trimmed)
+			}
+			testURL := strings.ReplaceAll(trimmed, "{account_id}", "123")
+			u, err := url.Parse(testURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return Config{}, fmt.Errorf("NORISK_BILLING_ACCOUNT_URL must be a valid http(s) URL: %q", trimmed)
+			}
+			cfg.BillingAccountURL = trimmed
 		}
 	}
 

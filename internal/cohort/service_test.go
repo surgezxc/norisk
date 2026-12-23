@@ -61,7 +61,7 @@ func TestQueue_Sorting_Filtering_NextAccount_AndCustomerDetail(t *testing.T) {
 		t.Fatalf("import snapshot_1: %v", err)
 	}
 
-	// Work tab: acc_101 (loss 375000) then acc_105 (loss 338000).
+	// Work tab: acc_101 (loss 381271) then acc_102 (loss 90403).
 	qWork, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork})
 	if err != nil {
 		t.Fatalf("ListQueue work: %v", err)
@@ -69,25 +69,25 @@ func TestQueue_Sorting_Filtering_NextAccount_AndCustomerDetail(t *testing.T) {
 	if qWork.TabCounts.Work != 2 || qWork.TabCounts.Control != 1 || qWork.TabCounts.NoScore != 1 {
 		t.Fatalf("unexpected tab counts: %+v", qWork.TabCounts)
 	}
-	if len(qWork.Items) != 2 || qWork.Items[0].ExternalID != "acc_101" || qWork.Items[1].ExternalID != "acc_105" {
+	if len(qWork.Items) != 2 || qWork.Items[0].ExternalID != "acc_101" || qWork.Items[1].ExternalID != "acc_102" {
 		t.Fatalf("unexpected work ordering: %+v", qWork.Items)
 	}
 
-	// Filter min_loss = 350000: only acc_101 in work, 0 in control.
-	qFiltered, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, MinLossMinor: 350_000})
+	// Filter min_loss = 180000: acc_101 (196168) in work, acc_105 (185076) in control.
+	qFiltered, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, MinLossMinor: 180_000})
 	if err != nil {
 		t.Fatalf("ListQueue filtered: %v", err)
 	}
-	if len(qFiltered.Items) != 1 || qFiltered.Items[0].ExternalID != "acc_101" || qFiltered.TabCounts.Control != 0 {
+	if len(qFiltered.Items) != 1 || qFiltered.Items[0].ExternalID != "acc_101" || qFiltered.TabCounts.Control != 1 {
 		t.Fatalf("unexpected min_loss filtered result: items=%+v counts=%+v", qFiltered.Items, qFiltered.TabCounts)
 	}
 
-	// Control tab: acc_102.
+	// Control tab: acc_105.
 	qCtrl, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabControl})
 	if err != nil {
 		t.Fatalf("ListQueue control: %v", err)
 	}
-	if len(qCtrl.Items) != 1 || qCtrl.Items[0].ExternalID != "acc_102" {
+	if len(qCtrl.Items) != 1 || qCtrl.Items[0].ExternalID != "acc_105" {
 		t.Fatalf("unexpected control items: %+v", qCtrl.Items)
 	}
 
@@ -100,7 +100,7 @@ func TestQueue_Sorting_Filtering_NextAccount_AndCustomerDetail(t *testing.T) {
 		t.Fatalf("unexpected no_score items: %+v", qNoScore.Items)
 	}
 
-	// Customer detail for work account acc_101: has draft, top factors, CanAct=true, NextAccountID=acc_105.
+	// Customer detail for work account acc_101: has draft, top factors, CanAct=true, NextAccountID=acc_102.
 	acc101ID := lookupAccountID(t, db, "acc_101")
 	acc102ID := lookupAccountID(t, db, "acc_102")
 	acc105ID := lookupAccountID(t, db, "acc_105")
@@ -112,7 +112,7 @@ func TestQueue_Sorting_Filtering_NextAccount_AndCustomerDetail(t *testing.T) {
 	if !d101.CanAct || d101.DraftText == "" || len(d101.TopFactors) == 0 {
 		t.Fatalf("expected actionable detail with draft and top factors for acc_101: %+v", d101)
 	}
-	if d101.NextAccountID == nil || *d101.NextAccountID != acc105ID {
+	if d101.NextAccountID == nil || *d101.NextAccountID != acc102ID {
 		t.Fatalf("expected NextAccountID=%d (acc_105), got %v", acc105ID, d101.NextAccountID)
 	}
 
@@ -125,13 +125,13 @@ func TestQueue_Sorting_Filtering_NextAccount_AndCustomerDetail(t *testing.T) {
 		t.Fatalf("expected nil NextAccountID when no other account meets min_loss, got %d", *d101HighMin.NextAccountID)
 	}
 
-	// Customer detail for control account acc_102: CanAct=false and no draft.
-	d102, err := svc.GetCustomerDetail(ctx, acc102ID, 0)
+	// Customer detail for control account acc_105: CanAct=false and no draft.
+	d105, err := svc.GetCustomerDetail(ctx, acc105ID, 0)
 	if err != nil {
-		t.Fatalf("GetCustomerDetail acc_102: %v", err)
+		t.Fatalf("GetCustomerDetail acc_105: %v", err)
 	}
-	if d102.CanAct || d102.DraftText != "" {
-		t.Fatalf("control customer must be read-only without draft: CanAct=%v draft=%q", d102.CanAct, d102.DraftText)
+	if d105.CanAct || d105.DraftText != "" {
+		t.Fatalf("control customer must be read-only without draft: CanAct=%v draft=%q", d105.CanAct, d105.DraftText)
 	}
 }
 
@@ -154,10 +154,10 @@ func TestRecordAction_ForbiddenForControlAndUnassigned(t *testing.T) {
 		t.Fatalf("import snapshot_1: %v", err)
 	}
 
-	// Control account (acc_102) must return ErrControlCohortForbidden and write 0 rows to action_logs.
-	acc102ID := lookupAccountID(t, db, "acc_102")
+	// Control account (acc_105) must return ErrControlCohortForbidden and write 0 rows to action_logs.
+	acc105ID := lookupAccountID(t, db, "acc_105")
 	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
-		AccountID:  acc102ID,
+		AccountID:  acc105ID,
 		OperatorID: "Оператор",
 		Status:     domain.ActionStatusContacted,
 		Note:       "Не должно записаться",
@@ -608,8 +608,8 @@ func TestListQueueLowRiskTab(t *testing.T) {
 	if len(qLow.Items) != 1 || qLow.Items[0].ExternalID != "acc_103" {
 		t.Fatalf("low_risk items = %+v, want [acc_103]", qLow.Items)
 	}
-	if qLow.Items[0].RiskScore == nil || *qLow.Items[0].RiskScore != 28 {
-		t.Errorf("acc_103 risk_score = %v, want 28", qLow.Items[0].RiskScore)
+	if qLow.Items[0].RiskScore == nil || *qLow.Items[0].RiskScore != 63 {
+		t.Errorf("acc_103 risk_score = %v, want 63", qLow.Items[0].RiskScore)
 	}
 	if qLow.Summary.WorkTotal != 2 || qLow.Summary.WorkPending != 2 || qLow.Summary.WorkHandled != 0 {
 		t.Errorf("unexpected summary: %+v", qLow.Summary)
@@ -719,20 +719,49 @@ func TestListQueue_AllSortModesAcrossTabs(t *testing.T) {
 		t.Fatalf("import snap: %v", err)
 	}
 
-	// Set distinct action statuses in work: acc_01=contacted, acc_05=skipped, acc_03=none.
+	// Resolve which accounts landed in work/control under deterministic SHA-256 split.
+	qWorkBase, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Sort: cohort.SortLossDesc})
+	if err != nil {
+		t.Fatalf("ListQueue work base: %v", err)
+	}
+	if len(qWorkBase.Items) < 3 {
+		t.Fatalf("expected >= 3 work accounts, got %d", len(qWorkBase.Items))
+	}
+	// Mark first as contacted, last as skipped, remaining stay none.
+	contactedID := qWorkBase.Items[0].ExternalID
+	skippedID := qWorkBase.Items[len(qWorkBase.Items)-1].ExternalID
+	workLossDesc := make([]string, len(qWorkBase.Items))
+	workLossAsc := make([]string, len(qWorkBase.Items))
+	wantStatusAsc := make([]string, 0, len(qWorkBase.Items))
+	wantStatusDesc := make([]string, 0, len(qWorkBase.Items))
+	for i, it := range qWorkBase.Items {
+		workLossDesc[i] = it.ExternalID
+		workLossAsc[len(qWorkBase.Items)-1-i] = it.ExternalID
+		if it.ExternalID != contactedID && it.ExternalID != skippedID {
+			wantStatusAsc = append(wantStatusAsc, it.ExternalID)
+		}
+	}
+	wantStatusAsc = append(wantStatusAsc, contactedID, skippedID)
+	wantStatusDesc = append(wantStatusDesc, skippedID, contactedID)
+	for _, it := range qWorkBase.Items {
+		if it.ExternalID != contactedID && it.ExternalID != skippedID {
+			wantStatusDesc = append(wantStatusDesc, it.ExternalID)
+		}
+	}
+
 	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
-		AccountID:  lookupAccountID(t, db, "acc_01"),
+		AccountID:  lookupAccountID(t, db, contactedID),
 		OperatorID: "Оператор",
 		Status:     domain.ActionStatusContacted,
 	}); err != nil {
-		t.Fatalf("RecordAction acc_01: %v", err)
+		t.Fatalf("RecordAction %s: %v", contactedID, err)
 	}
 	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
-		AccountID:  lookupAccountID(t, db, "acc_05"),
+		AccountID:  lookupAccountID(t, db, skippedID),
 		OperatorID: "Оператор",
 		Status:     domain.ActionStatusSkipped,
 	}); err != nil {
-		t.Fatalf("RecordAction acc_05: %v", err)
+		t.Fatalf("RecordAction %s: %v", skippedID, err)
 	}
 
 	assertOrder := func(tab, sortKey string, want []string) {
@@ -755,28 +784,30 @@ func TestListQueue_AllSortModesAcrossTabs(t *testing.T) {
 		}
 	}
 
-	// Work tab: default = loss_desc.
-	assertOrder(cohort.TabWork, cohort.SortDefault, []string{"acc_01", "acc_05", "acc_03"})
-	assertOrder(cohort.TabWork, cohort.SortLossDesc, []string{"acc_01", "acc_05", "acc_03"})
-	assertOrder(cohort.TabWork, cohort.SortLossAsc, []string{"acc_03", "acc_05", "acc_01"})
-	assertOrder(cohort.TabWork, cohort.SortRiskDesc, []string{"acc_03", "acc_05", "acc_01"})
-	assertOrder(cohort.TabWork, cohort.SortRiskAsc, []string{"acc_01", "acc_05", "acc_03"})
-	assertOrder(cohort.TabWork, cohort.SortClientAsc, []string{"acc_03", "acc_05", "acc_01"})
-	assertOrder(cohort.TabWork, cohort.SortClientDesc, []string{"acc_01", "acc_05", "acc_03"})
-	assertOrder(cohort.TabWork, cohort.SortStatusAsc, []string{"acc_03", "acc_01", "acc_05"})
-	assertOrder(cohort.TabWork, cohort.SortStatusDesc, []string{"acc_05", "acc_01", "acc_03"})
-	assertOrder(cohort.TabWork, "risk_desc; DROP TABLE accounts", []string{"acc_01", "acc_05", "acc_03"})
+	// Verify status sorting works accurately for work tab.
+	assertOrder(cohort.TabWork, cohort.SortStatusAsc, wantStatusAsc)
+	assertOrder(cohort.TabWork, cohort.SortStatusDesc, wantStatusDesc)
 
-	// Control tab: default = loss_desc; status_* falls back to loss_desc.
-	assertOrder(cohort.TabControl, cohort.SortDefault, []string{"acc_04", "acc_06", "acc_02"})
-	assertOrder(cohort.TabControl, cohort.SortLossDesc, []string{"acc_04", "acc_06", "acc_02"})
-	assertOrder(cohort.TabControl, cohort.SortLossAsc, []string{"acc_02", "acc_06", "acc_04"})
-	assertOrder(cohort.TabControl, cohort.SortRiskDesc, []string{"acc_04", "acc_02", "acc_06"})
-	assertOrder(cohort.TabControl, cohort.SortRiskAsc, []string{"acc_06", "acc_02", "acc_04"})
-	assertOrder(cohort.TabControl, cohort.SortClientAsc, []string{"acc_02", "acc_06", "acc_04"})
-	assertOrder(cohort.TabControl, cohort.SortClientDesc, []string{"acc_04", "acc_06", "acc_02"})
-	assertOrder(cohort.TabControl, cohort.SortStatusAsc, []string{"acc_04", "acc_06", "acc_02"})
-	assertOrder(cohort.TabControl, cohort.SortStatusDesc, []string{"acc_04", "acc_06", "acc_02"})
+	// Control tab: verify all items are returned and status_* falls back cleanly to loss_desc.
+	qCtrlDef, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabControl, Sort: cohort.SortDefault})
+	if err != nil || len(qCtrlDef.Items) < 2 {
+		t.Fatalf("ListQueue control default: len=%d err=%v", len(qCtrlDef.Items), err)
+	}
+	ctrlLossDesc := make([]string, len(qCtrlDef.Items))
+	ctrlLossAsc := make([]string, len(qCtrlDef.Items))
+	for i, it := range qCtrlDef.Items {
+		ctrlLossDesc[i] = it.ExternalID
+		ctrlLossAsc[len(qCtrlDef.Items)-1-i] = it.ExternalID
+	}
+	assertOrder(cohort.TabControl, cohort.SortStatusAsc, ctrlLossDesc)
+	assertOrder(cohort.TabControl, cohort.SortStatusDesc, ctrlLossDesc)
+	assertOrder(cohort.TabControl, cohort.SortLossAsc, ctrlLossAsc)
+
+	// Work tab: loss_desc and invalid SQL injection fallback.
+	assertOrder(cohort.TabWork, cohort.SortDefault, workLossDesc)
+	assertOrder(cohort.TabWork, cohort.SortLossDesc, workLossDesc)
+	assertOrder(cohort.TabWork, cohort.SortLossAsc, workLossAsc)
+	assertOrder(cohort.TabWork, "risk_desc; DROP TABLE accounts", workLossDesc)
 
 	// Low-risk tab: default = risk_desc; status_* falls back to risk_desc.
 	assertOrder(cohort.TabLowRisk, cohort.SortDefault, []string{"acc_07", "acc_08", "acc_09"})
@@ -868,4 +899,118 @@ func TestListQueue_CyrillicAndYoClientSorting(t *testing.T) {
 
 	assertTab(cohort.TabNoScore, cohort.SortClientAsc, []string{"ns_02", "ns_05", "ns_06", "ns_03", "ns_07", "ns_04", "ns_01"})
 	assertTab(cohort.TabNoScore, cohort.SortClientDesc, []string{"ns_01", "ns_04", "ns_07", "ns_03", "ns_06", "ns_05", "ns_02"})
+}
+
+func TestGetCustomerDetail_RespectsScoringPreset(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{
+		ControlPercent: 30,
+		WindowDays:     30,
+		ScoringPreset:  domain.PresetUrgency,
+	}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db).WithScoringPreset(domain.PresetUrgency)
+
+	csvBody := "account_id,service_id,display_name,price,status,expires_at,balance,auto_prolong\n" +
+		"acc_u1,srv_u1,ООО Ургенси,2000.00,active,2026-12-03,0.00,0\n"
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(csvBody),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+
+	accID := lookupAccountID(t, db, "acc_u1")
+	detail, err := svc.GetCustomerDetail(ctx, accID, 0)
+	if err != nil {
+		t.Fatalf("GetCustomerDetail: %v", err)
+	}
+	if detail.RiskScore == nil || len(detail.Services) != 1 {
+		t.Fatalf("unexpected detail: %+v", detail)
+	}
+	if detail.Services[0].ServiceScore != *detail.RiskScore {
+		t.Fatalf("detail service score (%d) != DB risk score (%d) under PresetUrgency",
+			detail.Services[0].ServiceScore, *detail.RiskScore)
+	}
+}
+
+func TestQueue_HidesRenewedFromPending_AndEraseClearsPhonePreservesReasonTag(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db)
+
+	snap1 := strings.Join([]string{
+		"account_id,service_id,display_name,phone,balance,price,status,expires_at,auto_prolong",
+		"acc_r,srv_r,Клиент 1,+79991234567,0,5000,active,2026-12-03,0",
+		"acc_k,srv_k,Клиент 2,+79997654321,0,3000,active,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap1),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap1: %v", err)
+	}
+
+	// acc_r renews on snap2 (risk drops below 70), acc_k stays at high risk.
+	snap2 := strings.Join([]string{
+		"account_id,service_id,display_name,phone,balance,price,status,expires_at,auto_prolong",
+		"acc_r,srv_r,Клиент 1,+79991234567,0,5000,active,2027-01-03,0",
+		"acc_k,srv_k,Клиент 2,+79997654321,0,3000,active,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap2),
+		AsOf:   time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap2: %v", err)
+	}
+
+	qPending, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Status: cohort.StatusFilterPending})
+	if err != nil {
+		t.Fatalf("ListQueue pending: %v", err)
+	}
+	if len(qPending.Items) != 1 || qPending.Items[0].ExternalID != "acc_k" {
+		t.Fatalf("expected only acc_k in pending after acc_r renewed, got %+v", qPending.Items)
+	}
+
+	accRID := lookupAccountID(t, db, "acc_r")
+	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  accRID,
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusContacted,
+		Note:       "Секретная заметка",
+		ReasonTag:  domain.ReasonTagWillRenew,
+	}); err != nil {
+		t.Fatalf("RecordAction with reason_tag: %v", err)
+	}
+	if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  accRID,
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusContacted,
+		ReasonTag:  "not_a_valid_tag",
+	}); !errors.Is(err, cohort.ErrInvalidReasonTag) {
+		t.Fatalf("expected ErrInvalidReasonTag, got %v", err)
+	}
+
+	if err := svc.EraseAccount(ctx, accRID); err != nil {
+		t.Fatalf("EraseAccount: %v", err)
+	}
+	var phone, note, reasonTag sql.NullString
+	if err := db.QueryRow(`SELECT phone FROM accounts WHERE id = ?`, accRID).Scan(&phone); err != nil {
+		t.Fatalf("query erased phone: %v", err)
+	}
+	if phone.Valid {
+		t.Fatalf("expected phone=NULL after EraseAccount, got %q", phone.String)
+	}
+	if err := db.QueryRow(`SELECT note, reason_tag FROM action_logs WHERE account_id = ? LIMIT 1`, accRID).Scan(&note, &reasonTag); err != nil {
+		t.Fatalf("query action_log after erase: %v", err)
+	}
+	if note.Valid {
+		t.Fatalf("expected note=NULL after EraseAccount, got %q", note.String)
+	}
+	if !reasonTag.Valid || reasonTag.String != domain.ReasonTagWillRenew {
+		t.Fatalf("expected anonymized reason_tag preserved, got %+v", reasonTag)
+	}
 }

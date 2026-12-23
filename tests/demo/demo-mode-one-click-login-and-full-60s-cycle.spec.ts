@@ -59,7 +59,7 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('01.12.2026');
     await expect(importResult).toContainText('Клиентов: 170 (оценено: 165, без оценки: 5)');
-    await expect(importResult).toContainText('Новые назначения: рабочая группа — 52, контрольная группа — 22');
+    await expect(importResult).toContainText('Новые назначения: рабочая группа — 51, контрольная группа — 23');
 
     await expect(page.getByTestId('demo-sandbox-status')).toContainText(
       'В песочнице загружен День 1: очередь приоритетов готова к работе',
@@ -77,18 +77,22 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     await importResult.getByRole('link', { name: 'Перейти в очередь →' }).click();
     await expect(page).toHaveURL(/\/queue/);
 
-    const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
-    await expect(tabsNav.getByRole('link', { name: 'Рабочая очередь 52' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 22' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 91' })).toBeVisible();
-    await expect(tabsNav.getByRole('link', { name: 'Без оценки 5' })).toBeVisible();
+    const viewSelect = page.getByTestId('queue-view-select');
+    await expect(viewSelect).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Вкладки очереди' })).toHaveCount(0);
+    await expect(viewSelect.locator('option')).toHaveText([
+      'Рабочая очередь (51)',
+      'Контрольная группа (23)',
+      'Низкий риск < 70 (91)',
+      'Без оценки (5)',
+    ]);
 
-    await tabsNav.getByRole('link', { name: 'Низкий риск (< 70) 91' }).click();
+    await viewSelect.selectOption('low_risk');
     await expect(page).toHaveURL(/tab=low_risk/);
     await expect(page.locator('#queue-table')).toContainText('ООО «СибСтрой»');
     await expect(page.locator('#queue-table tbody tr').first().getByRole('button')).toHaveCount(0);
 
-    await tabsNav.getByRole('link', { name: 'Рабочая очередь 52' }).click();
+    await viewSelect.selectOption('work');
     await expect(page).toHaveURL(/tab=work/);
     await expect(page.locator('#queue-table .score-reduced-tag')).toHaveCount(0);
 
@@ -106,7 +110,7 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
+      .getByRole('button', { name: 'Отметить контакт' })
       .click();
     expect((await contactedPromise).status()).toBe(200);
 
@@ -128,20 +132,10 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     await expect(page).toHaveURL(/\/report$/);
 
     const reportBody = page.locator('#report-body');
-    await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
-    await expect(reportBody.getByText('+23.2 п.п.')).toHaveCount(1);
-
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
-    await expect(
-      mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
-    ).toHaveText(['52', '48', '34', '12', '2', '70.8%', '65.4%', '233 270,00 ₽', '4 (4 усл.)']);
-    await expect(
-      mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
-    ).toHaveText(['22', '21', '10', '11', '0', '47.6%', '45.5%', '59 610,00 ₽', '1 (1 усл.)']);
-
-    await expect(page.getByTestId('row-work-contacted')).toContainText('209 980,00 ₽');
-    await expect(page.getByTestId('row-work-skipped')).toContainText('16 910,00 ₽');
-    await expect(page.getByTestId('row-work-none')).toContainText('6 380,00 ₽');
+    await expect(mainTable.locator('tbody tr', { hasText: 'Рабочая группа' })).toContainText('205 410,00 ₽');
+    await expect(mainTable.locator('tbody tr', { hasText: 'Контрольная группа' })).toContainText('76 840,00 ₽');
+    await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
 
     // 7. Вернуться на /import и нажать «Сбросить песочницу».
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,18 @@ type Server struct {
 	retentionCloseOnce           sync.Once
 }
 
+type sidebarStatus struct {
+	HasRuns        bool
+	LatestAsOf     time.Time
+	AccountsTotal  int
+	ControlPercent int
+	NoControlMode  bool
+	WorkTotal      int
+	WorkHandled    int
+	WorkPending    int
+	ControlCount   int
+}
+
 type basePageData struct {
 	Title           string
 	ActiveNav       string
@@ -82,6 +95,7 @@ type basePageData struct {
 	DemoMode        bool
 	PublicLanding   bool
 	IsLanding       bool
+	Sidebar         sidebarStatus
 	MetaDescription string
 	OGTitle         string
 	OGDescription   string
@@ -125,6 +139,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		VIPLossMinor:   cfg.VIPLossMinor(),
 		WindowDays:     cfg.WindowDays,
 		Currency:       domain.DefaultCurrency,
+		ScoringPreset:  cfg.ScoringPreset,
 	}, pendingStore)
 
 	s := &Server{
@@ -141,7 +156,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		eventWriteTimeout:     productEventWriteTimeout,
 		pendingStore:          pendingStore,
 		importer:              importer,
-		cohortSvc:             cohort.NewService(db).WithLogger(logger),
+		cohortSvc:             cohort.NewService(db).WithLogger(logger).WithScoringPreset(cfg.ScoringPreset),
 		reportSvc:             report.NewService(db),
 		templates:             tmpls,
 		logger:                logger,
@@ -330,6 +345,51 @@ func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
 		DemoMode:      s.cfg.DemoMode,
 		PublicLanding: s.cfg.PublicLanding,
 	}
+}
+
+func (s *Server) baseDataWithSidebar(ctx context.Context, sess Session, title, activeNav string) basePageData {
+	data := s.baseData(sess, title, activeNav)
+	if sess.Authenticated {
+		data.Sidebar = s.loadSidebarStatus(ctx)
+	}
+	return data
+}
+
+func (s *Server) loadSidebarStatus(ctx context.Context) sidebarStatus {
+	var st sidebarStatus
+	if s.db == nil {
+		return st
+	}
+	var asOfStr string
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT as_of, accounts_total
+		FROM score_runs
+		WHERE status = 'completed'
+		ORDER BY id DESC
+		LIMIT 1
+	`).Scan(&asOfStr, &st.AccountsTotal); err != nil {
+		return st
+	}
+	st.HasRuns = true
+	if t, err := domain.ParseUTC(asOfStr); err == nil {
+		st.LatestAsOf = t
+	}
+	st.ControlPercent = s.activeControlPercent(ctx)
+	if s.cohortSvc != nil {
+		if qRes, err := s.cohortSvc.ListQueue(ctx, cohort.QueueFilter{
+			Tab:          cohort.TabWork,
+			MinLossMinor: s.cfg.MinLossMinor(),
+			Page:         1,
+			PageSize:     1,
+		}); err == nil {
+			st.WorkTotal = qRes.Summary.WorkTotal
+			st.WorkHandled = qRes.Summary.WorkHandled
+			st.WorkPending = qRes.Summary.WorkPending
+			st.ControlCount = qRes.TabCounts.Control
+		}
+	}
+	st.NoControlMode = st.ControlPercent == 0 && st.ControlCount == 0
+	return st
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -522,7 +582,7 @@ func (s *Server) renderLoginStatus(w http.ResponseWriter, status int, csrfToken,
 func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status int, heading, msg string) {
 	sess, _ := SessionFromContext(r.Context())
 	s.renderPage(w, status, "error.html", errorPageData{
-		basePageData: s.baseData(sess, heading, ""),
+		basePageData: s.baseDataWithSidebar(r.Context(), sess, heading, ""),
 		Heading:      heading,
 		Error:        msg,
 	})
@@ -720,6 +780,27 @@ func templateFuncs() template.FuncMap {
 				return 0
 			}
 			return *v
+		},
+		"mailtoDraftURL": func(email *string, draftText string) string {
+			if email == nil || strings.TrimSpace(*email) == "" {
+				return ""
+			}
+			addr := url.PathEscape(strings.TrimSpace(*email))
+			subject := strings.ReplaceAll(url.QueryEscape("Продление услуг"), "+", "%20")
+			body := strings.ReplaceAll(url.QueryEscape(draftText), "+", "%20")
+			return fmt.Sprintf("mailto:%s?subject=%s&body=%s", addr, subject, body)
+		},
+		"reasonTagRU": func(tag *string) string {
+			if tag == nil || strings.TrimSpace(*tag) == "" {
+				return ""
+			}
+			return domain.ReasonTagLabelRU(strings.TrimSpace(*tag))
+		},
+		"formatDiffers": func(a, b *int64) bool {
+			if a == nil || b == nil {
+				return false
+			}
+			return *a != *b
 		},
 		"serviceStatusRU": func(status string) string {
 			switch status {

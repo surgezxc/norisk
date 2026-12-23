@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"429","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"defaultSettleDelay":0,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"429","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
   <title>{{.Title}} — NoRisk</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   {{if .MetaDescription}}<meta name="description" content="{{.MetaDescription}}">{{end}}
@@ -79,45 +79,120 @@
     </header>
 
     <div class="ant-sider">
-      <a class="ant-sider-brand" href="/">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-opacity="0.2" stroke-width="0.9"/>
-            <path d="M10 4.2 A5.8 5.8 0 1 0 15.8 10" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
-            <circle cx="14.4" cy="5.6" r="1.55" fill="#34d399"/>
-            <circle cx="10" cy="10" r="1.35" fill="currentColor"/>
-          </svg>
-        </span>
-        <span>NoRisk</span>
-      </a>
+      <div class="ant-sider-inner">
+        <div class="ant-sider-top">
+          <a class="ant-sider-brand" href="/">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-opacity="0.2" stroke-width="0.9"/>
+                <path d="M10 4.2 A5.8 5.8 0 1 0 15.8 10" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+                <circle cx="14.4" cy="5.6" r="1.55" fill="#34d399"/>
+                <circle cx="10" cy="10" r="1.35" fill="currentColor"/>
+              </svg>
+            </span>
+            <span>NoRisk</span>
+          </a>
 
-      <nav class="ant-menu" aria-label="Разделы">
-        <a href="/import"{{if eq .ActiveNav "import"}} class="active" aria-current="page"{{end}}>
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M10 13V4"/>
-            <path d="m6.5 7.5 3.5-3.5 3.5 3.5"/>
-            <path d="M3.5 13.5v1.8A1.7 1.7 0 0 0 5.2 17h9.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
-          </svg>
-          <span>Импорт</span>
-        </a>
-        <a href="/queue"{{if eq .ActiveNav "queue"}} class="active" aria-current="page"{{end}}>
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 5.5h12"/>
-            <path d="M4 10h12"/>
-            <path d="M4 14.5h8"/>
-          </svg>
-          <span>Очередь</span>
-        </a>
-        <a href="/report"{{if eq .ActiveNav "report"}} class="active" aria-current="page"{{end}}>
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 16h12"/>
-            <path d="M6.5 16V10"/>
-            <path d="M10 16V6.5"/>
-            <path d="M13.5 16V8.5"/>
-          </svg>
-          <span>Отчёт</span>
-        </a>
-      </nav>
+          <div class="ant-menu-group">
+            <div class="ant-menu-group-label" aria-hidden="true">Рабочий процесс</div>
+            <nav class="ant-menu" aria-label="Разделы">
+              <a href="/import"{{if eq .ActiveNav "import"}} class="active" aria-current="page"{{end}}>
+                <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10 13V4"/>
+                  <path d="m6.5 7.5 3.5-3.5 3.5 3.5"/>
+                  <path d="M3.5 13.5v1.8A1.7 1.7 0 0 0 5.2 17h9.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
+                </svg>
+                <span class="ant-menu-label">Импорт</span>
+              </a>
+              <a href="/queue"{{if eq .ActiveNav "queue"}} class="active" aria-current="page"{{end}}>
+                <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 5.5h12"/>
+                  <path d="M4 10h12"/>
+                  <path d="M4 14.5h8"/>
+                </svg>
+                <span class="ant-menu-label">Очередь</span>
+                {{if and .Sidebar.HasRuns (gt .Sidebar.WorkPending 0)}}
+                <span class="ant-menu-badge tabular" aria-hidden="true">{{.Sidebar.WorkPending}}</span>
+                {{end}}
+              </a>
+              <a href="/report"{{if eq .ActiveNav "report"}} class="active" aria-current="page"{{end}}>
+                <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 16h12"/>
+                  <path d="M6.5 16V10"/>
+                  <path d="M10 16V6.5"/>
+                  <path d="M13.5 16V8.5"/>
+                </svg>
+                <span class="ant-menu-label">Отчёт</span>
+              </a>
+            </nav>
+          </div>
+
+          <aside class="ant-sider-status" aria-label="Сводка текущего среза">
+            <div class="ant-sider-status-head">
+              <span class="ant-status-dot {{if .Sidebar.HasRuns}}ant-status-dot-success{{else}}ant-status-dot-default{{end}}">
+                {{if .Sidebar.HasRuns}}Текущий срез{{else}}Снимок не загружен{{end}}
+              </span>
+            </div>
+            {{if .Sidebar.HasRuns}}
+            <dl class="ant-sider-meta-list">
+              <div class="ant-sider-meta-row">
+                <dt>Дата</dt>
+                <dd class="tabular">{{formatDateRU .Sidebar.LatestAsOf}}</dd>
+              </div>
+              <div class="ant-sider-meta-row">
+                <dt>Клиентов</dt>
+                <dd class="tabular">{{.Sidebar.AccountsTotal}}</dd>
+              </div>
+              <div class="ant-sider-meta-row">
+                <dt>Режим</dt>
+                <dd class="tabular">{{if .Sidebar.NoControlMode}}100/0{{else}}{{sub 100 .Sidebar.ControlPercent}}/{{.Sidebar.ControlPercent}}{{end}}</dd>
+              </div>
+            </dl>
+            {{if gt .Sidebar.WorkTotal 0}}
+            <div class="ant-sider-progress">
+              <div class="ant-sider-progress-label">
+                <span>Отработано</span>
+                <strong class="tabular">{{.Sidebar.WorkHandled}} / {{.Sidebar.WorkTotal}}</strong>
+              </div>
+              <progress class="ant-progress-bar ant-progress-bar-wide progress-primary" value="{{.Sidebar.WorkHandled}}" max="{{.Sidebar.WorkTotal}}" aria-hidden="true"></progress>
+            </div>
+            {{end}}
+            {{else}}
+            <p class="ant-sider-status-empty">Загрузите снимок на странице «Импорт», чтобы рассчитать очередь рисков.</p>
+            {{end}}
+          </aside>
+        </div>
+
+        <div class="ant-sider-footer">
+          <div class="ant-menu-group-label" aria-hidden="true">Материалы</div>
+          <nav class="ant-sider-links" aria-label="Полезные ссылки">
+            <a href="/demo/template.csv">
+              <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 3.5v9"/>
+                <path d="m6.5 9.5 3.5 3.5 3.5-3.5"/>
+                <path d="M4 15.5h12"/>
+              </svg>
+              <span>Шаблон CSV</span>
+            </a>
+            {{if .PublicLanding}}
+            <a href="/landing">
+              <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.2"/>
+                <path d="M10 9v4.2"/>
+                <path d="M10 6.5h.01"/>
+              </svg>
+              <span>О проекте</span>
+            </a>
+            <a href="/landing#feedback">
+              <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h9A1.5 1.5 0 0 1 16 5.5v6a1.5 1.5 0 0 1-1.5 1.5H9l-3.5 3v-3H5.5A1.5 1.5 0 0 1 4 11.5v-6Z"/>
+              </svg>
+              <span>Обратная связь</span>
+            </a>
+            {{end}}
+          </nav>
+        </div>
+      </div>
     </div>
 
     <main id="main-content" class="ant-content" tabindex="-1">

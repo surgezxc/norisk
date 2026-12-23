@@ -52,6 +52,7 @@ var (
 	ErrInvalidActionStatus    = errors.New("invalid action status")
 	ErrInvalidOperator        = errors.New("operator_id is required and must be <= 64 chars")
 	ErrNoteTooLong            = errors.New("action note must be <= 1000 characters")
+	ErrInvalidReasonTag       = errors.New("invalid reason tag")
 )
 
 // QueueFilter defines parameters for querying the operator priority queue.
@@ -149,9 +150,11 @@ type QueueItem struct {
 	ScoreStatus         string
 	RiskScore           *int
 	ExpectedLossMinor   *int64
+	NearestPaymentMinor *int64
 	AssignmentLossMinor int64
 	RiskReason          string
 	ActionStatus        string // none | contacted | skipped
+	ResolvedRenewed     bool   // true when renewed inside active window and current risk_score < 70
 	WindowEndAt         *time.Time
 	UpdatedAt           time.Time
 }
@@ -206,31 +209,34 @@ type ActionLogItem struct {
 	Status        string
 	ScoreAtAction int
 	Note          *string
+	ReasonTag     *string
 	CreatedAt     time.Time
 }
 
 // CustomerDetail holds all information needed for the customer card screen.
 type CustomerDetail struct {
-	AccountID         int64
-	ExternalID        string
-	DisplayName       *string
-	Email             *string
-	BalanceMinor      *int64
-	Currency          string
-	ScoreStatus       string
-	RiskScore         *int
-	ExpectedLossMinor *int64
-	RiskReason        string
-	UpdatedAt         time.Time
-	AsOf              time.Time
-	Assignment        *AssignmentInfo
-	ActionStatus      string // none | contacted | skipped
-	CanAct            bool
-	TopFactors        []domain.RiskFactor
-	Services          []ServiceDetail
-	DraftText         string
-	ActionLogs        []ActionLogItem
-	NextAccountID     *int64
+	AccountID           int64
+	ExternalID          string
+	DisplayName         *string
+	Email               *string
+	Phone               *string
+	BalanceMinor        *int64
+	Currency            string
+	ScoreStatus         string
+	RiskScore           *int
+	ExpectedLossMinor   *int64
+	NearestPaymentMinor *int64
+	RiskReason          string
+	UpdatedAt           time.Time
+	AsOf                time.Time
+	Assignment          *AssignmentInfo
+	ActionStatus        string // none | contacted | skipped
+	CanAct              bool
+	TopFactors          []domain.RiskFactor
+	Services            []ServiceDetail
+	DraftText           string
+	ActionLogs          []ActionLogItem
+	NextAccountID       *int64
 }
 
 // ActionRequest describes an operator action to log on a customer.
@@ -239,22 +245,33 @@ type ActionRequest struct {
 	OperatorID string
 	Status     string // contacted | skipped | undone
 	Note       string
+	ReasonTag  string
 }
 
 // Service provides queue queries, customer detail inspection, action logging, and 152-FZ erasure.
 type Service struct {
-	db     *sql.DB
-	now    func() time.Time
-	logger *slog.Logger
+	db            *sql.DB
+	now           func() time.Time
+	logger        *slog.Logger
+	scoringPreset domain.ScoringPreset
 }
 
 // NewService creates a cohort Service backed by db.
 func NewService(db *sql.DB) *Service {
 	return &Service{
-		db:     db,
-		now:    func() time.Time { return time.Now().UTC() },
-		logger: slog.Default(),
+		db:            db,
+		now:           func() time.Time { return time.Now().UTC() },
+		logger:        slog.Default(),
+		scoringPreset: domain.PresetBalanced,
 	}
+}
+
+// WithScoringPreset configures the scoring weight preset used for customer detail explanations.
+func (s *Service) WithScoringPreset(preset domain.ScoringPreset) *Service {
+	if preset != "" {
+		s.scoringPreset = preset
+	}
+	return s
 }
 
 // WithLogger configures structured logging for non-fatal maintenance events (never logs PII).
@@ -356,7 +373,8 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	}, nil
 }
 
-// FindNextPendingAccountID returns the next unprocessed account in work/vip_work matching minLossMinor.
+// FindNextPendingAccountID returns the next unprocessed account in work/vip_work matching minLossMinor,
+// excluding customers who already renewed inside the active window and dropped below high risk.
 func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID int64, minLossMinor int64) (*int64, error) {
 	if minLossMinor < 0 {
 		minLossMinor = 0
@@ -383,6 +401,12 @@ func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID
 		       LIMIT 1),
 		      'none'
 		  ) = 'none'
+		  AND NOT (
+		      a.risk_score < 70 AND EXISTS (
+		          SELECT 1 FROM service_events se
+		          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+		      )
+		  )
 		ORDER BY a.expected_loss_minor DESC,
 		         a.risk_score DESC,
 		         a.external_id ASC
@@ -403,11 +427,13 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		extID       string
 		displayName sql.NullString
 		email       sql.NullString
+		phone       sql.NullString
 		balance     sql.NullInt64
 		currency    string
 		scoreStatus string
 		riskScore   sql.NullInt64
 		expLoss     sql.NullInt64
+		nearestPay  sql.NullInt64
 		riskReason  string
 		lastRunID   int64
 		updatedStr  string
@@ -415,15 +441,15 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		asOfStr     string
 	)
 	err := s.db.QueryRowContext(ctx, `
-		SELECT a.external_id, a.display_name, a.email, a.balance_minor, a.currency,
-		       a.score_status, a.risk_score, a.expected_loss_minor, a.risk_reason,
+		SELECT a.external_id, a.display_name, a.email, a.phone, a.balance_minor, a.currency,
+		       a.score_status, a.risk_score, a.expected_loss_minor, a.nearest_payment_minor, a.risk_reason,
 		       a.last_run_id, a.updated_at, a.erased_at, sr.as_of
 		FROM accounts a
 		JOIN score_runs sr ON sr.id = a.last_run_id
 		WHERE a.id = ?
 	`, accountID).Scan(
-		&extID, &displayName, &email, &balance, &currency,
-		&scoreStatus, &riskScore, &expLoss, &riskReason,
+		&extID, &displayName, &email, &phone, &balance, &currency,
+		&scoreStatus, &riskScore, &expLoss, &nearestPay, &riskReason,
 		&lastRunID, &updatedStr, &erasedAt, &asOfStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) || erasedAt.Valid {
@@ -443,19 +469,21 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 	}
 
 	detail := &CustomerDetail{
-		AccountID:    accountID,
-		ExternalID:   extID,
-		DisplayName:  nullStringPtr(displayName),
-		Email:        nullStringPtr(email),
-		BalanceMinor: nullInt64Ptr(balance),
-		Currency:     currency,
-		ScoreStatus:  scoreStatus,
-		RiskScore:    nullIntPtr(riskScore),
-		ExpectedLossMinor: nullInt64Ptr(expLoss),
-		RiskReason:   riskReason,
-		UpdatedAt:    updatedAt,
-		AsOf:         asOf,
-		ActionStatus: domain.ContactStatusNone,
+		AccountID:           accountID,
+		ExternalID:          extID,
+		DisplayName:         nullStringPtr(displayName),
+		Email:               nullStringPtr(email),
+		Phone:               nullStringPtr(phone),
+		BalanceMinor:        nullInt64Ptr(balance),
+		Currency:            currency,
+		ScoreStatus:         scoreStatus,
+		RiskScore:           nullIntPtr(riskScore),
+		ExpectedLossMinor:   nullInt64Ptr(expLoss),
+		NearestPaymentMinor: nullInt64Ptr(nearestPay),
+		RiskReason:          riskReason,
+		UpdatedAt:           updatedAt,
+		AsOf:                asOf,
+		ActionStatus:        domain.ContactStatusNone,
 	}
 
 	// Load active work assignment if present.
@@ -571,7 +599,7 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		Currency:     currency,
 		Services:     parsedServices,
 	}
-	scored := domain.ScoreAccount(parsedAcc, parsedServices, asOf)
+	scored := domain.ScoreAccountWithPreset(parsedAcc, parsedServices, asOf, s.scoringPreset)
 	detail.TopFactors = scored.TopFactors
 
 	serviceDetails := make([]ServiceDetail, 0, len(scored.Services))
@@ -662,6 +690,11 @@ func (s *Service) RecordAction(ctx context.Context, req ActionRequest) (*ActionL
 		return nil, ErrNoteTooLong
 	}
 
+	reasonTag, ok := domain.ValidateReasonTag(req.ReasonTag)
+	if !ok {
+		return nil, ErrInvalidReasonTag
+	}
+
 	tx, err := storage.BeginImmediate(ctx, s.db)
 	if err != nil {
 		return nil, fmt.Errorf("begin action tx: %w", err)
@@ -714,14 +747,18 @@ func (s *Service) RecordAction(ctx context.Context, req ActionRequest) (*ActionL
 	if noteTrimmed != "" {
 		noteVal = sql.NullString{String: noteTrimmed, Valid: true}
 	}
+	var reasonTagVal sql.NullString
+	if reasonTag != "" {
+		reasonTagVal = sql.NullString{String: reasonTag, Valid: true}
+	}
 
 	nowUTC := s.now().UTC().Truncate(time.Second)
 	nowStr := domain.FormatUTC(nowUTC)
 
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO action_logs (account_id, assignment_id, operator_id, status, score_at_action, note, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-	`, req.AccountID, assignmentID, operatorID, req.Status, scoreAtAction, noteVal, nowStr)
+		INSERT INTO action_logs (account_id, assignment_id, operator_id, status, score_at_action, note, reason_tag, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, req.AccountID, assignmentID, operatorID, req.Status, scoreAtAction, noteVal, reasonTagVal, nowStr)
 	if err != nil {
 		return nil, fmt.Errorf("insert action_log: %w", err)
 	}
@@ -743,6 +780,7 @@ func (s *Service) RecordAction(ctx context.Context, req ActionRequest) (*ActionL
 		Status:        req.Status,
 		ScoreAtAction: scoreAtAction,
 		Note:          nullStringPtr(noteVal),
+		ReasonTag:     nullStringPtr(reasonTagVal),
 		CreatedAt:     nowUTC,
 	}, nil
 }
@@ -793,7 +831,7 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE accounts
-		SET external_id = ?, display_name = NULL, email = NULL, erased_at = ?, updated_at = ?
+		SET external_id = ?, display_name = NULL, email = NULL, phone = NULL, erased_at = ?, updated_at = ?
 		WHERE id = ?
 	`, erasedExternalID, nowStr, nowStr, accountID); err != nil {
 		return fmt.Errorf("anonymize account: %w", err)
@@ -930,7 +968,11 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 			            ORDER BY al.created_at DESC, al.id DESC
 			            LIMIT 1),
 			           'none'
-			       ) AS action_status
+			       ) AS action_status,
+			       CASE WHEN a.risk_score < 70 AND EXISTS (
+			           SELECT 1 FROM service_events se
+			           WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+			       ) THEN 1 ELSE 0 END AS resolved_renewed
 			FROM accounts a
 			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
 			WHERE a.erased_at IS NULL
@@ -940,8 +982,8 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 		)
 		SELECT
 			COUNT(1),
-			COALESCE(SUM(CASE WHEN action_status = 'none' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN action_status IN ('contacted', 'skipped') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN action_status = 'none' AND resolved_renewed = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN action_status IN ('contacted', 'skipped') OR resolved_renewed = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(loss_minor), 0)
 		FROM work_base
 	`, minLossMinor).Scan(&s.WorkTotal, &s.WorkPending, &s.WorkHandled, &s.WorkExpectedLossMinor); err != nil {
@@ -969,6 +1011,12 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 		       LIMIT 1),
 		      'none'
 		  ) = 'none'
+		  AND NOT (
+		      a.risk_score < 70 AND EXISTS (
+		          SELECT 1 FROM service_events se
+		          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+		      )
+		  )
 		ORDER BY a.expected_loss_minor DESC,
 		         a.risk_score DESC,
 		         a.external_id ASC
@@ -1083,6 +1131,16 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 		  ) = ?
 		`
 		args = append(args, targetStatus)
+		if statusFilter == StatusFilterPending {
+			base += `
+			  AND NOT (
+			      a.risk_score < 70 AND EXISTS (
+			          SELECT 1 FROM service_events se
+			          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+			      )
+			  )
+			`
+		}
 	}
 
 	var count int
@@ -1116,9 +1174,13 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		WITH base AS MATERIALIZED (
 			SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
 			       wa.cohort, wa.loss_bucket, a.score_status, a.risk_score,
-			       a.expected_loss_minor, wa.expected_loss_minor AS assignment_loss_minor,
+			       a.expected_loss_minor, a.nearest_payment_minor, wa.expected_loss_minor AS assignment_loss_minor,
 			       a.risk_reason,
 			       ` + actionStatusExpr + ` AS action_status,
+			       CASE WHEN a.risk_score < 70 AND EXISTS (
+			           SELECT 1 FROM service_events se
+			           WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+			       ) THEN 1 ELSE 0 END AS resolved_renewed,
 			       wa.window_end_at, a.updated_at
 			FROM accounts a
 			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -1129,8 +1191,8 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		)
 		SELECT id, external_id, display_name, email, currency,
 		       cohort, loss_bucket, score_status, risk_score,
-		       expected_loss_minor, assignment_loss_minor, risk_reason,
-		       action_status, window_end_at, updated_at
+		       expected_loss_minor, nearest_payment_minor, assignment_loss_minor, risk_reason,
+		       action_status, resolved_renewed, window_end_at, updated_at
 		FROM base
 	`
 	args := []any{minLossMinor}
@@ -1142,7 +1204,11 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		} else if statusFilter == StatusFilterSkipped {
 			targetStatus = domain.ContactStatusSkipped
 		}
-		query += ` WHERE action_status = ? `
+		if statusFilter == StatusFilterPending {
+			query += ` WHERE action_status = ? AND resolved_renewed = 0 `
+		} else {
+			query += ` WHERE action_status = ? `
+		}
 		args = append(args, targetStatus)
 	}
 
@@ -1189,19 +1255,21 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 	items := make([]QueueItem, 0)
 	for rows.Next() {
 		var (
-			item        QueueItem
-			displayName sql.NullString
-			email       sql.NullString
-			riskScore   sql.NullInt64
-			expLoss     sql.NullInt64
-			winEndStr   string
-			updatedStr  string
+			item            QueueItem
+			displayName     sql.NullString
+			email           sql.NullString
+			riskScore       sql.NullInt64
+			expLoss         sql.NullInt64
+			nearestPay      sql.NullInt64
+			resolvedRenewed int
+			winEndStr       string
+			updatedStr      string
 		)
 		if err := rows.Scan(
 			&item.AccountID, &item.ExternalID, &displayName, &email, &item.Currency,
 			&item.Cohort, &item.LossBucket, &item.ScoreStatus, &riskScore,
-			&expLoss, &item.AssignmentLossMinor, &item.RiskReason,
-			&item.ActionStatus, &winEndStr, &updatedStr,
+			&expLoss, &nearestPay, &item.AssignmentLossMinor, &item.RiskReason,
+			&item.ActionStatus, &resolvedRenewed, &winEndStr, &updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan queue row: %w", err)
 		}
@@ -1209,6 +1277,8 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		item.Email = nullStringPtr(email)
 		item.RiskScore = nullIntPtr(riskScore)
 		item.ExpectedLossMinor = nullInt64Ptr(expLoss)
+		item.NearestPaymentMinor = nullInt64Ptr(nearestPay)
+		item.ResolvedRenewed = resolvedRenewed == 1 && tab == TabWork
 		if tab == TabControl {
 			item.ActionStatus = domain.ContactStatusNone
 		}
@@ -1279,7 +1349,7 @@ func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 
 func (s *Service) loadActionLogs(ctx context.Context, accountID int64) ([]ActionLogItem, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, account_id, assignment_id, operator_id, status, score_at_action, note, created_at
+		SELECT id, account_id, assignment_id, operator_id, status, score_at_action, note, reason_tag, created_at
 		FROM action_logs
 		WHERE account_id = ?
 		ORDER BY created_at DESC, id DESC
@@ -1295,15 +1365,17 @@ func (s *Service) loadActionLogs(ctx context.Context, accountID int64) ([]Action
 		var (
 			item       ActionLogItem
 			note       sql.NullString
+			reasonTag  sql.NullString
 			createdStr string
 		)
 		if err := rows.Scan(
 			&item.ID, &item.AccountID, &item.AssignmentID, &item.OperatorID,
-			&item.Status, &item.ScoreAtAction, &note, &createdStr,
+			&item.Status, &item.ScoreAtAction, &note, &reasonTag, &createdStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan action_log: %w", err)
 		}
 		item.Note = nullStringPtr(note)
+		item.ReasonTag = nullStringPtr(reasonTag)
 		ct, err := domain.ParseUTC(createdStr)
 		if err != nil {
 			return nil, err

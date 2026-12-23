@@ -18,14 +18,14 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
     await page.locator('#import-result').getByRole('link', { name: 'Перейти в очередь →' }).click();
     await expect(page).toHaveURL(/\/queue/);
 
-    const tabsNav = page.getByRole('navigation', { name: 'Вкладки очереди' });
-    await tabsNav.getByRole('link', { name: 'Контрольная группа (только чтение) 1' }).click();
+    const viewSelect = page.getByTestId('queue-view-select');
+    await viewSelect.selectOption('control');
     await expect(page).toHaveURL(/tab=control/);
 
-    await tabsNav.getByRole('link', { name: 'Без оценки 1' }).click();
+    await viewSelect.selectOption('no_score');
     await expect(page).toHaveURL(/tab=no_score/);
 
-    await tabsNav.getByRole('link', { name: 'Рабочая очередь 2' }).click();
+    await viewSelect.selectOption('work');
     await expect(page).toHaveURL(/tab=work/);
 
     // Карточка acc_101 (work): копирование черновика и contacted.
@@ -36,14 +36,14 @@ test.describe('Чистота браузера (152-ФЗ / CSP / консоль)
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
+      .getByRole('button', { name: 'Отметить контакт' })
       .click();
     expect((await contactedPromise).status()).toBe(200);
     await expect(page.locator('#action-panel')).toContainText('Статус: Связались');
 
-    // Карточка acc_102 (control): только просмотр.
+    // Карточка acc_105 (control): только просмотр.
     await page.goto('/queue?tab=control');
-    await page.getByRole('link', { name: 'Просмотр ИП Бета' }).click();
+    await page.getByRole('link', { name: 'Просмотр Эпсилон' }).click();
     await expect(page).toHaveURL(/\/customers\/\d+/);
     await expect(
       page.getByRole('heading', { name: 'Контрольная группа — только просмотр' }),

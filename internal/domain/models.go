@@ -19,6 +19,26 @@ const (
 	MaxValidationErrors = 100
 )
 
+// ScoringPreset identifies a built-in weight preset adapted from Risk Desk.
+type ScoringPreset string
+
+const (
+	PresetBalanced ScoringPreset = "balanced"
+	PresetMoney    ScoringPreset = "money"
+	PresetUrgency  ScoringPreset = "urgency"
+	PresetStatus   ScoringPreset = "status"
+)
+
+// ScoringWeights defines relative factor weights for the v1 Risk Desk-adapted model.
+type ScoringWeights struct {
+	ExpiryPressure float64
+	FundsGap       float64
+	StatusPressure float64
+	AutorenewOff   float64
+	ServiceTenure  float64
+	AutoOffShare   float64
+}
+
 const (
 	ServiceStatusActive    = "active"
 	ServiceStatusSuspended = "suspended"
@@ -76,6 +96,71 @@ const (
 )
 
 const (
+	ReasonTagPrice           = "price"
+	ReasonTagSupportIssue    = "support_issue"
+	ReasonTagPaymentFailed   = "payment_failed"
+	ReasonTagAccountingDelay = "accounting_delay"
+	ReasonTagProjectClosed   = "project_closed"
+	ReasonTagCompetitor      = "competitor"
+	ReasonTagWillRenew       = "will_renew"
+	ReasonTagOther           = "other"
+)
+
+// ReasonTagOption describes a selectable anonymized contact/churn reason tag.
+type ReasonTagOption struct {
+	Value string
+	Label string
+}
+
+// AllReasonTags lists supported anonymized reason tags in display order.
+var AllReasonTags = []ReasonTagOption{
+	{Value: ReasonTagPrice, Label: "Цена / дорого"},
+	{Value: ReasonTagSupportIssue, Label: "Проблема с поддержкой"},
+	{Value: ReasonTagPaymentFailed, Label: "Ошибка оплаты / карты"},
+	{Value: ReasonTagAccountingDelay, Label: "Задержка бухгалтерии / счёта"},
+	{Value: ReasonTagProjectClosed, Label: "Проект закрыт"},
+	{Value: ReasonTagCompetitor, Label: "Переход к конкуренту"},
+	{Value: ReasonTagWillRenew, Label: "Планирует продлить"},
+	{Value: ReasonTagOther, Label: "Другое"},
+}
+
+var reasonTagLabels = map[string]string{
+	ReasonTagPrice:           "Цена / дорого",
+	ReasonTagSupportIssue:    "Проблема с поддержкой",
+	ReasonTagPaymentFailed:   "Ошибка оплаты / карты",
+	ReasonTagAccountingDelay: "Задержка бухгалтерии / счёта",
+	ReasonTagProjectClosed:   "Проект закрыт",
+	ReasonTagCompetitor:      "Переход к конкуренту",
+	ReasonTagWillRenew:       "Планирует продлить",
+	ReasonTagOther:           "Другое",
+}
+
+// ValidateReasonTag trims and checks an optional anonymized reason tag.
+// Empty string is valid and returns ("", true).
+func ValidateReasonTag(raw string) (string, bool) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return "", true
+	}
+	if _, ok := reasonTagLabels[trimmed]; !ok {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// ReasonTagLabelRU returns the Russian label for a reason tag code.
+func ReasonTagLabelRU(tag string) string {
+	if label, ok := reasonTagLabels[tag]; ok {
+		return label
+	}
+	return tag
+}
+
+const (
+	DefaultSplitSalt = "norisk-split-v2"
+)
+
+const (
 	ContactStatusContacted = "contacted"
 	ContactStatusSkipped   = "skipped"
 	ContactStatusNone      = "none"
@@ -99,6 +184,7 @@ type ParsedAccount struct {
 	ExternalID   string
 	DisplayName  *string
 	Email        *string
+	Phone        *string
 	BalanceMinor *int64
 	Currency     string
 	Services     []ParsedService
@@ -119,11 +205,12 @@ type ParsedService struct {
 
 // ParsedSnapshot is the validated output of CSV parsing.
 type ParsedSnapshot struct {
-	Accounts       []ParsedAccount
-	ServicesByID   map[string]ParsedService
-	RowCount       int
-	Delimiter      rune
-	DetectedCP1251 bool
+	Accounts         []ParsedAccount
+	ServicesByID     map[string]ParsedService
+	RowCount         int
+	SkippedOrderRows int
+	Delimiter        rune
+	DetectedCP1251   bool
 }
 
 // FieldError describes a single CSV validation error without leaking raw cell values (152-FZ).
@@ -162,7 +249,9 @@ type RiskFactor struct {
 type ServiceScore struct {
 	Service           ParsedService
 	Scorable          bool
+	LimitedDataMode   bool
 	Score             int
+	MonthlyPriceMinor int64
 	ExpectedLossMinor int64
 	Mitigation        float64
 	Factors           []RiskFactor
@@ -171,14 +260,24 @@ type ServiceScore struct {
 
 // AccountScore holds the aggregated risk score and expected loss for an account.
 type AccountScore struct {
-	AccountExternalID string
-	ScoreStatus       string
-	RiskScore         *int
-	ExpectedLossMinor *int64
-	LossBucket        string
-	RiskReason        string
-	TopFactors        []RiskFactor
-	Services          []ServiceScore
+	AccountExternalID   string
+	ScoreStatus         string
+	LimitedDataMode     bool
+	RiskScore           *int
+	ExpectedLossMinor   *int64
+	NearestPaymentMinor *int64
+	LossBucket          string
+	RiskReason          string
+	TopFactors          []RiskFactor
+	Services            []ServiceScore
+}
+
+// AccountHistory carries cross-snapshot behavioral signals for dynamic scoring (v2).
+type AccountHistory struct {
+	PrevAutoProlong          map[string]bool
+	PrevPriceMinor           map[string]int64
+	RecentChurnedServices60d  int
+	RecentRenewedServices120d int
 }
 
 // ExpectedLossValue returns ExpectedLossMinor or 0 when nil (no_score).

@@ -54,6 +54,7 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	asJSON := fs.Bool("json", false, "output result as JSON")
 	unitRaw := fs.String("unit", string(domain.PriceUnitRub), "price unit in CSV: rub or minor")
 	confirmDrop := fs.Bool("confirm-drop", false, "allow >20% active service disappearance between snapshots")
+	presetRaw := fs.String("preset", string(domain.PresetBalanced), "scoring preset: balanced, money, urgency, status, or all")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -75,10 +76,45 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return fmt.Errorf("invalid --unit %q: expected rub or minor", *unitRaw)
 	}
 
+	presetNorm := strings.ToLower(strings.TrimSpace(*presetRaw))
+	if presetNorm == "all" {
+		presets := []domain.ScoringPreset{
+			domain.PresetBalanced,
+			domain.PresetMoney,
+			domain.PresetUrgency,
+			domain.PresetStatus,
+		}
+		results := make([]backtest.Result, 0, len(presets))
+		for _, p := range presets {
+			res, err := backtest.Run(ctx, backtest.Options{
+				Snapshots:     specs,
+				PriceUnit:     unit,
+				ConfirmDrop:   *confirmDrop,
+				ScoringPreset: p,
+			})
+			if err != nil {
+				return err
+			}
+			results = append(results, res)
+		}
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(results)
+		}
+		return backtest.FormatComparisonText(stdout, results)
+	}
+
+	preset, err := domain.ParseScoringPreset(*presetRaw)
+	if err != nil {
+		return fmt.Errorf("invalid --preset: %w", err)
+	}
+
 	res, err := backtest.Run(ctx, backtest.Options{
-		Snapshots:   specs,
-		PriceUnit:   unit,
-		ConfirmDrop: *confirmDrop,
+		Snapshots:     specs,
+		PriceUnit:     unit,
+		ConfirmDrop:   *confirmDrop,
+		ScoringPreset: preset,
 	})
 	if err != nil {
 		return err

@@ -27,6 +27,7 @@ const (
 	colExpiresAt   = "expires_at"
 	colStatus      = "status"
 	colEmail       = "email"
+	colPhone       = "phone"
 	colDisplayName = "display_name"
 	colBalance     = "balance"
 	colPlanName    = "plan_name"
@@ -86,6 +87,14 @@ var headerSynonyms = map[string]string{
 	"почта":   colEmail,
 	"элпочта": colEmail,
 
+	// phone
+	"phone":         colPhone,
+	"tel":           colPhone,
+	"telephone":     colPhone,
+	"телефон":       colPhone,
+	"номертелефона": colPhone,
+	"мобтелефон":    colPhone,
+
 	// display_name
 	"displayname": colDisplayName,
 	"name":        colDisplayName,
@@ -135,23 +144,44 @@ var statusDictionary = map[string]string{
 	"активен":       ServiceStatusActive,
 	"работает":      ServiceStatusActive,
 	"действует":     ServiceStatusActive,
-	"suspended":     ServiceStatusSuspended,
-	"stopped":       ServiceStatusSuspended,
-	"paused":        ServiceStatusSuspended,
-	"остановлена":   ServiceStatusSuspended,
+	"suspended":      ServiceStatusSuspended,
+	"stopped":        ServiceStatusSuspended,
+	"stopping":       ServiceStatusSuspended,
+	"paused":         ServiceStatusSuspended,
+	"остановлена":    ServiceStatusSuspended,
+	"останавливается": ServiceStatusSuspended,
 	"приостановлена": ServiceStatusSuspended,
-	"заблокирована": ServiceStatusSuspended,
-	"cancelled":     ServiceStatusCancelled,
-	"canceled":      ServiceStatusCancelled,
-	"отменена":      ServiceStatusCancelled,
-	"отменён":       ServiceStatusCancelled,
-	"отменен":       ServiceStatusCancelled,
-	"deleted":       ServiceStatusDeleted,
-	"removed":       ServiceStatusDeleted,
-	"terminated":    ServiceStatusDeleted,
-	"удалена":       ServiceStatusDeleted,
-	"удалён":        ServiceStatusDeleted,
-	"удален":        ServiceStatusDeleted,
+	"заблокирована":  ServiceStatusSuspended,
+	"cancelled":      ServiceStatusCancelled,
+	"canceled":       ServiceStatusCancelled,
+	"отменена":       ServiceStatusCancelled,
+	"отменён":        ServiceStatusCancelled,
+	"отменен":        ServiceStatusCancelled,
+	"deleted":        ServiceStatusDeleted,
+	"deleting":       ServiceStatusDeleted,
+	"removed":        ServiceStatusDeleted,
+	"terminated":     ServiceStatusDeleted,
+	"удалена":        ServiceStatusDeleted,
+	"удаляется":      ServiceStatusDeleted,
+	"удалён":         ServiceStatusDeleted,
+	"удален":         ServiceStatusDeleted,
+}
+
+var ignoredStatusDictionary = map[string]struct{}{
+	"ordered":          {},
+	"processing":       {},
+	"pending":          {},
+	"in_progress":      {},
+	"awaiting_payment": {},
+	"unpaid":           {},
+	"заказана":         {},
+	"заказан":          {},
+	"обрабатывается":   {},
+	"в обработке":      {},
+	"ожидает оплаты":   {},
+	"создается":        {},
+	"создаётся":        {},
+	"настраивается":    {},
 }
 
 var paymentTermDictionary = map[string]string{
@@ -324,6 +354,7 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 	accountsByID := make(map[string]*ParsedAccount)
 	servicesByID := make(map[string]ParsedService)
 	dataRows := 0
+	skippedOrderRows := 0
 
 	getCell := func(rec []string, col string) string {
 		idx, ok := colIndex[col]
@@ -409,6 +440,10 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		}
 
 		statusRaw := strings.ToLower(trimSpaces(getCell(rec, colStatus)))
+		if _, ignored := ignoredStatusDictionary[statusRaw]; ignored {
+			skippedOrderRows++
+			continue
+		}
 		status := ""
 		if statusRaw == "" {
 			addErr(rowNum, colStatus, "required", "отсутствует обязательный статус услуги")
@@ -429,6 +464,19 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 					rowValid = false
 				} else {
 					emailPtr = &v
+				}
+			}
+		}
+
+		var phonePtr *string
+		if _, has := colIndex[colPhone]; has {
+			v := trimSpaces(getCell(rec, colPhone))
+			if v != "" {
+				if utf8.RuneCountInString(v) > 64 {
+					addErr(rowNum, colPhone, "too_long", "номер телефона длиннее 64 символов")
+					rowValid = false
+				} else {
+					phonePtr = &v
 				}
 			}
 		}
@@ -521,6 +569,7 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 				ExternalID:   accountID,
 				DisplayName:  displayNamePtr,
 				Email:        emailPtr,
+				Phone:        phonePtr,
 				BalanceMinor: balancePtr,
 				Currency:     opts.Currency,
 			}
@@ -528,6 +577,10 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		} else {
 			if !equalStringPtr(acc.Email, emailPtr) {
 				addErr(rowNum, colEmail, "account_field_conflict", "значение email различается в строках одного клиента")
+				continue
+			}
+			if !equalStringPtr(acc.Phone, phonePtr) {
+				addErr(rowNum, colPhone, "account_field_conflict", "номер телефона различается в строках одного клиента")
 				continue
 			}
 			if !equalStringPtr(acc.DisplayName, displayNamePtr) {
@@ -555,7 +608,7 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		servicesByID[serviceID] = svc
 	}
 
-	if dataRows == 0 && len(valErr.Errors) == 0 {
+	if (dataRows == 0 || (len(servicesByID) == 0 && skippedOrderRows > 0)) && len(valErr.Errors) == 0 {
 		addErr(headerRow, "file", "empty_data", "файл CSV не содержит строк данных")
 	}
 
@@ -575,12 +628,288 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 	})
 
 	return &ParsedSnapshot{
-		Accounts:       accounts,
-		ServicesByID:   servicesByID,
-		RowCount:       dataRows,
-		Delimiter:      delim,
-		DetectedCP1251: detectedCP1251,
+		Accounts:         accounts,
+		ServicesByID:     servicesByID,
+		RowCount:         dataRows,
+		SkippedOrderRows: skippedOrderRows,
+		Delimiter:        delim,
+		DetectedCP1251:   detectedCP1251,
 	}, nil
+}
+
+// ParseSplitCSV parses separate services.csv and clients.csv exports (BILLmanager 6 two-file flow)
+// and merges client attributes by account_id, giving clients.csv priority as the master directory.
+func ParseSplitCSV(servicesReader, clientsReader io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
+	if clientsReader == nil {
+		return ParseCSV(servicesReader, opts)
+	}
+
+	snap, err := ParseCSV(servicesReader, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	clients, err := parseClientsCSV(clientsReader, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range snap.Accounts {
+		acc := &snap.Accounts[i]
+		cm, ok := clients[acc.ExternalID]
+		if !ok {
+			continue
+		}
+		if cm.DisplayName != nil {
+			acc.DisplayName = cm.DisplayName
+		}
+		if cm.Email != nil {
+			acc.Email = cm.Email
+		}
+		if cm.Phone != nil {
+			acc.Phone = cm.Phone
+		}
+		if cm.BalanceMinor != nil {
+			acc.BalanceMinor = cm.BalanceMinor
+		}
+	}
+	return snap, nil
+}
+
+type clientMeta struct {
+	DisplayName  *string
+	Email        *string
+	Phone        *string
+	BalanceMinor *int64
+}
+
+func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, error) {
+	limited := io.LimitReader(r, MaxCSVSizeBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxCSVSizeBytes {
+		return nil, &ValidationError{
+			Errors: []FieldError{{
+				Row:     0,
+				Field:   "clients_file",
+				Code:    "file_too_large",
+				Message: "файл клиентов превышает максимально допустимый размер 20 МБ",
+			}},
+		}
+	}
+
+	raw, err = decodeToUTF8(raw)
+	if err != nil {
+		return nil, &ValidationError{Errors: []FieldError{{
+			Row:     0,
+			Field:   "clients_file",
+			Code:    "invalid_encoding",
+			Message: "не удалось декодировать файл клиентов как UTF-8 или Windows-1251",
+		}}}
+	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+	raw = bytes.ReplaceAll(raw, []byte("\r"), []byte("\n"))
+
+	delim := detectDelimiter(raw)
+	reader := csv.NewReader(bytes.NewReader(raw))
+	reader.Comma = delim
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = false
+
+	valErr := &ValidationError{}
+	addErr := func(row int, field, code, msg string) {
+		if len(valErr.Errors) >= MaxValidationErrors {
+			valErr.Truncated = true
+			return
+		}
+		valErr.Errors = append(valErr.Errors, FieldError{
+			Row:     row,
+			Field:   field,
+			Code:    code,
+			Message: msg,
+		})
+	}
+
+	var header []string
+	var headerRow int
+	for {
+		rec, rErr := reader.Read()
+		if errors.Is(rErr, io.EOF) {
+			addErr(0, "clients_file", "empty_file", "файл клиентов CSV не содержит заголовка")
+			return nil, valErr
+		}
+		if rErr != nil {
+			addErr(csvErrLine(rErr), "clients_file", "csv_syntax_error", "синтаксическая ошибка CSV в файле клиентов")
+			return nil, valErr
+		}
+		if isEmptyRecord(rec) {
+			continue
+		}
+		header = rec
+		headerRow, _ = reader.FieldPos(0)
+		break
+	}
+
+	colIndex := make(map[string]int, len(header))
+	for i, h := range header {
+		norm := normalizeHeader(h)
+		if norm == "" {
+			continue
+		}
+		canon, ok := headerSynonyms[norm]
+		if !ok {
+			continue
+		}
+		if _, exists := colIndex[canon]; exists {
+			addErr(headerRow, canon, "duplicate_column", "дублирующаяся колонка в файле клиентов")
+			continue
+		}
+		colIndex[canon] = i
+	}
+	if _, ok := colIndex[colAccountID]; !ok {
+		addErr(headerRow, colAccountID, "missing_column", "в файле клиентов отсутствует обязательная колонка account_id")
+		return nil, valErr
+	}
+
+	getCell := func(rec []string, col string) string {
+		idx, ok := colIndex[col]
+		if !ok || idx >= len(rec) {
+			return ""
+		}
+		return rec[idx]
+	}
+
+	out := make(map[string]clientMeta)
+	headerLen := len(header)
+	dataRows := 0
+	for {
+		rec, rErr := reader.Read()
+		if errors.Is(rErr, io.EOF) {
+			break
+		}
+		if rErr != nil {
+			addErr(csvErrLine(rErr), "clients_file", "csv_syntax_error", "синтаксическая ошибка CSV в файле клиентов")
+			if len(valErr.Errors) >= MaxValidationErrors {
+				break
+			}
+			continue
+		}
+		if isEmptyRecord(rec) {
+			continue
+		}
+		rowNum, _ := reader.FieldPos(0)
+		dataRows++
+		if dataRows > MaxCSVRows {
+			addErr(rowNum, "clients_file", "too_many_rows", "превышен лимит в 100 000 строк в файле клиентов")
+			break
+		}
+		if len(rec) != headerLen {
+			addErr(rowNum, "clients_file", "invalid_column_count", "число колонок в файле клиентов не совпадает с заголовком")
+			continue
+		}
+
+		rowValid := true
+		accountID := trimSpaces(getCell(rec, colAccountID))
+		if accountID == "" {
+			addErr(rowNum, colAccountID, "required", "отсутствует обязательный идентификатор клиента")
+			rowValid = false
+		} else if utf8.RuneCountInString(accountID) > 128 {
+			addErr(rowNum, colAccountID, "too_long", "идентификатор клиента длиннее 128 символов")
+			rowValid = false
+		}
+
+		var displayNamePtr *string
+		if _, has := colIndex[colDisplayName]; has {
+			v := trimSpaces(getCell(rec, colDisplayName))
+			if v != "" {
+				if utf8.RuneCountInString(v) > 200 {
+					addErr(rowNum, colDisplayName, "too_long", "имя клиента длиннее 200 символов")
+					rowValid = false
+				} else {
+					displayNamePtr = &v
+				}
+			}
+		}
+
+		var emailPtr *string
+		if _, has := colIndex[colEmail]; has {
+			v := trimSpaces(getCell(rec, colEmail))
+			if v != "" {
+				if utf8.RuneCountInString(v) > 320 {
+					addErr(rowNum, colEmail, "too_long", "значение email длиннее 320 символов")
+					rowValid = false
+				} else {
+					emailPtr = &v
+				}
+			}
+		}
+
+		var phonePtr *string
+		if _, has := colIndex[colPhone]; has {
+			v := trimSpaces(getCell(rec, colPhone))
+			if v != "" {
+				if utf8.RuneCountInString(v) > 64 {
+					addErr(rowNum, colPhone, "too_long", "номер телефона длиннее 64 символов")
+					rowValid = false
+				} else {
+					phonePtr = &v
+				}
+			}
+		}
+
+		var balancePtr *int64
+		if _, has := colIndex[colBalance]; has {
+			balRaw := getCell(rec, colBalance)
+			if stripNumberSpaces(balRaw) != "" {
+				balVal, balCode, balMsg := parseMoneyField(balRaw, opts.PriceUnit, true, false)
+				if balCode != "" {
+					addErr(rowNum, colBalance, balCode, balMsg)
+					rowValid = false
+				} else {
+					balancePtr = &balVal
+				}
+			}
+		}
+
+		if !rowValid {
+			continue
+		}
+
+		cm := clientMeta{
+			DisplayName:  displayNamePtr,
+			Email:        emailPtr,
+			Phone:        phonePtr,
+			BalanceMinor: balancePtr,
+		}
+		if prev, exists := out[accountID]; exists {
+			if !equalStringPtr(prev.Email, cm.Email) {
+				addErr(rowNum, colEmail, "account_field_conflict", "значение email различается в файле клиентов")
+				continue
+			}
+			if !equalStringPtr(prev.Phone, cm.Phone) {
+				addErr(rowNum, colPhone, "account_field_conflict", "номер телефона различается в файле клиентов")
+				continue
+			}
+			if !equalStringPtr(prev.DisplayName, cm.DisplayName) {
+				addErr(rowNum, colDisplayName, "account_field_conflict", "имя клиента различается в файле клиентов")
+				continue
+			}
+			if !equalInt64Ptr(prev.BalanceMinor, cm.BalanceMinor) {
+				addErr(rowNum, colBalance, "account_field_conflict", "баланс различается в файле клиентов")
+				continue
+			}
+		} else {
+			out[accountID] = cm
+		}
+	}
+
+	if len(valErr.Errors) > 0 {
+		return nil, valErr
+	}
+	return out, nil
 }
 
 // ParseMinorUnits parses a monetary string into exact integer minor units without floating-point math.
@@ -593,7 +922,7 @@ func ParseMinorUnits(raw string, unit PriceUnit, allowNegative bool) (int64, err
 }
 
 func parseMoneyField(raw string, unit PriceUnit, allowNegative bool, required bool) (int64, string, string) {
-	cleaned := stripNumberSpaces(raw)
+	cleaned := stripCurrencyAffixes(stripNumberSpaces(raw))
 	if cleaned == "" {
 		if required {
 			return 0, "required", "отсутствует обязательное числовое значение"
@@ -830,4 +1159,35 @@ func equalInt64Ptr(a, b *int64) bool {
 		return false
 	}
 	return *a == *b
+}
+
+var currencyAffixes = []string{
+	"руб.", "руб", "rub", "rur", "usd", "eur", "₽", "$", "€",
+}
+
+func decodeToUTF8(raw []byte) ([]byte, error) {
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	if utf8.Valid(raw) {
+		return raw, nil
+	}
+	return charmap.Windows1251.NewDecoder().Bytes(raw)
+}
+
+func stripCurrencyAffixes(s string) string {
+	lower := strings.ToLower(s)
+	for _, af := range currencyAffixes {
+		if strings.HasSuffix(lower, af) {
+			s = s[:len(s)-len(af)]
+			lower = strings.ToLower(s)
+			break
+		}
+	}
+	for _, af := range currencyAffixes {
+		if strings.HasPrefix(lower, af) {
+			s = s[len(af):]
+			lower = strings.ToLower(s)
+			break
+		}
+	}
+	return s
 }

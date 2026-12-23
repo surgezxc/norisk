@@ -18,14 +18,14 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     await page.goto('/queue');
     const alphaQueueRow = page.locator('tbody tr', { hasText: 'acc_101' });
-    const epsilonQueueRow = page.locator('tbody tr', { hasText: 'acc_105' });
+    const betaQueueRow = page.locator('tbody tr', { hasText: 'acc_102' });
     await expect(alphaQueueRow).toContainText('Не отработан');
-    await expect(epsilonQueueRow).toContainText('Не отработан');
+    await expect(betaQueueRow).toContainText('Не отработан');
 
-    const epsilonHref = await epsilonQueueRow
-      .getByRole('link', { name: 'Эпсилон', exact: true })
+    const betaHref = await betaQueueRow
+      .getByRole('link', { name: 'ИП Бета', exact: true })
       .getAttribute('href');
-    expect(epsilonHref).toBeTruthy();
+    expect(betaHref).toBeTruthy();
 
     // 1. На /queue кликнуть по ООО Альфа (acc_101), чтобы открыть карточку клиента.
     await alphaQueueRow.getByRole('link', { name: 'ООО Альфа', exact: true }).click();
@@ -36,8 +36,8 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(page.locator('main')).toContainText('ID: acc_101');
     await expect(page.locator('main')).toContainText('Email: alpha@example.test');
     await expect(page.locator('main')).toContainText('Баланс: 0,00 ₽');
-    await expect(page.locator('main')).toContainText('75 / 100');
-    await expect(page.locator('main')).toContainText('3 750,00 ₽');
+    await expect(page.locator('main')).toContainText('78 / 100');
+    await expect(page.locator('main')).toContainText('1 961,68 ₽');
     await expect(page.locator('main')).toContainText('01.12.2026');
 
     const serviceRow = page
@@ -50,8 +50,8 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(serviceRow).toContainText('5 000,00 ₽');
     await expect(serviceRow).toContainText('04.12.2026');
     await expect(serviceRow).toContainText('Выкл');
-    await expect(serviceRow.locator('td').nth(5)).toHaveText('75');
-    await expect(serviceRow.locator('td').nth(6)).toHaveText('3 750,00 ₽');
+    await expect(serviceRow.locator('td').nth(5)).toHaveText('78');
+    await expect(serviceRow.locator('td').nth(6)).toHaveText('1 961,68 ₽');
 
     const draftText = page.locator('#draft-text');
     await expect(draftText).toBeVisible();
@@ -60,38 +60,36 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(draftText).toHaveValue(/VPS Pro/);
     await expect(draftText).toHaveValue(/04\.12\.2026/);
     await expect(draftText).toHaveValue(/5 000,00 ₽/);
-    await expect(draftText).toHaveValue(/Обратили внимание, что автопродление услуги сейчас отключено\./);
+    await expect(draftText).toHaveValue(/отключено автопродление\./);
 
     const actionPanel = page.locator('#action-panel');
     await expect(actionPanel).toContainText('Не отработан');
     await expect(actionPanel).toContainText('Действий по этому клиенту пока нет.');
 
-    // 2. Нажать кнопку «Скопировать черновик и отметить контакт».
+    const mailtoLink = page.getByTestId('mailto-draft-link');
+    await expect(mailtoLink).toBeVisible();
+    await expect(mailtoLink).toHaveAttribute('href', /^mailto:alpha@example\.test\?subject=.*&body=/);
+
+    // 2. Нажать кнопку «Отметить контакт».
     const contactedResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await actionPanel
-      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
+      .getByRole('button', { name: 'Отметить контакт' })
       .click();
     const contactedRes = await contactedResPromise;
     expect(contactedRes.status()).toBe(200);
 
-    const copyStatus = page
-      .getByRole('complementary', { name: 'Рабочая панель оператора' })
-      .getByRole('status');
-    await expect(copyStatus).toBeVisible();
-    await expect(copyStatus).toContainText(/Скопировано в буфер обмена|скопируй/i);
-
     await expect(actionPanel).toContainText('Статус: Связались');
     const nextInQueueLink = actionPanel.getByRole('link', { name: 'Следующий в очереди →' });
     await expect(nextInQueueLink).toBeVisible();
-    await expect(nextInQueueLink).toHaveAttribute('href', epsilonHref!);
+    await expect(nextInQueueLink).toHaveAttribute('href', betaHref!);
 
     const historyItems = actionPanel.getByRole('listitem');
     await expect(historyItems).toHaveCount(1);
     await expect(historyItems.first()).toContainText('Связались');
     await expect(historyItems.first()).toContainText(`Оператор: ${DEFAULT_OPERATOR_NAME}`);
-    await expect(historyItems.first()).toContainText('Риск: 75');
+    await expect(historyItems.first()).toContainText('Риск: 78');
 
     // 3. Нажать кнопку «Отменить отметку».
     const undoneResPromise = page.waitForResponse(
@@ -105,7 +103,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(historyItems).toHaveCount(2);
     await expect(historyItems.first()).toContainText('Отменено');
     await expect(historyItems.first()).toContainText(`Оператор: ${DEFAULT_OPERATOR_NAME}`);
-    await expect(historyItems.first()).toContainText('Риск: 75');
+    await expect(historyItems.first()).toContainText('Риск: 78');
 
     // 4. Проверить обработку ошибки слишком длинной заметки (> 1000 символов).
     const noteInput = actionPanel.getByRole('textbox', { name: 'Заметка к контакту (опционально)' });
@@ -115,7 +113,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const tooLongResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
+    await actionPanel.getByRole('button', { name: 'Отметить контакт' }).click();
     const tooLongRes = await tooLongResPromise;
     expect(tooLongRes.status()).toBe(400);
 
@@ -124,29 +122,26 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(actionAlert).toHaveText('Заметка слишком длинная (максимум 1000 символов).');
     await expect(actionPanel).toContainText('Статус: Не отработан');
     await expect(
-      actionPanel.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }),
+      actionPanel.getByRole('button', { name: 'Отметить контакт' }),
     ).toBeVisible();
     await expect(actionPanel.getByRole('button', { name: 'Пропустить' })).toBeVisible();
     await expect(
       actionPanel.getByRole('button', { name: 'Отменить отметку' }),
-    ).toBeVisible();
-    await expect(
-      actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }),
-    ).toBeVisible();
+    ).toHaveCount(0);
     await expect(
       actionPanel.getByRole('textbox', { name: 'Заметка к контакту (опционально)' }),
     ).toBeVisible();
     await expect(actionPanel.getByRole('link', { name: 'Следующий в очереди →' })).toBeVisible();
     await expect(historyItems).toHaveCount(2);
 
-    // 5. Ввести валидную заметку и нажать «Отметить контакт с заметкой».
+    // 5. Ввести валидную заметку и нажать «Отметить контакт».
     await actionPanel
       .getByRole('textbox', { name: 'Заметка к контакту (опционально)' })
       .fill('Отправили счёт в тикет #42');
     const noteSuccessResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await actionPanel.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
+    await actionPanel.getByRole('button', { name: 'Отметить контакт' }).click();
     const noteSuccessRes = await noteSuccessResPromise;
     expect(noteSuccessRes.status()).toBe(200);
 
@@ -154,7 +149,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await expect(historyItems).toHaveCount(3);
     await expect(historyItems.first()).toContainText('Отправили счёт в тикет #42');
 
-    // 6. Вернуться на /queue и нажать «Пропустить» в строке Эпсилон (acc_105).
+    // 6. Вернуться на /queue и нажать «Пропустить» в строке ИП Бета (acc_102).
     await page.getByRole('link', { name: 'Вернуться в очередь' }).click();
     await expect(page).toHaveURL(/\/queue/);
 
@@ -167,12 +162,12 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const skipResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Пропустить Эпсилон' }).click();
+    await page.getByRole('button', { name: 'Пропустить ИП Бета' }).click();
     const skipRes = await skipResPromise;
     expect(skipRes.status()).toBe(200);
 
-    const updatedEpsilonRow = page.locator('tbody tr', { hasText: 'acc_105' });
-    await expect(updatedEpsilonRow).toContainText('Пропущен');
+    const updatedBetaRow = page.locator('tbody tr', { hasText: 'acc_102' });
+    await expect(updatedBetaRow).toContainText('Пропущен');
     const stillAlive = await page.evaluate(
       () => (window as unknown as { __noFullReloadMarker?: string }).__noFullReloadMarker,
     );

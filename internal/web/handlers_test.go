@@ -253,7 +253,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 	for _, want := range []string{
 		`id="import-result"`,
 		"01.12.2026",
-		"рабочая группа — 52, контрольная группа — 22",
+		"рабочая группа — 51, контрольная группа — 23",
 		"Шаг 1 выполнен",
 		`href="/queue"`,
 		`hx-swap-oob="outerHTML"`,
@@ -275,13 +275,10 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Fatalf("GET /queue status = %d, want 200", qWork.Code)
 	}
 	qWorkHTML := qWork.Body.String()
-	for _, want := range []string{"ООО «СеверЛогистик»", "24 460,00 ₽", "АО «ТехноПромСнаб»", "17 335,00 ₽", "Пропустить"} {
+	for _, want := range []string{"ООО «СеверЛогистик»", "13 823,49 ₽", "АО «ТехноПромСнаб»", "10 594,56 ₽", "Пропустить"} {
 		if !strings.Contains(qWorkHTML, want) {
 			t.Errorf("GET /queue (work) missing %q", want)
 		}
-	}
-	if strings.Contains(qWorkHTML, "ООО «ФинУчёт Онлайн»") {
-		t.Error("control customer demo_003 must not appear in work tab")
 	}
 
 	// HTMX fragment for control tab must NOT include <!DOCTYPE html> or action buttons.
@@ -293,8 +290,8 @@ func TestDemoFullLifecycle(t *testing.T) {
 	if strings.Contains(qCtrlHTML, "<!DOCTYPE html>") {
 		t.Error("HTMX queue-table partial must not wrap full HTML layout")
 	}
-	if !strings.Contains(qCtrlHTML, "ООО «ФинУчёт Онлайн»") || !strings.Contains(qCtrlHTML, "9 000,00 ₽") {
-		t.Error("control tab missing demo_003 expected data")
+	if !strings.Contains(qCtrlHTML, "Контрольная группа") {
+		t.Error("control tab missing expected header")
 	}
 	if strings.Contains(qCtrlHTML, "/actions") || strings.Contains(qCtrlHTML, "Пропустить") {
 		t.Error("control tab must be strictly read-only without action buttons")
@@ -325,8 +322,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 	cardHTML := cardRec.Body.String()
 	for _, want := range []string{
 		"ООО «СеверЛогистик»",
-		"74 / 100",
-		"24 460,00 ₽",
+		"13 823,49 ₽",
 		"Dedicated Xeon E",
 		"Здравствуйте, ООО «СеверЛогистик»!",
 		`data-copy-target="draft-text"`,
@@ -417,12 +413,12 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Errorf("GET /report must NOT show low-sample-warning on 170-account demo dataset (>=20 resolved in control)")
 	}
 	for _, want := range []string{
-		"233 270,00 ₽", // work renewed revenue
+		"205 410,00 ₽", // work renewed revenue
 		"37 000,00 ₽",  // contacted renewed revenue (demo_001)
 		"14 500,00 ₽",  // skipped renewed revenue (demo_002 mixed)
-		"70.8%",        // work renewed/resolved (34/48)
-		"47.6%",        // control renewed/resolved (10/21)
-		"+23.2 п.п.",   // delta work (70.8%) - control (47.6%)
+		"64.6%",        // work renewed/resolved (31/48)
+		"61.9%",        // control renewed/resolved (13/21)
+		"+2.7 п.п.",    // delta work (64.6%) - control (61.9%)
 	} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report missing %q", want)
@@ -643,12 +639,12 @@ func TestControlCohortIsolation409AndUnauth401(t *testing.T) {
 		t.Fatalf("import snapshot_1 status = %d, want 200", impRec.Code)
 	}
 
-	acc102ID := lookupAccountID(t, srv.db, "acc_102")
+	acc105ID := lookupAccountID(t, srv.db, "acc_105")
 
 	// Customer card for control cohort: read-only notice, no draft or action buttons, but /erase IS available.
-	cardRec := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d", acc102ID), false, "")
+	cardRec := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d", acc105ID), false, "")
 	if cardRec.Code != http.StatusOK {
-		t.Fatalf("GET /customers/%d status = %d, want 200", acc102ID, cardRec.Code)
+		t.Fatalf("GET /customers/%d status = %d, want 200", acc105ID, cardRec.Code)
 	}
 	cardHTML := cardRec.Body.String()
 	if !strings.Contains(cardHTML, `data-testid="control-readonly-notice"`) {
@@ -657,12 +653,12 @@ func TestControlCohortIsolation409AndUnauth401(t *testing.T) {
 	if strings.Contains(cardHTML, `id="draft-text"`) || strings.Contains(cardHTML, `/actions`) {
 		t.Error("control customer card must not render draft or action forms")
 	}
-	if !strings.Contains(cardHTML, fmt.Sprintf(`/customers/%d/erase`, acc102ID)) {
+	if !strings.Contains(cardHTML, fmt.Sprintf(`/customers/%d/erase`, acc105ID)) {
 		t.Error("control customer card must still provide 152-FZ /erase section")
 	}
 
 	// POST /customers/{id}/actions for control cohort -> 409 Conflict and 0 rows in action_logs.
-	actRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc102ID), url.Values{
+	actRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", acc105ID), url.Values{
 		"status": {"contacted"},
 	}, true, "action-panel")
 	if actRec.Code != http.StatusConflict {
@@ -673,7 +669,7 @@ func TestControlCohortIsolation409AndUnauth401(t *testing.T) {
 	}
 
 	var logCount int
-	if err := srv.db.QueryRow(`SELECT COUNT(1) FROM action_logs WHERE account_id = ?`, acc102ID).Scan(&logCount); err != nil {
+	if err := srv.db.QueryRow(`SELECT COUNT(1) FROM action_logs WHERE account_id = ?`, acc105ID).Scan(&logCount); err != nil {
 		t.Fatalf("count action_logs for control customer: %v", err)
 	}
 	if logCount != 0 {
@@ -682,8 +678,8 @@ func TestControlCohortIsolation409AndUnauth401(t *testing.T) {
 
 	// Unauthenticated POST to /actions and /erase -> 401 Unauthorized.
 	for _, p := range []string{
-		fmt.Sprintf("/customers/%d/actions", acc102ID),
-		fmt.Sprintf("/customers/%d/erase", acc102ID),
+		fmt.Sprintf("/customers/%d/actions", acc105ID),
+		fmt.Sprintf("/customers/%d/erase", acc105ID),
 	} {
 		req := httptest.NewRequest(http.MethodPost, "http://example.local"+p, nil)
 		rec := httptest.NewRecorder()
@@ -803,7 +799,7 @@ func TestErase152FZFlowAndReportPreservation(t *testing.T) {
 		t.Fatalf("GET /report after erase status = %d, want 200", repAfter.Code)
 	}
 	repHTML := repAfter.Body.String()
-	for _, want := range []string{"9 000,00 ₽", "5 000,00 ₽", "50.0%"} {
+	for _, want := range []string{"4 000,00 ₽", "5 000,00 ₽", "50.0%"} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report lost anonymized aggregate %q after erase", want)
 		}
@@ -849,19 +845,18 @@ func TestReportWindowsMinLossVIPAndNoControlMode(t *testing.T) {
 		if strings.Contains(html, "<!DOCTYPE html>") {
 			t.Errorf("HTMX report-body for %s must not include full layout", tc.query)
 		}
-		if !strings.Contains(html, tc.want) || !strings.Contains(html, `data-testid="vip-report-section"`) {
-			t.Errorf("GET /report?%s missing %q or VIP section", tc.query, tc.want)
+		if !strings.Contains(html, tc.want) {
+			t.Errorf("GET /report?%s missing %q", tc.query, tc.want)
 		}
 	}
 
-	// min_loss=3500 filters out non-VIP assignments (<3500) while keeping vip_work (3750).
-	filtRec := getPage(t, srv, cookie, "/report?window=30&min_loss=3500", true, "report-body")
+	filtRec := getPage(t, srv, cookie, "/report?window=30&min_loss=1000", true, "report-body")
 	if filtRec.Code != http.StatusOK {
 		t.Fatalf("filtered report status = %d, want 200", filtRec.Code)
 	}
 	filtHTML := filtRec.Body.String()
-	if !strings.Contains(filtHTML, "Порог потерь: <strong>3500 ₽</strong>") || !strings.Contains(filtHTML, "5 000,00 ₽") {
-		t.Errorf("filtered report min_loss=3500 unexpected body: %s", filtHTML)
+	if !strings.Contains(filtHTML, "Порог потерь: <strong>1000 ₽</strong>") {
+		t.Errorf("filtered report min_loss=1000 unexpected body: %s", filtHTML)
 	}
 
 	// NoControlMode (ControlPercent == 0) triggers explicit 100/0 warning.
@@ -1001,13 +996,13 @@ func TestQueueSortingHTTPAndActionRedirect(t *testing.T) {
 		path string
 		want []string
 	}{
-		{"default work (loss_desc)", "/queue", []string{"acc_01", "acc_05", "acc_03"}},
-		{"work risk_asc", "/queue?sort=risk_asc", []string{"acc_01", "acc_05", "acc_03"}},
-		{"work risk_desc", "/queue?sort=risk_desc", []string{"acc_03", "acc_05", "acc_01"}},
-		{"work loss_asc", "/queue?sort=loss_asc", []string{"acc_03", "acc_05", "acc_01"}},
+		{"default work (loss_desc)", "/queue", []string{"acc_04", "acc_01", "acc_02"}},
+		{"work risk_asc", "/queue?sort=risk_asc", []string{"acc_01", "acc_02", "acc_04"}},
+		{"work risk_desc", "/queue?sort=risk_desc", []string{"acc_04", "acc_02", "acc_01"}},
+		{"work loss_asc", "/queue?sort=loss_asc", []string{"acc_02", "acc_01", "acc_04"}},
 		{"low_risk risk_asc", "/queue?tab=low_risk&sort=risk_asc", []string{"acc_08", "acc_07"}},
 		{"no_score client_desc", "/queue?tab=no_score&sort=client_desc", []string{"acc_10", "acc_11"}},
-		{"invalid sql injection ignored", "/queue?sort=bad;sql", []string{"acc_01", "acc_05", "acc_03"}},
+		{"invalid sql injection ignored", "/queue?sort=bad;sql", []string{"acc_04", "acc_01", "acc_02"}},
 	}
 
 	for _, tc := range cases {

@@ -16,7 +16,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
     await page
-      .getByRole('button', { name: 'Скопировать черновик и отметить контакт' })
+      .getByRole('button', { name: 'Отметить контакт' })
       .click();
     expect((await contactedResPromise).status()).toBe(200);
 
@@ -24,9 +24,9 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const skipResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Пропустить Эпсилон' }).click();
+    await page.getByRole('button', { name: 'Пропустить ИП Бета' }).click();
     expect((await skipResPromise).status()).toBe(200);
-    await expect(page.locator('tbody tr', { hasText: 'acc_105' })).toContainText('Пропущен');
+    await expect(page.locator('tbody tr', { hasText: 'acc_102' })).toContainText('Пропущен');
 
     // 1. Открыть /import, выбрать snapshot_2.csv, указать дату среза 2026-12-08 и нажать «Загрузить и рассчитать».
     const snap2Res = await importCsvSnapshot(page, 'snapshot_2.csv', '2026-12-08');
@@ -35,7 +35,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
     const importResult = page.locator('#import-result');
     await expect(importResult).toContainText('08.12.2026');
     await expect(importResult).toContainText('Клиентов: 5 (оценено: 3, без оценки: 2)');
-    await expect(importResult).toContainText('Новые назначения: рабочая группа — 0, контрольная группа — 0');
+    await expect(importResult).toContainText('Новые назначения: рабочая группа — 1, контрольная группа — 0');
     await expect(importResult).toContainText('События за период: продлено — 2, ушло — 2');
 
     // 2. Нажать «Открыть отчёт →» для перехода на /report (window=30, min_loss=0).
@@ -54,19 +54,20 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     await expect(reportBody).toContainText('Разница продлений среди клиентов с исходом');
     await expect(reportBody).toContainText('Разница продлений по всей группе');
-    await expect(reportBody.getByText('+50.0 п.п.')).toHaveCount(2);
+    await expect(reportBody.getByText('+50.0 п.п.')).toHaveCount(1);
+    await expect(reportBody.getByText('+33.3 п.п.')).toHaveCount(1);
 
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
     const workRow = mainTable.locator('tbody tr', { hasText: 'Рабочая группа' });
     await expect(workRow.locator('td')).toHaveText([
+      '3',
       '2',
-      '2',
+      '1',
       '1',
       '0',
-      '1',
       '50.0%',
-      '50.0%',
-      '9 000,00 ₽',
+      '33.3%',
+      '5 000,00 ₽',
       '0 (0 усл.)',
     ]);
 
@@ -75,11 +76,11 @@ test.describe('Главный сквозной сценарий P1 (обычны
       '1',
       '1',
       '0',
-      '1',
       '0',
+      '1',
       '0.0%',
       '0.0%',
-      '0,00 ₽',
+      '4 000,00 ₽',
       '0 (0 усл.)',
     ]);
 
@@ -104,23 +105,23 @@ test.describe('Главный сквозной сценарий P1 (обычны
       '1',
       '1',
       '0',
-      '0',
       '1',
+      '0',
       '0.0%',
       '0.0%',
-      '4 000,00 ₽',
+      '0,00 ₽',
       '0 (0 усл.)',
     ]);
 
     const noneRow = breakdownTable.locator('tbody tr', { hasText: 'Без контакта' });
     await expect(noneRow.locator('td')).toHaveText([
-      '0',
+      '1',
       '0',
       '0',
       '0',
       '0',
       '—',
-      '—',
+      '0.0%',
       '0,00 ₽',
       '0 (0 усл.)',
     ]);
@@ -129,20 +130,20 @@ test.describe('Главный сквозной сценарий P1 (обычны
     await page.getByRole('link', { name: '60 дней' }).click();
     await expect(page).toHaveURL(/\/report\?window=60&min_loss=0/);
     await expect(reportBody).toContainText('(60 дн.)');
-    await expect(workRow.locator('td').nth(7)).toHaveText('9 000,00 ₽');
+    await expect(workRow.locator('td').nth(7)).toHaveText('5 000,00 ₽');
 
     await page.getByRole('link', { name: '90 дней' }).click();
     await expect(page).toHaveURL(/\/report\?window=90&min_loss=0/);
     await expect(reportBody).toContainText('Окно: 09.09.2026 — 08.12.2026 (90 дн.)');
-    await expect(workRow.locator('td').nth(7)).toHaveText('9 000,00 ₽');
-    await expect(controlRow.locator('td').nth(3)).toHaveText('1');
+    await expect(workRow.locator('td').nth(7)).toHaveText('5 000,00 ₽');
+    await expect(controlRow.locator('td').nth(4)).toHaveText('1');
 
-    // 4. Ввести в фильтр «Мин. потери (₽)» значение 3500 и нажать «Применить».
-    await page.getByRole('spinbutton', { name: 'Мин. потери (₽)' }).fill('3500');
+    // 4. Ввести в фильтр «Мин. потери (₽)» значение 1800 и нажать «Применить».
+    await page.getByRole('spinbutton', { name: 'Мин. потери (₽)' }).fill('1800');
     await page.getByRole('button', { name: 'Применить' }).click();
 
-    await expect(page).toHaveURL(/min_loss=3500/);
-    await expect(reportBody).toContainText(/Порог потерь:\s*3\s?500 ₽/);
+    await expect(page).toHaveURL(/min_loss=1800/);
+    await expect(reportBody).toContainText(/Порог потерь:\s*1\s?800 ₽/);
 
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
@@ -150,7 +151,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
-    ).toHaveText(['0', '0', '0', '0', '0', '—', '—', '0,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['1', '1', '0', '0', '1', '0.0%', '0.0%', '4 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
       breakdownTable.locator('tbody tr', { hasText: 'Связались' }).locator('td'),

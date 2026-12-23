@@ -90,22 +90,25 @@ func TestRunFixtures(t *testing.T) {
 	if res.SnapshotsCount != 2 {
 		t.Fatalf("expected 2 snapshots, got %d", res.SnapshotsCount)
 	}
-	// acc_101 renewed (1), acc_102 deleted/churned (1), acc_105a renewed (1), acc_105b cancelled/churned (1).
-	// All three accounts (101, 102, 105) have prior risk_score >= 70.
-	if res.EventsTotal != 4 || res.RenewedTotal != 2 || res.ChurnedTotal != 2 {
-		t.Fatalf("unexpected totals: events=%d renewed=%d churned=%d", res.EventsTotal, res.RenewedTotal, res.ChurnedTotal)
+	// Unique customer outcomes: acc_101 (renewed), acc_102 (churned), acc_105 (mixed).
+	// Total service events = 4. All three accounts have prior risk_score >= 70.
+	if res.EventsTotal != 3 || res.RenewedTotal != 1 || res.ChurnedTotal != 1 || res.MixedTotal != 1 {
+		t.Fatalf("unexpected totals: events=%d renewed=%d churned=%d mixed=%d", res.EventsTotal, res.RenewedTotal, res.ChurnedTotal, res.MixedTotal)
 	}
-	if res.HighEventsTotal != 4 || res.HighChurnedTotal != 2 {
+	if res.ServiceEventsTotal != 4 {
+		t.Fatalf("unexpected service_events_total: %d", res.ServiceEventsTotal)
+	}
+	if res.HighEventsTotal != 3 || res.HighChurnedTotal != 1 {
 		t.Fatalf("unexpected high totals: high_events=%d high_churned=%d", res.HighEventsTotal, res.HighChurnedTotal)
 	}
-	assertApprox(t, res.BaseChurnRate, 0.5, "base_churn_rate")
-	assertApprox(t, res.HighChurnRate, 0.5, "high_churn_rate")
+	assertApprox(t, res.BaseChurnRate, 1.0/3.0, "base_churn_rate")
+	assertApprox(t, res.HighChurnRate, 1.0/3.0, "high_churn_rate")
 	if res.Lift == nil {
 		t.Fatalf("expected non-nil lift")
 	}
 	assertApprox(t, *res.Lift, 1.0, "lift")
 	if !res.SmallSampleWarning {
-		t.Fatalf("expected small_sample_warning=true for 4 events")
+		t.Fatalf("expected small_sample_warning=true for 3 customers")
 	}
 }
 
@@ -425,5 +428,49 @@ func assertApprox(t *testing.T, got, want float64, label string) {
 	t.Helper()
 	if math.Abs(got-want) > 1e-9 {
 		t.Fatalf("%s: got %.10f, want %.10f", label, got, want)
+	}
+}
+
+func TestRun_UniqueCustomerAggregation_AndLargeGapWarning(t *testing.T) {
+	dir := t.TempDir()
+	s1 := filepath.Join(dir, "s1.csv")
+	s2 := filepath.Join(dir, "s2.csv")
+
+	var b1, b2 strings.Builder
+	b1.WriteString("account_id,service_id,balance,price,status,expires_at,auto_prolong\n")
+	b2.WriteString("account_id,service_id,balance,price,status,expires_at,auto_prolong\n")
+	// 1 customer with 60 services: must count as EventsTotal = 1 customer (SmallSampleWarning = true).
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&b1, "acc_whale,srv_%02d,0,1000,active,2026-12-03,0\n", i)
+		fmt.Fprintf(&b2, "acc_whale,srv_%02d,0,1000,deleted,2026-12-03,0\n", i)
+	}
+	if err := os.WriteFile(s1, []byte(b1.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s2, []byte(b2.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: s1, AsOf: mustDate(t, "2026-12-01")},
+			{Path: s2, AsOf: mustDate(t, "2026-12-20")}, // 19-day gap -> LargeGapWarning = true
+		},
+		ConfirmDrop: true,
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if res.EventsTotal != 1 || res.ServiceEventsTotal != 60 {
+		t.Fatalf("expected 1 unique customer and 60 service events, got events=%d svc=%d", res.EventsTotal, res.ServiceEventsTotal)
+	}
+	if !res.SmallSampleWarning {
+		t.Fatalf("expected SmallSampleWarning=true for 1 unique customer")
+	}
+	if !res.LargeGapWarning || res.MaxSnapshotGapDays != 19 {
+		t.Fatalf("expected LargeGapWarning=true (19d), got %v (%d)", res.LargeGapWarning, res.MaxSnapshotGapDays)
+	}
+	if res.ActiveOnly.AccountsResolved != 1 || res.ActiveOnly.AccountsChurned != 1 {
+		t.Fatalf("unexpected ActiveOnly metrics: %+v", res.ActiveOnly)
 	}
 }

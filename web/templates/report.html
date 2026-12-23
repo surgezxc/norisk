@@ -120,7 +120,7 @@
   {{else}}
   {{if .NoControlMode}}
   <div class="alert-info" role="status" data-testid="no-control-notice">
-    <span>Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено.</span>
+    <span>{{if .Report.InfoNotice}}{{.Report.InfoNotice}}{{else}}Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено.{{end}}</span>
   </div>
   {{else if .Report.LowSampleWarning}}
   <div class="alert-warn" role="status" data-testid="low-sample-warning">
@@ -432,6 +432,36 @@
     </div>
   </section>
   {{end}}
+  {{if .Report.ReasonBreakdown}}
+  <section class="card card-table" data-testid="reason-breakdown-section">
+    <div class="card-head">
+      <h2>Причины обращений и потерь</h2>
+    </div>
+    <div tabindex="0" role="region" aria-label="Причины обращений и потерь" class="table-wrapper">
+      <table class="table-report" data-testid="reason-breakdown-table">
+        <thead>
+          <tr>
+            <th scope="col">Причина</th>
+            <th scope="col" class="num">Клиентов</th>
+            <th scope="col" class="num">Ушли</th>
+            <th scope="col" class="num">Потери MRR</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Report.ReasonBreakdown}}
+          <tr>
+            <th scope="row">{{.Label}}</th>
+            <td class="num">{{.CustomersCount}}</td>
+            <td class="num{{if gt .ChurnedCount 0}} num-negative{{end}}">{{.ChurnedCount}}</td>
+            <td class="num">{{formatMoney .LostMRRMinor "RUB"}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {{end}}
+
   {{end}}
 </div>
 {{end}}

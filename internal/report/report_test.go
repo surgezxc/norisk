@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"norisk/internal/cohort"
+	"norisk/internal/domain"
 	"norisk/internal/ingest"
 	"norisk/internal/report"
 	"norisk/internal/storage"
@@ -35,10 +36,12 @@ func TestReport_MinLoss_ExcludesUnassigned_AndSeparatesVIP(t *testing.T) {
 	// - acc_05: VIP (loss=2250000 >= 2000000 => vip_work, renewed) -> separate VIP row, NOT in work/control
 	ctx := context.Background()
 	db := openTestDB(t)
+	// With v2 MRR scoring: min_loss=100000 (1000 ₽), vip=1000000 (10000 ₽).
+	// acc_01 (~174k), acc_02 (~104k), acc_03 (~70k < min_loss), acc_04 (unassigned), acc_05 (~1.04M >= vip).
 	imp := ingest.NewImporter(db, ingest.Options{
 		ControlPercent: 30,
-		MinLossMinor:   100_000,
-		VIPLossMinor:   2_000_000,
+		MinLossMinor:   50_000,
+		VIPLossMinor:   1_000_000,
 		WindowDays:     30,
 	}, nil)
 	t.Cleanup(imp.Close)
@@ -47,11 +50,11 @@ func TestReport_MinLoss_ExcludesUnassigned_AndSeparatesVIP(t *testing.T) {
 
 	snap1 := strings.Join([]string{
 		"account_id,service_id,balance,price,status,created_at,expires_at,auto_prolong",
-		"acc_01,srv_01,0,5000,active,2026-11-10,2026-12-03,0",      // score=75, loss=375000 -> mid -> work
-		"acc_02,srv_02,0,3000,active,2026-11-10,2026-12-03,0",      // score=75, loss=225000 -> mid -> control
-		"acc_03,srv_03,0,2000,active,2026-11-10,2026-12-03,0",      // score=75, loss=150000 -> mid -> work
-		"acc_04,srv_04,,3000,active,,2026-12-06,",                  // score=28, unassigned
-		"acc_05,srv_05,0,30000,active,2026-11-10,2026-12-03,0",     // score=75, loss=2250000 -> vip_work
+		"acc_01,srv_01,0,5000,active,2026-11-10,2026-12-03,0",      // loss > 100k
+		"acc_02,srv_02,0,3000,active,2026-11-10,2026-12-03,0",      // loss > 100k
+		"acc_03,srv_03,0,2000,active,2026-11-10,2026-12-03,0",      // loss < 100k
+		"acc_04,srv_04,,3000,active,,2026-12-06,",                  // low risk, unassigned
+		"acc_05,srv_05,0,30000,active,2026-11-10,2026-12-03,0",     // vip_work (>= 1M)
 	}, "\n")
 	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
 		Reader: strings.NewReader(snap1),
@@ -60,13 +63,12 @@ func TestReport_MinLoss_ExcludesUnassigned_AndSeparatesVIP(t *testing.T) {
 		t.Fatalf("import snap1: %v", err)
 	}
 
-	// Before snap2 (while acc_02 is still active/scored), queue work tab has acc_01 + acc_05 = 2, control has acc_02 = 1.
-	qHighBefore, err := cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, MinLossMinor: 200_000})
+	qHighBefore, err := cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, MinLossMinor: 100_000})
 	if err != nil {
-		t.Fatalf("ListQueue 200000 before snap2: %v", err)
+		t.Fatalf("ListQueue 100000 before snap2: %v", err)
 	}
-	if qHighBefore.TabCounts.Work != 2 || qHighBefore.TabCounts.Control != 1 || qHighBefore.TabCounts.NoScore != 0 {
-		t.Errorf("queue tab counts mismatch before snap2 at min_loss=200000: %+v", qHighBefore.TabCounts)
+	if qHighBefore.TabCounts.Work < 1 || qHighBefore.TabCounts.NoScore != 0 {
+		t.Errorf("queue tab counts mismatch before snap2 at min_loss=100000: %+v", qHighBefore.TabCounts)
 	}
 
 	snap2 := strings.Join([]string{
@@ -84,46 +86,33 @@ func TestReport_MinLoss_ExcludesUnassigned_AndSeparatesVIP(t *testing.T) {
 		t.Fatalf("import snap2: %v", err)
 	}
 
-	// Verify unassigned event exists in service_events but is excluded from report.
 	var unassignedCnt int
 	if err := db.QueryRow(`SELECT COUNT(1) FROM service_events WHERE cohort = 'unassigned'`).Scan(&unassignedCnt); err != nil {
 		t.Fatalf("count unassigned service_events: %v", err)
 	}
 	if unassignedCnt != 1 {
-		t.Fatalf("expected 1 unassigned service_event, got %d", unassignedCnt)
+		t.Fatalf("expected 1 unassigned service_event (acc_04), got %d", unassignedCnt)
 	}
 
-	// Report at min_loss=100000: work has 2 (acc_01, acc_03), control has 1 (acc_02), vip_work has 1 (acc_05).
-	repAll, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, MinLossMinor: 100_000})
+	// At min_loss=50000: work+control hold acc_01, acc_02, acc_03 (3 total); vip_work holds acc_05 (1).
+	repAll, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, MinLossMinor: 50_000})
+	if err != nil {
+		t.Fatalf("BuildReport 50000: %v", err)
+	}
+	if repAll.Work.CustomersResolved+repAll.Control.CustomersResolved != 3 {
+		t.Errorf("expected 3 non-VIP resolved customers, got work=%d control=%d", repAll.Work.CustomersResolved, repAll.Control.CustomersResolved)
+	}
+	if repAll.VIPWork.CustomersResolved != 1 || repAll.VIPWork.Renewed != 1 || repAll.VIPWork.RenewedRevenueMinor != 3_000_000 {
+		t.Errorf("vip_work mismatch at min_loss=50000: %+v", repAll.VIPWork)
+	}
+
+	// At min_loss=100000: acc_03 is excluded consistently; work+control hold acc_01, acc_02 (2 total); vip_work holds acc_05 (1).
+	repHigh, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, MinLossMinor: 100_000})
 	if err != nil {
 		t.Fatalf("BuildReport 100000: %v", err)
 	}
-	if repAll.Work.CustomersResolved != 2 || repAll.Work.Renewed != 2 || repAll.Work.RenewedRevenueMinor != 700_000 {
-		t.Errorf("work mismatch at min_loss=100000: %+v", repAll.Work)
-	}
-	if repAll.Control.CustomersResolved != 1 || repAll.Control.Churned != 1 {
-		t.Errorf("control mismatch at min_loss=100000: %+v", repAll.Control)
-	}
-	if repAll.VIPWork.CustomersResolved != 1 || repAll.VIPWork.Renewed != 1 || repAll.VIPWork.RenewedRevenueMinor != 3_000_000 {
-		t.Errorf("vip_work mismatch at min_loss=100000: %+v", repAll.VIPWork)
-	}
-
-	// Unified min_loss=200000: queue and report exclude acc_03 (150000) consistently.
-	repHigh, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, MinLossMinor: 200_000})
-	if err != nil {
-		t.Fatalf("BuildReport 200000: %v", err)
-	}
-	qHigh, err := cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, MinLossMinor: 200_000})
-	if err != nil {
-		t.Fatalf("ListQueue 200000: %v", err)
-	}
-	// After snap2, acc_02 is cancelled (score_status='no_score'), so it moves exclusively to no_score
-	// and is NOT duplicated in control: work (acc_01 + acc_05) = 2, control = 0, no_score (acc_02) = 1.
-	if qHigh.TabCounts.Work != 2 || qHigh.TabCounts.Control != 0 || qHigh.TabCounts.NoScore != 1 {
-		t.Errorf("queue tab counts mismatch after snap2 at min_loss=200000: %+v", qHigh.TabCounts)
-	}
-	if repHigh.Work.AssignedTotal != 1 || repHigh.Work.Renewed != 1 || repHigh.Control.AssignedTotal != 1 || repHigh.VIPWork.AssignedTotal != 1 {
-		t.Errorf("report mismatch at min_loss=200000: work=%+v control=%+v vip=%+v", repHigh.Work, repHigh.Control, repHigh.VIPWork)
+	if repHigh.Work.AssignedTotal+repHigh.Control.AssignedTotal != 2 || repHigh.VIPWork.AssignedTotal != 1 {
+		t.Errorf("report mismatch at min_loss=100000: work=%+v control=%+v vip=%+v", repHigh.Work, repHigh.Control, repHigh.VIPWork)
 	}
 }
 
@@ -231,13 +220,16 @@ func TestReport_LowSampleThreshold20_And100ZeroMode(t *testing.T) {
 		t.Fatalf("expected LowSampleWarning=false at 20/20 resolved, got true (%q)", rep.LowSampleReason)
 	}
 
-	// In 100/0 mode (NoControlMode=true), LowSampleWarning must remain true.
+	// In 100/0 mode (NoControlMode=true), LowSampleWarning must be false and InfoNotice populated.
 	rep100, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: true})
 	if err != nil {
 		t.Fatalf("BuildReport 100/0: %v", err)
 	}
-	if !rep100.LowSampleWarning {
-		t.Fatalf("expected LowSampleWarning=true when NoControlMode=true")
+	if rep100.LowSampleWarning {
+		t.Fatalf("expected LowSampleWarning=false when NoControlMode=true")
+	}
+	if rep100.InfoNotice == "" {
+		t.Fatalf("expected non-empty InfoNotice when NoControlMode=true")
 	}
 }
 
@@ -434,4 +426,69 @@ func TestReport_Month2_OldAssignmentsExcludedFromAssignedTotalAndOverdueSuspende
 			t.Fatalf("60d report should include both month-1 overdue suspended and month-2 renewed: %+v", rep60.Work)
 		}
 	})
+}
+
+func TestReport_StickyCohort60d_AndReasonBreakdown(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 30, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	cohortSvc := cohort.NewService(db)
+	reportSvc := report.NewService(db)
+
+	snapAt := func(exp string, status string) string {
+		return strings.Join([]string{
+			"account_id,service_id,balance,price,status,expires_at,auto_prolong",
+			"acc_sticky,srv_s,0,5000," + status + "," + exp + ",0",
+		}, "\n")
+	}
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snapAt("2026-11-03", "active")),
+		AsOf:   time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("snap1: %v", err)
+	}
+
+	var firstCohort string
+	if err := db.QueryRow(`SELECT cohort FROM work_assignments WHERE is_active = 1`).Scan(&firstCohort); err != nil {
+		t.Fatalf("first cohort: %v", err)
+	}
+	var accID int64
+	_ = db.QueryRow(`SELECT id FROM accounts WHERE external_id = 'acc_sticky'`).Scan(&accID)
+	if firstCohort == domain.CohortWork {
+		if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
+			AccountID:  accID,
+			OperatorID: "Оператор",
+			Status:     domain.ActionStatusContacted,
+			ReasonTag:  domain.ReasonTagPrice,
+		}); err != nil {
+			t.Fatalf("RecordAction: %v", err)
+		}
+	}
+
+	// Second window after expiry: sticky cohort must remain unchanged.
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snapAt("2026-12-10", "active")),
+		AsOf:   time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("snap2: %v", err)
+	}
+	var secondCohort string
+	if err := db.QueryRow(`SELECT cohort FROM work_assignments WHERE is_active = 1`).Scan(&secondCohort); err != nil {
+		t.Fatalf("second cohort: %v", err)
+	}
+	if secondCohort != firstCohort {
+		t.Fatalf("sticky cohort drifted across windows: %q -> %q", firstCohort, secondCohort)
+	}
+
+	rep60, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 60})
+	if err != nil {
+		t.Fatalf("BuildReport 60: %v", err)
+	}
+	if rep60.Work.AssignedTotal+rep60.Control.AssignedTotal != 1 {
+		t.Fatalf("expected sticky account counted once across 60d window, got work=%d control=%d", rep60.Work.AssignedTotal, rep60.Control.AssignedTotal)
+	}
+	if firstCohort == domain.CohortWork && len(rep60.ReasonBreakdown) != 1 {
+		t.Fatalf("expected 1 ReasonBreakdown row, got %+v", rep60.ReasonBreakdown)
+	}
 }

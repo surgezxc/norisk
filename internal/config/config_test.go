@@ -333,3 +333,37 @@ func TestLoadOperatorDetails(t *testing.T) {
 		t.Errorf("OperatorEmail = %q, want %q", cfg.OperatorEmail, "operator@example.test")
 	}
 }
+
+func TestLoadBillingAccountURLValidation(t *testing.T) {
+	base := map[string]string{"NORISK_ADMIN_PASSWORD": "secret"}
+
+	// Valid https URL with placeholder.
+	envOK := map[string]string{
+		"NORISK_ADMIN_PASSWORD":     "secret",
+		"NORISK_BILLING_ACCOUNT_URL": "https://bill.example.ru/billmgr?func=user.edit&elid={account_id}",
+	}
+	cfg, err := Load(mapLookup(envOK))
+	if err != nil {
+		t.Fatalf("unexpected error for valid billing URL: %v", err)
+	}
+	if cfg.BillingAccountURL != envOK["NORISK_BILLING_ACCOUNT_URL"] {
+		t.Fatalf("BillingAccountURL = %q", cfg.BillingAccountURL)
+	}
+
+	// Reject javascript:, missing placeholder, and missing host.
+	for _, bad := range []string{
+		"javascript:alert({account_id})",
+		"data:text/html,{account_id}",
+		"https://bill.example.ru/billmgr?func=user.edit",
+		"ftp://bill.example.ru/{account_id}",
+		"https:///only-path/{account_id}",
+	} {
+		envBad := map[string]string{
+			"NORISK_ADMIN_PASSWORD":     base["NORISK_ADMIN_PASSWORD"],
+			"NORISK_BILLING_ACCOUNT_URL": bad,
+		}
+		if _, err := Load(mapLookup(envBad)); err == nil {
+			t.Errorf("expected error for invalid NORISK_BILLING_ACCOUNT_URL %q, got nil", bad)
+		}
+	}
+}

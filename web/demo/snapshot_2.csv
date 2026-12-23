@@ -21,7 +21,7 @@ demo_016,ds_016a,ООО «АвтоДеталь Про»,it@avtodetal.example.tes
 demo_017,ds_017a,ООО «РосМеталлГрупп»,it@rosmetall.example.test,0.00,1С-облако Про,9090.00,month,active,2026-11-05,2027-01-04,0
 demo_018,ds_018a,АО «БалтМарин»,it@baltmarin.example.test,0.00,Битрикс-хостинг Про,7360.00,month,active,2026-11-05,2027-01-03,0
 demo_018,ds_018b,АО «БалтМарин»,it@baltmarin.example.test,0.00,SSL + DNS Pro,450.00,month,active,2025-06-01,2026-12-20,1
-demo_019,ds_019a,ООО «ВолгаТелеком»,it@volgatelecom.example.test,0.00,Dedicated Lite,7730.00,month,active,2026-11-05,2027-01-04,0
+demo_019,ds_019a,ООО «ВолгаТелеком»,it@volgatelecom.example.test,0.00,Dedicated Lite,7730.00,month,cancelled,2026-11-05,2026-12-04,0
 demo_020,ds_020a,ООО «ЮгСтройКомплект»,it@yugstroy.example.test,0.00,Cloud K8s Node,8100.00,month,active,2025-05-10,2027-01-02,0
 demo_021,ds_021a,ООО «Сфера IT»,it@sferait.example.test,0.00,Почтовый кластер,8470.00,month,active,2026-11-05,2027-01-04,0
 demo_022,ds_022a,ООО «Квантум Ритейл»,it@quantumretail.example.test,0.00,VPS HighLoad,8840.00,month,active,2026-11-05,2027-01-03,0
@@ -30,7 +30,7 @@ demo_024,ds_024a,ООО «Транзит-Карго»,it@tranzitcargo.example.te
 demo_025,ds_025a,ООО «ДомоСтрой Плюс»,it@domostroy.example.test,0.00,VPS Business,1950.00,month,active,2026-11-03,2027-01-03,0
 demo_026,ds_026a,ООО «Академия Курс»,it@academykurs.example.test,0.00,VPS Pro,2180.00,month,active,2026-11-03,2027-01-04,0
 demo_027,ds_027a,ООО «Альянс-Право»,it@alianspravo.example.test,0.00,Managed DB PG,2410.00,month,active,2026-11-03,2027-01-04,0
-demo_028,ds_028a,ООО «Бизнес-Аналитика»,it@bizanalitika.example.test,0.00,VPS Standard,2640.00,month,active,2026-11-03,2027-01-04,0
+demo_028,ds_028a,ООО «Бизнес-Аналитика»,it@bizanalitika.example.test,0.00,VPS Standard,2640.00,month,cancelled,2026-11-03,2026-12-04,0
 demo_029,ds_029a,ООО «Вега-Софт»,it@vegasoft.example.test,0.00,1С-облако Старт,2870.00,month,active,2026-11-03,2027-01-04,0
 demo_030,ds_030a,ООО «ГидроМашСервис»,it@gidromash.example.test,0.00,S3-бэкап 2ТБ,3100.00,month,active,2026-11-03,2027-01-03,0
 demo_030,ds_030b,ООО «ГидроМашСервис»,it@gidromash.example.test,0.00,SSL + DNS Pro,450.00,month,active,2025-06-01,2026-12-20,1
@@ -38,7 +38,7 @@ demo_031,ds_031a,ИП Данилов К.А.,it@danilov-ka.example.test,0.00,VPS 
 demo_032,ds_032a,ООО «Дельта-Принт»,it@deltaprint.example.test,0.00,VPS Pro,3560.00,month,active,2026-11-03,2027-01-04,0
 demo_033,ds_033a,ООО «ЕвроОкна Юг»,it@evrookna.example.test,0.00,Managed DB PG,3790.00,month,active,2026-11-03,2027-01-04,0
 demo_034,ds_034a,ООО «Здоровье Плюс»,it@zdorovieplus.example.test,0.00,VPS Standard,4020.00,month,active,2026-11-03,2027-01-04,0
-demo_035,ds_035a,ООО «Импульс-Электро»,it@impulselektro.example.test,0.00,1С-облако Старт,4250.00,month,active,2026-11-03,2027-01-03,0
+demo_035,ds_035a,ООО «Импульс-Электро»,it@impulselektro.example.test,0.00,1С-облако Старт,4250.00,month,cancelled,2026-11-03,2026-12-03,0
 demo_036,ds_036a,ООО «Капитал-Аудит»,it@kapitalaudit.example.test,0.00,S3-бэкап 2ТБ,4480.00,month,active,2026-11-03,2027-01-04,0
 demo_037,ds_037a,ООО «Лаборатория Данных»,it@labdata.example.test,0.00,VPS Business,1910.00,month,active,2026-11-03,2027-01-04,0
 demo_038,ds_038a,ООО «Мастер-Холод»,it@masterholod.example.test,0.00,VPS Pro,2140.00,month,active,2026-11-03,2027-01-04,0
@@ -55,12 +55,12 @@ demo_047,ds_047a,ООО «ХимПромТорг»,it@himpromtorg.example.test,0
 demo_048,ds_048a,ООО «Центр Кадров»,it@centrkadrov.example.test,0.00,S3-бэкап 2ТБ,4440.00,month,active,2026-11-03,2027-01-04,0
 demo_049,ds_049a,ООО «Чайка-Тур»,it@chaikatur.example.test,0.00,VPS Business,1870.00,month,deleted,2026-11-03,2026-12-04,0
 demo_050,ds_050a,ООО «Школа Кода»,it@shkolakoda.example.test,0.00,VPS Pro,2100.00,month,active,2026-11-03,2027-01-03,0
-demo_051,ds_051a,ООО «Эксперт-Оценка»,it@ekspertocenka.example.test,0.00,Managed DB PG,2330.00,month,active,2026-11-03,2027-01-04,0
+demo_051,ds_051a,ООО «Эксперт-Оценка»,it@ekspertocenka.example.test,0.00,Managed DB PG,2330.00,month,cancelled,2026-11-03,2026-12-04,0
 demo_052,ds_052a,ООО «Юпитер-Связь»,it@yupitersvyaz.example.test,0.00,VPS Standard,2560.00,month,cancelled,2026-11-03,2026-12-04,0
 demo_053,ds_053a,ООО «Аврора-Дизайн»,it@avroradesign.example.test,0.00,1С-облако Старт,2790.00,month,deleted,2026-11-03,2026-12-04,0
 demo_054,ds_054a,ООО «Байкал-Вода»,it@baikalvoda.example.test,0.00,S3-бэкап 2ТБ,3020.00,month,cancelled,2026-11-03,2026-12-04,0
 demo_054,ds_054b,ООО «Байкал-Вода»,it@baikalvoda.example.test,0.00,SSL + DNS Pro,450.00,month,active,2025-06-01,2026-12-20,1
-demo_055,ds_055a,ООО «Восход-Медиа»,it@voshodmedia.example.test,0.00,VPS Business,3250.00,month,deleted,2026-11-03,2026-12-03,0
+demo_055,ds_055a,ООО «Восход-Медиа»,it@voshodmedia.example.test,0.00,VPS Business,3250.00,month,active,2026-11-03,2027-01-03,0
 demo_056,ds_056a,ООО «Горизонт-Строй»,it@gorizontstroy.example.test,0.00,VPS Pro,3480.00,month,cancelled,2026-11-03,2026-12-04,0
 demo_057,ds_057a,ИП Егоров В.С.,it@egorov-vs.example.test,0.00,Managed DB PG,3710.00,month,deleted,2026-11-03,2026-12-04,0
 demo_058,ds_058a,ООО «Жемчуг-Оптика»,it@zhemchugoptika.example.test,0.00,VPS Standard,3940.00,month,cancelled,2026-11-03,2026-12-04,0
@@ -68,14 +68,14 @@ demo_059,ds_059a,ООО «Заря-Агро»,it@zaryaagro.example.test,0.00,1С
 demo_060,ds_060a,ООО «Ирис-Флора»,it@irisflora.example.test,0.00,VPS Start,800.00,month,cancelled,2026-11-02,2026-12-02,0
 demo_061,ds_061a,ИП Киселёв Р.О.,it@kiselev-ro.example.test,0.00,Shared Business,870.00,month,deleted,2026-11-02,2026-12-02,0
 demo_062,ds_062a,ООО «Лидер-Пак»,it@liderpak.example.test,0.00,SSL + DNS Pro,940.00,month,cancelled,2026-11-02,2026-12-02,0
-demo_063,ds_063a,ИП Макарова О.Д.,it@makarova-od.example.test,0.00,S3-бэкап 500ГБ,1010.00,month,deleted,2026-11-02,2026-12-02,0
-demo_064,ds_064a,ООО «Навигатор-ГПС»,it@navigatorgps.example.test,0.00,VPS Start,1080.00,month,cancelled,2026-11-02,2026-12-02,0
+demo_063,ds_063a,ИП Макарова О.Д.,it@makarova-od.example.test,0.00,S3-бэкап 500ГБ,1010.00,month,active,2026-11-02,2027-01-02,0
+demo_064,ds_064a,ООО «Навигатор-ГПС»,it@navigatorgps.example.test,0.00,VPS Start,1080.00,month,active,2026-11-02,2027-01-02,0
 demo_065,ds_065a,ИП Никитин П.Г.,it@nikitin-pg.example.test,0.00,Shared Business,700.00,month,deleted,2026-11-02,2026-12-02,0
 demo_065,ds_065b,ИП Никитин П.Г.,it@nikitin-pg.example.test,0.00,SSL + DNS Pro,200.00,month,active,2025-06-01,2026-12-20,1
 demo_066,ds_066a,ООО «Олимп-Спорт»,it@olimpsport.example.test,0.00,SSL + DNS Pro,770.00,month,cancelled,2026-11-02,2026-12-02,0
 demo_067,ds_067a,ИП Павлова А.М.,it@pavlova-am.example.test,0.00,S3-бэкап 500ГБ,840.00,month,deleted,2026-11-02,2026-12-02,0
 demo_068,ds_068a,ООО «Рубин-Ювелир»,it@rubin.example.test,0.00,VPS Start,910.00,month,cancelled,2026-11-02,2026-12-02,0
-demo_069,ds_069a,ИП Семёнов И.Н.,it@semenov-in.example.test,0.00,Shared Business,980.00,month,deleted,2026-11-02,2026-12-02,0
+demo_069,ds_069a,ИП Семёнов И.Н.,it@semenov-in.example.test,0.00,Shared Business,980.00,month,active,2026-11-02,2027-01-02,0
 demo_070,ds_070a,ООО «Точка-Кофе»,it@tochkakofe.example.test,0.00,SSL + DNS Pro,1050.00,month,suspended,2026-11-02,2026-12-02,0
 demo_071,ds_071a,ИП Ушакова М.Е.,it@ushakova-me.example.test,0.00,S3-бэкап 500ГБ,670.00,month,suspended,2026-11-02,2026-12-02,0
 demo_072,ds_072a,ООО «Фаворит-Клининг»,it@favoritklining.example.test,0.00,VPS Start,740.00,month,suspended,2026-11-02,2026-12-02,0

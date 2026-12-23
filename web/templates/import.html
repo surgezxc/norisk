@@ -56,6 +56,15 @@
         </div>
       </div>
 
+      <details class="mt-sm" data-testid="split-csv-details">
+        <summary class="text-sm muted">Выгрузка из BILLmanager двумя файлами? Добавить файл клиентов (опционально)</summary>
+        <div class="field mt-sm">
+          <label for="clients-csv-file">CSV-файл клиентов (clients.csv)</label>
+          <input id="clients-csv-file" name="clients_file" type="file" accept=".csv,text/csv">
+          <span class="field-hint">Обязательна только колонка <code>account_id</code>; опциональны <code>display_name</code>, <code>email</code>, <code>phone</code>, <code>balance</code>.</span>
+        </div>
+      </details>
+
       <div class="inline-form import-params-row">
         <div class="field field-inline-sm">
           <label for="as-of">Дата среза (опционально)</label>
@@ -264,7 +273,15 @@
       <span>Новые назначения: рабочая группа — {{.AssignedWork}}, контрольная группа — {{.AssignedControl}}{{if gt .AssignedVIP 0}}, VIP-клиенты — {{.AssignedVIP}}{{end}}.</span>
       {{end}}
       <span>События за период: продлено — <strong>{{.RenewedEvents}}</strong>, ушло — <strong>{{.ChurnedEvents}}</strong>.</span>
+      {{if gt .SkippedOrderRows 0}}
+      <span>Пропущено промежуточных строк (заказы/обработка): <strong>{{.SkippedOrderRows}}</strong>.</span>
+      {{end}}
     </p>
+    {{if .LimitedDataMode}}
+    <p class="muted" data-testid="import-limited-mode-notice">
+      <strong>Режим «Только сроки и статусы»:</strong> в файле отсутствуют баланс и автопродление — точность оценки снижена, срочные активные услуги (&le; 3 дн.) добавлены в очередь.
+    </p>
+    {{end}}
     {{if .NextStepHint}}
     <p class="muted">{{.NextStepHint}}</p>
     {{end}}

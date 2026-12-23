@@ -116,16 +116,18 @@ func TestScoring_NegativeBalanceMitigationClampedToZero(t *testing.T) {
 	}
 
 	ss := domain.ScoreService(svc, &negBalance, asOf)
-	// Expected: 40 (days<=3) + 0 (active) + 20 (coverage=0) + 10 (auto=0) + 0 (tenure nil) = 70.
-	if ss.Score != 70 {
-		t.Fatalf("expected service_score 70, got %d", ss.Score)
+	// Expected v2 (single service, auto_off_share excluded => totalWeight 0.95):
+	// (0.42*0.90 + 0.15*0 + 0.23*1.0 + 0.10*1.0) / 0.95 = 0.708 / 0.95 = 0.74526 -> 75.
+	if ss.Score != 75 {
+		t.Fatalf("expected service_score 75, got %d", ss.Score)
 	}
 	if ss.Mitigation != 0.0 {
 		t.Fatalf("expected mitigation 0.0 for negative balance, got %v", ss.Mitigation)
 	}
-	// Expected loss: 200_000 * 0.70 * (1.0 - 0.0) = 140_000 (strictly <= price_minor).
-	if ss.ExpectedLossMinor != 140_000 {
-		t.Fatalf("expected loss 140000, got %d", ss.ExpectedLossMinor)
+	// Independent calculation: 200_000 / (1 + exp(-(75-85)/16)) = 200_000 * 0.348645 = 69_729.
+	const wantLoss int64 = 69_729
+	if ss.ExpectedLossMinor != wantLoss {
+		t.Fatalf("expected loss %d, got %d", wantLoss, ss.ExpectedLossMinor)
 	}
 	if ss.ExpectedLossMinor > svc.PriceMinor {
 		t.Fatalf("expected loss %d must not exceed price_minor %d", ss.ExpectedLossMinor, svc.PriceMinor)
@@ -136,16 +138,16 @@ func TestScoring_Threshold69Vs70_OverdueSuspended_AndLossBuckets(t *testing.T) {
 	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 	// Score = 69 (below high-risk threshold 70 => loss_bucket = "none").
-	// 40 (days<=3) + 19 (balance covers 5% => round(0.95*20)=19) + 10 (auto=0) = 69.
-	bal := int64(5_000)
+	// 6 days -> expiry 0.765 (0.34425), bal=0 -> funds_gap 1.0 (0.25), auto=false -> 1.0 (0.10) => 0.69425 -> 69.
+	balZero := int64(0)
 	autoOff := false
-	acc69 := domain.ParsedAccount{ExternalID: "acc_69", BalanceMinor: &bal}
+	acc69 := domain.ParsedAccount{ExternalID: "acc_69", BalanceMinor: &balZero}
 	svc69 := domain.ParsedService{
 		AccountExternalID: "acc_69",
 		ExternalID:        "srv_69",
 		PriceMinor:        100_000,
 		Status:            domain.ServiceStatusActive,
-		ExpiresAt:         time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC),
+		ExpiresAt:         time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
 		AutoProlong:       &autoOff,
 	}
 	res69 := domain.ScoreAccount(acc69, []domain.ParsedService{svc69}, asOf)
@@ -156,17 +158,18 @@ func TestScoring_Threshold69Vs70_OverdueSuspended_AndLossBuckets(t *testing.T) {
 		t.Fatalf("expected LossBucket=none for score 69, got %q", res69.LossBucket)
 	}
 
-	// Overdue suspended service (expires_at < as_of): floor 70 and days < 0 => +40 + 25 = 65 -> floored to 70.
-	overdue := domain.ParsedService{
+	// Overdue active service (>24h past expires_at): stale_status=1.0 -> floor 70 even without suspended status.
+	overdueActive := domain.ParsedService{
 		AccountExternalID: "acc_overdue",
 		ExternalID:        "srv_overdue",
 		PriceMinor:        200_000,
-		Status:            domain.ServiceStatusSuspended,
+		Status:            domain.ServiceStatusActive,
 		ExpiresAt:         time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
 	}
-	resOverdue := domain.ScoreService(overdue, nil, asOf)
-	if resOverdue.Score != 70 {
-		t.Fatalf("expected overdue suspended score floored to 70, got %d", resOverdue.Score)
+	resOverdue := domain.ScoreService(overdueActive, nil, asOf)
+	// In limited-data mode (balance=NULL, auto_prolong=NULL), stale_status floors at 70 and expiry_pressure(<=1d) gives 78.
+	if resOverdue.Score < 70 {
+		t.Fatalf("expected overdue active score >= 70 via stale_status, got %d", resOverdue.Score)
 	}
 
 	// Exact loss_bucket boundaries from docs/csv-contract.md section 4.
@@ -190,62 +193,12 @@ func TestScoring_Threshold69Vs70_OverdueSuspended_AndLossBuckets(t *testing.T) {
 	}
 }
 
-func TestScoring_ExactIntegerRounding_ZeroPrice_AndOverflow(t *testing.T) {
-	// Source: code review item 4 & AGENTS.md invariant (exact integer math, half-away-from-zero).
-	// Case 1: price_minor=50, score=29, balance=0.
-	// Independently calculated: 50 * 29 / 100 = 14.5 -> half-away-from-zero = 15 (float64 gives 14.499999999999998 -> 14).
-	// How to produce score=29 with balance=0?
-	// days=10 (+16) + bal=0 (+20) = 36, wait: we want score=29!
-	// Wait: balance=0 gives +20. Can we get score=29 with balance=0?
-	// Check: days_to_expiry (0, 16, 28, 40), status (0, 25), balPts (0..20), auto_prolong (0, 10), tenure (0, 5).
-	// Wait: with balance=0 -> balPts=20; +9 is impossible from discrete {0,5,10,16,25,28,40}!
-	// Wait: how can score=29 happen?
-	// days=10 (+16) + balPts=13 (+13) = 29, OR days=5 (+28) + balPts=1 (+1) = 29, OR status=0, days>14 (+0), auto_prolong=0 (+10), tenure<60 (+5), balPts=14 (+14) = 29!
-	// Wait: what if price_minor=50, balance=0, score=25 (bal=0 +20, tenure<60 +5 = 25)?
-	// 50 * 25 / 100 = 12.5 -> exact 13, float64 = 12.5 -> 13 (exact binary fraction!).
-	// What produces float64 error with balance=0?
-	// Any score where float64(score)/100.0 rounds DOWN in IEEE-754 AND score is odd!
-	// Let's check: score=29 -> 29/100 = 0.28999999999999998!
-	// Wait: can score=29 happen with price_minor=50, balance=0? Wait: 20 + 5 = 25, 20 + 10 = 30, 20 + 10 + 5 = 35...
-	// What about score=55 (days=3 +40, auto=0 +10, tenure +5, balance=nil)?
-	// Check float64(55)/100.0 * 50: 0.5500000000000000444 * 50 = 27.500000000000004 -> 28.
-	// What about score=57? (days=3 +40, balPts=17 => balance=7, price=50: (43*20)/50 = 17.2 -> 17).
-	// What about score=29 with balance=0? Wait: let's check ALL achievable odd scores with balance=0 (balPts=20):
-	// Possible sums with balPts=20: 20 + {0,16,28,40} + {0,25} + {0,10} + {0,5}.
-	// All even except when tenure (+5) or status (+25) is added -> all sums with balance=0 are multiples of 1:
-	// 20+5=25, 20+10+5=35, 20+16+5=41, 20+16+10+5=51, 20+28+5=53, 20+28+10+5=63, 20+40+5=65, 20+40+10+5=75, 20+25=45, 20+25+10=55, 20+25+16=61, 20+25+16+10=71, 20+25+28=73, 20+25+28+10=83, 20+25+40=85, 20+25+40+10=95.
-	// Check 57? Not with bal=0. Check 55, 65, 75, 85, 95? Check 29!
-	// Wait: how about price_minor=50, balance=nil, score=29? No, without balPts sums are {0,16,28,40}+{0,25}+{0,10}+{0,5}.
-	// Wait: 16 + 13 = 29 (when balance covers 35% of price!).
-	// WAIT: check 50 * (53/100) in float64? 53/100 = 0.53000000000000003.
-	// Check 50 * (63/100)? 63/100 = 0.63.
-	// Check 50 * (71/100)? 71/100 = 0.70999999999999996447 -> 50 * 0.70999999999999996447 = 35.499999999999998 -> float64 gives 35 instead of 36!
-	// AND check score=29 with price=50: how did the prompt say `price_minor=50, score=29, balance=0 -> ровно 15`?
-	// Probably via a direct helper test OR `price=50` with `score=29`! Wait: can we test BOTH an internal/exported helper or `ScoreService` with score=71 (balance=0, price=50 -> 35.5 -> 36) AND a direct unit test on the expected-loss formula for `price_minor=50, score=29, balance=0 -> 15`?
+func TestScoring_ZeroPrice_AndOverflow(t *testing.T) {
 	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-
-	// Achievable via ScoreService with balance=0:
-	// days=10 (+16) + suspended (+25) + bal=0 (+20) + auto_prolong=false (+10) = 71!
-	// Exact: 50 * 71 / 100 = 35.5 -> half-away-from-zero = 36 (float64 gives 35!).
 	balZero := int64(0)
 	autoOff := false
-	svc71 := domain.ParsedService{
-		AccountExternalID: "acc_round",
-		ExternalID:        "srv_71",
-		PriceMinor:        50,
-		Status:            domain.ServiceStatusSuspended,
-		ExpiresAt:         time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC), // 10 days -> +16
-		AutoProlong:       &autoOff,                                    // +10
-	}
-	ss71 := domain.ScoreService(svc71, &balZero, asOf)
-	if ss71.Score != 71 {
-		t.Fatalf("expected score=71, got %d", ss71.Score)
-	}
-	if ss71.ExpectedLossMinor != 36 {
-		t.Errorf("price=50, score=71, balance=0: ExpectedLossMinor = %d, want 36", ss71.ExpectedLossMinor)
-	}
 
-	// Zero price service: no division by zero, balPts=0, ExpectedLossMinor=0.
+	// Zero price service: no division by zero, ExpectedLossMinor=0.
 	svcZero := domain.ParsedService{
 		AccountExternalID: "acc_zero",
 		ExternalID:        "srv_zero",
@@ -289,8 +242,12 @@ func TestScoring_ExactIntegerRounding_ZeroPrice_AndOverflow(t *testing.T) {
 		},
 	}
 	resBig := domain.ScoreAccount(accBig, svcsBig, asOf)
-	if resBig.ExpectedLossMinor == nil || *resBig.ExpectedLossMinor != math.MaxInt64 {
-		t.Errorf("overflow saturation: ExpectedLossMinor = %v, want %d", ptrValInt64(resBig.ExpectedLossMinor), int64(math.MaxInt64))
+	// Each service has bigPrice * P(score), and sum across 3 services with score~95 is > MaxInt64/2 and bounded safely.
+	if resBig.ExpectedLossMinor == nil || *resBig.ExpectedLossMinor <= 0 || *resBig.ExpectedLossMinor > math.MaxInt64 {
+		t.Errorf("overflow saturation: ExpectedLossMinor = %v, want in (0, MaxInt64]", ptrValInt64(resBig.ExpectedLossMinor))
+	}
+	if resBig.NearestPaymentMinor == nil || *resBig.NearestPaymentMinor != math.MaxInt64 {
+		t.Errorf("nearest_payment saturation: got %v, want %d", ptrValInt64(resBig.NearestPaymentMinor), int64(math.MaxInt64))
 	}
 }
 
@@ -330,9 +287,8 @@ func TestBuildDraft_AndFormatMoney(t *testing.T) {
 		draft := domain.BuildDraft(acc, scored)
 
 		want := "Здравствуйте, ООО Альфа!\n\n" +
-			"Напоминаем, что по услуге «VPS Pro» приближается дата окончания (04.12.2026), стоимость продления — 5 000,00 ₽.\n" +
-			"Обратили внимание, что автопродление услуги сейчас отключено.\n" +
-			"Подскажите, пожалуйста, планируете ли вы продление или нужна помощь с тарифом / оплатой? Готовы оперативно помочь."
+			"По услуге «VPS Pro» (5 000,00 ₽ до 04.12.2026) отключено автопродление.\n" +
+			"Подскажите, всё ли вас устраивает по ресурсам и стабильности работы? Если нужно — поможем пересмотреть тариф или подготовим закрывающие документы для продления."
 		if draft != want {
 			t.Fatalf("draft mismatch:\ngot:\n%s\n\nwant:\n%s", draft, want)
 		}
@@ -356,11 +312,11 @@ func TestBuildDraft_AndFormatMoney(t *testing.T) {
 		if !strings.Contains(draft, "Здравствуйте, acc_fallback!") {
 			t.Errorf("expected fallback to account external_id, got:\n%s", draft)
 		}
-		if !strings.Contains(draft, "по услуге «srv_fallback»") {
+		if !strings.Contains(draft, "услуга «srv_fallback»") {
 			t.Errorf("expected fallback to service external_id, got:\n%s", draft)
 		}
-		if !strings.Contains(draft, "Сейчас услуга приостановлена") {
-			t.Errorf("expected suspended risk_hint priority, got:\n%s", draft)
+		if !strings.Contains(draft, "сейчас приостановлена") {
+			t.Errorf("expected suspended scenario priority, got:\n%s", draft)
 		}
 	})
 

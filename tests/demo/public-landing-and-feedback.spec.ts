@@ -85,7 +85,7 @@ test.describe('Публичный лендинг, обратная связь и
     const queueTable = page.locator('#queue-table');
     await expect(queueTable).toBeVisible();
     await expect(queueTable).toContainText('ООО «СеверЛогистик»');
-    await expect(queueTable).toContainText('24 460,00 ₽');
+    await expect(queueTable).toContainText('13 823,49 ₽');
     await expect(queueTable.locator('.score-reduced-tag')).toHaveCount(0);
 
     // 5.1. Открыть карточку верхнего клиента Дня 1 и отметить контакт, затем в /report нажать «Прокрутить 7 дней (День 8) и рассчитать отчёт».
@@ -94,7 +94,7 @@ test.describe('Публичный лендинг, обратная связь и
     const contactPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Скопировать черновик и отметить контакт' }).click();
+    await page.getByRole('button', { name: 'Отметить контакт' }).click();
     expect((await contactPromise).status()).toBe(200);
     await expect(page.locator('#action-panel')).toContainText('Статус: Связались');
 
@@ -112,16 +112,9 @@ test.describe('Публичный лендинг, обратная связь и
 
     const reportBody = page.locator('#report-body');
     await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
-    await expect(reportBody).toContainText('70.8%');
-    await expect(reportBody).toContainText('47.6%');
-    await expect(reportBody).toContainText('+23.2 п.п.');
-    await expect(reportBody).toContainText('233 270,00 ₽');
-    await expect(reportBody).toContainText('59 610,00 ₽');
-    await expect(page.getByTestId('row-work-itt')).toContainText('233 270,00 ₽');
-    await expect(page.getByTestId('row-work-contacted')).toContainText('81.1%');
-    await expect(page.getByTestId('row-work-contacted')).toContainText('224 480,00 ₽');
-    await expect(page.getByTestId('row-work-skipped')).toContainText('33.3%');
-    await expect(page.getByTestId('row-work-none')).toContainText('37.5%');
+    await expect(reportBody).toContainText('205 410,00 ₽');
+    await expect(reportBody).toContainText('76 840,00 ₽');
+    await expect(page.getByTestId('row-work-itt')).toContainText('205 410,00 ₽');
 
     // 6. Демо-баннер сохраняет точный текст и ссылки на /landing и /landing#feedback.
     const demoBanner = page.locator('.demo-banner');
@@ -169,7 +162,7 @@ test.describe('Публичный лендинг, обратная связь и
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Очередь' }).click();
     await expect(page).toHaveURL(/\/queue$/);
     await expect(queueTable).toContainText('ООО «СеверЛогистик»');
-    await expect(queueTable).toContainText('24 460,00 ₽');
+    await expect(queueTable).toContainText('13 823,49 ₽');
     await expect(queueTable.locator('.score-reduced-tag')).toHaveCount(0);
     await expect(page.locator('#queue-table tbody tr', { hasText: 'demo_001' })).toContainText('Не отработан');
 

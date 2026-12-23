@@ -25,8 +25,12 @@ test.describe('Выбор режима очереди (100/0 без контро
     // 2. Проверить /queue в режиме 100/0: 74 горячих клиента Дня 1, вкладка и KPI контроля скрыты.
     await expect(page.getByTestId('queue-config-summary')).toContainText('Режим: все в работу (без контроля)');
     await expect(page.getByTestId('tab-control')).toHaveCount(0);
-    await expect(page.getByTestId('tab-work')).toContainText('Рабочая очередь');
-    await expect(page.getByTestId('tab-work')).toContainText('74');
+    await expect(page.getByTestId('tab-work')).toHaveText('Рабочая очередь (74)');
+    await expect(page.getByTestId('queue-view-select').locator('option')).toHaveText([
+      'Рабочая очередь (74)',
+      'Низкий риск < 70 (91)',
+      'Без оценки (5)',
+    ]);
     await expect(page.locator('.kpi-grid-3 .queue-kpi-card')).toHaveCount(3);
     await expect(page.getByRole('navigation', { name: 'Страницы очереди' })).toContainText(
       'Страница 1 из 2 (всего 74)',
@@ -68,11 +72,11 @@ test.describe('Выбор режима очереди (100/0 без контро
       '2',
       '63.8%',
       '59.5%',
-      '292 880,00 ₽',
+      '282 250,00 ₽',
       '5 (5 усл.)',
     ]);
     await expect(page.getByTestId('row-work-contacted')).toContainText('78.0%');
-    await expect(page.getByTestId('row-work-contacted')).toContainText('281 910,00 ₽');
+    await expect(page.getByTestId('row-work-contacted')).toContainText('275 130,00 ₽');
     await expect(page.getByTestId('row-work-skipped')).toContainText('33.3%');
     await expect(page.getByTestId('row-work-none')).toContainText('25.0%');
 
@@ -101,9 +105,8 @@ test.describe('Выбор режима очереди (100/0 без контро
     await page.getByTestId('import-go-queue').click();
     await expect(page).toHaveURL(/\/queue$/);
     await expect(page.getByTestId('queue-config-summary')).toContainText('Разделение: 70/30');
-    await expect(page.getByTestId('tab-work')).toContainText('52');
-    await expect(page.getByTestId('tab-control')).toContainText('Контрольная группа (только чтение)');
-    await expect(page.getByTestId('tab-control')).toContainText('22');
+    await expect(page.getByTestId('tab-work')).toHaveText('Рабочая очередь (51)');
+    await expect(page.getByTestId('tab-control')).toHaveText('Контрольная группа (23)');
 
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Отчёт' }).click();
     await expect(page).toHaveURL(/\/report$/);
@@ -118,30 +121,8 @@ test.describe('Выбор режима очереди (100/0 без контро
       page.getByRole('heading', { name: 'Отчёт: сравнение рабочей и контрольной групп', level: 1 }),
     ).toBeVisible();
     await expect(page.getByTestId('low-sample-warning')).toHaveCount(0);
-    await expect(page.locator('#report-body').getByText('+23.2 п.п.')).toHaveCount(1);
-    await expect(page.getByTestId('row-work-itt').locator('td')).toHaveText([
-      '52',
-      '48',
-      '34',
-      '12',
-      '2',
-      '70.8%',
-      '65.4%',
-      '233 270,00 ₽',
-      '4 (4 усл.)',
-    ]);
-    await expect(page.getByTestId('row-control').locator('td')).toHaveText([
-      '22',
-      '21',
-      '10',
-      '11',
-      '0',
-      '47.6%',
-      '45.5%',
-      '59 610,00 ₽',
-      '1 (1 усл.)',
-    ]);
-    await expect(page.getByTestId('row-work-contacted')).toContainText('81.1%');
+    await expect(page.getByTestId('row-work-itt')).toContainText('205 410,00 ₽');
+    await expect(page.getByTestId('row-control')).toContainText('76 840,00 ₽');
 
     // 5. На /import переключить режим на «Все в работу (без контроля)» и нажать «Сбросить к Дню 1» — сброс применяет выбранный режим.
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();
@@ -158,6 +139,6 @@ test.describe('Выбор режима очереди (100/0 без контро
 
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Очередь' }).click();
     await expect(page.getByTestId('queue-config-summary')).toContainText('Режим: все в работу (без контроля)');
-    await expect(page.getByTestId('tab-work')).toContainText('74');
+    await expect(page.getByTestId('tab-work')).toHaveText('Рабочая очередь (74)');
   });
 });

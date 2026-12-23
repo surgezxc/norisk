@@ -249,3 +249,93 @@ func TestParseCSV_AccountConflictAndMissingColumns(t *testing.T) {
 		}
 	})
 }
+
+func TestParseCSV_BillmanagerStatusesCurrencyAndPhoneNoLeak(t *testing.T) {
+	csvData := strings.Join([]string{
+		"account_id,service_id,display_name,phone,price,balance,status,expires_at",
+		"acc_1,srv_1,ООО Тест,+79991112233,5 000,00 RUB,2 500 руб.,active,2026-12-03",
+		"acc_1,srv_2,ООО Тест,+79991112233,1 200 ₽,,обрабатывается,2026-12-04",
+		"acc_1,srv_3,ООО Тест,+79991112233,800,00 RUB,,ожидает оплаты,2026-12-04",
+	}, "\n")
+	// Note: commas inside unquoted "5 000,00 RUB" require semicolon delimiter or quotes.
+	semiData := strings.Join([]string{
+		"account_id;service_id;display_name;phone;price;balance;status;expires_at",
+		"acc_1;srv_1;ООО Тест;+79991112233;5 000,00 RUB;2 500 руб.;active;2026-12-03",
+		"acc_1;srv_2;ООО Тест;+79991112233;1 200 ₽;;обрабатывается;2026-12-04",
+		"acc_1;srv_3;ООО Тест;+79991112233;800,00 RUB;;ожидает оплаты;2026-12-04",
+	}, "\n")
+	_ = csvData
+
+	snap, err := domain.ParseCSV(strings.NewReader(semiData), domain.CSVParseOptions{PriceUnit: domain.PriceUnitRub})
+	if err != nil {
+		t.Fatalf("ParseCSV failed: %v", err)
+	}
+	if snap.SkippedOrderRows != 2 {
+		t.Fatalf("SkippedOrderRows = %d, want 2", snap.SkippedOrderRows)
+	}
+	if len(snap.Accounts) != 1 || len(snap.Accounts[0].Services) != 1 {
+		t.Fatalf("unexpected parsed accounts/services: %+v", snap.Accounts)
+	}
+	acc := snap.Accounts[0]
+	if acc.Phone == nil || *acc.Phone != "+79991112233" {
+		t.Fatalf("Phone = %v, want +79991112233", acc.Phone)
+	}
+	if acc.Services[0].PriceMinor != 500_000 {
+		t.Fatalf("PriceMinor = %d, want 500000", acc.Services[0].PriceMinor)
+	}
+	if acc.BalanceMinor == nil || *acc.BalanceMinor != 250_000 {
+		t.Fatalf("BalanceMinor = %v, want 250000", acc.BalanceMinor)
+	}
+
+	// Phone value must never leak into ValidationError message.
+	secretPhone := "+79995556677"
+	conflictCSV := strings.Join([]string{
+		"account_id;service_id;phone;price;status;expires_at",
+		"acc_1;srv_1;" + secretPhone + ";1000;active;2026-12-03",
+		"acc_1;srv_2;+79998889900;1000;active;2026-12-04",
+	}, "\n")
+	_, err = domain.ParseCSV(strings.NewReader(conflictCSV), domain.CSVParseOptions{})
+	if err == nil {
+		t.Fatal("expected account_field_conflict error for differing phone")
+	}
+	var valErr *domain.ValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *ValidationError, got %T", err)
+	}
+	if strings.Contains(valErr.Error(), secretPhone) || strings.Contains(valErr.Errors[0].Message, secretPhone) {
+		t.Fatalf("PII phone leaked into validation error: %+v", valErr)
+	}
+}
+
+func TestParseSplitCSV_TwoFilesAndClientsPriority(t *testing.T) {
+	servicesCSV := strings.Join([]string{
+		"account_id,service_id,display_name,price,status,expires_at,auto_prolong",
+		"acc_1,srv_1,Old Name,5000,active,2026-12-03,0",
+		"acc_2,srv_2,,2000,active,2026-12-04,1",
+	}, "\n")
+	clientsCSV := strings.Join([]string{
+		"account_id;display_name;email;phone;balance",
+		"acc_1;Master Name;master@example.test;+79990001122;1 500,00 RUB",
+	}, "\n")
+
+	snap, err := domain.ParseSplitCSV(strings.NewReader(servicesCSV), strings.NewReader(clientsCSV), domain.CSVParseOptions{PriceUnit: domain.PriceUnitRub})
+	if err != nil {
+		t.Fatalf("ParseSplitCSV failed: %v", err)
+	}
+	if len(snap.Accounts) != 2 {
+		t.Fatalf("expected 2 accounts, got %d", len(snap.Accounts))
+	}
+	acc1 := snap.Accounts[0]
+	if acc1.DisplayName == nil || *acc1.DisplayName != "Master Name" {
+		t.Fatalf("expected clients.csv display_name priority, got %v", acc1.DisplayName)
+	}
+	if acc1.Email == nil || *acc1.Email != "master@example.test" {
+		t.Fatalf("expected merged email, got %v", acc1.Email)
+	}
+	if acc1.Phone == nil || *acc1.Phone != "+79990001122" {
+		t.Fatalf("expected merged phone, got %v", acc1.Phone)
+	}
+	if acc1.BalanceMinor == nil || *acc1.BalanceMinor != 150_000 {
+		t.Fatalf("expected merged balance 150000, got %v", acc1.BalanceMinor)
+	}
+}

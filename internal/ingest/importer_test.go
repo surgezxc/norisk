@@ -209,9 +209,9 @@ func TestGolden_Snapshot1_Snapshot2_AndReport30d(t *testing.T) {
 		t.Fatalf("expected still 3 frozen active assignments after reimport, got %d", activeAsgnCount)
 	}
 
-	// Record operator actions per expected.json: acc_101 -> contacted, acc_105 -> skipped.
+	// Record operator actions per expected.json: acc_101 -> contacted, acc_102 -> skipped.
 	acc101ID := lookupAccountID(t, db, "acc_101")
-	acc105ID := lookupAccountID(t, db, "acc_105")
+	acc102ID := lookupAccountID(t, db, "acc_102")
 	if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
 		AccountID:  acc101ID,
 		OperatorID: "Иван",
@@ -221,11 +221,11 @@ func TestGolden_Snapshot1_Snapshot2_AndReport30d(t *testing.T) {
 		t.Fatalf("record contacted on acc_101: %v", err)
 	}
 	if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
-		AccountID:  acc105ID,
+		AccountID:  acc102ID,
 		OperatorID: "Иван",
 		Status:     domain.ActionStatusSkipped,
 	}); err != nil {
-		t.Fatalf("record skipped on acc_105: %v", err)
+		t.Fatalf("record skipped on acc_102: %v", err)
 	}
 
 	// Import snapshot_2.csv.
@@ -1198,4 +1198,40 @@ func TestPendingStore_LimitsAndBackgroundCleanup(t *testing.T) {
 	// Close is idempotent and stops background goroutine cleanly.
 	store.Close()
 	store.Close()
+}
+
+func TestImportDiff_PromisedPaymentAndUpgradeReplacement(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+
+	snap1 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_p,srv_p,0,5000,month,active,2026-12-03,0",
+		"acc_u,srv_old,0,3000,month,active,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap1),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap1: %v", err)
+	}
+
+	// +2 day shift (promised payment) must NOT record renewed; replaced srv_old -> srv_new (higher price) must NOT record churned.
+	snap2 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_p,srv_p,0,5000,month,active,2026-12-05,0",
+		"acc_u,srv_new,0,5000,month,active,2027-01-03,0",
+	}, "\n")
+	res2, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap2),
+		AsOf:   time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("import snap2: %v", err)
+	}
+	if res2.RenewedEvents != 0 || res2.ChurnedEvents != 0 {
+		t.Fatalf("expected 0 renewed / 0 churned for +2d shift and upgrade replacement, got renewed=%d churned=%d", res2.RenewedEvents, res2.ChurnedEvents)
+	}
 }

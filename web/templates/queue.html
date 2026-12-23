@@ -4,18 +4,19 @@
     <div class="ant-page-header-main">
       <h1>Очередь приоритетов</h1>
       <p class="page-subtitle">Клиенты с риском оттока и оценкой ожидаемых потерь от ближайшего платежа.</p>
+      <div class="meta-inline-list" data-testid="queue-config-summary">
+        {{if .NoControlMode}}
+        <span class="meta-inline-item">Режим: <strong>все в работу (без контроля)</strong></span>
+        {{else}}
+        <span class="meta-inline-item">Разделение: <strong>{{sub 100 .ControlPercent}}/{{.ControlPercent}}</strong></span>
+        {{end}}
+        <span class="meta-inline-sep" aria-hidden="true"></span>
+        <span class="meta-inline-item">Порог: <strong>{{.ConfigMinLossRub}} ₽</strong></span>
+        <span class="meta-inline-sep" aria-hidden="true"></span>
+        <span class="meta-inline-item">VIP-клиенты: <strong>{{if gt .ConfigVIPLossRub 0}}от {{.ConfigVIPLossRub}} ₽{{else}}отключён{{end}}</strong></span>
+      </div>
     </div>
-    <div class="meta-inline-list" data-testid="queue-config-summary">
-      {{if .NoControlMode}}
-      <span class="meta-inline-item">Режим: <strong>все в работу (без контроля)</strong></span>
-      {{else}}
-      <span class="meta-inline-item">Разделение: <strong>{{sub 100 .ControlPercent}}/{{.ControlPercent}}</strong></span>
-      {{end}}
-      <span class="meta-inline-sep" aria-hidden="true"></span>
-      <span class="meta-inline-item">Порог: <strong>{{.ConfigMinLossRub}} ₽</strong></span>
-      <span class="meta-inline-sep" aria-hidden="true"></span>
-      <span class="meta-inline-item">VIP-клиенты: <strong>{{if gt .ConfigVIPLossRub 0}}от {{.ConfigVIPLossRub}} ₽{{else}}отключён{{end}}</strong></span>
-    </div>
+    {{template "queue_header_cta" .}}
   </div>
 </div>
 
@@ -30,6 +31,12 @@
       <span>Обезличивание по 152-ФЗ выполнено</span>
     </div>
     <p>Персональные данные клиента обезличены по 152-ФЗ, клиент удалён из очереди, агрегаты отчёта сохранены.</p>
+  </div>
+  {{end}}
+
+  {{if .LimitedDataMode}}
+  <div class="alert-info" role="status" data-testid="queue-limited-mode-banner">
+    <span>Режим <strong>«Только сроки и статусы»</strong>: в последнем снимке нет баланса и автопродления — точность оценки снижена.</span>
   </div>
   {{end}}
 
@@ -79,6 +86,21 @@
 </div>
 {{end}}
 
+{{define "queue_header_cta"}}
+<div id="queue-header-cta" class="queue-page-cta"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
+  {{if and .HasRuns (eq .Tab "work") .Queue.Summary.FirstPendingAccountID}}
+  <a class="btn btn-primary queue-cta-btn"
+     href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}"
+     data-testid="start-work-btn">Начать отработку →</a>
+  {{end}}
+</div>
+{{end}}
+
+{{define "queue_htmx"}}
+{{template "queue_header_cta" .}}
+{{template "queue_table" .}}
+{{end}}
+
 {{define "queue_table"}}
 <div id="queue-table" class="stack" data-testid="queue-table" aria-live="polite">
   {{if .HasRuns}}
@@ -95,7 +117,7 @@
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Ожидаемые потери в работе</span>
       <div class="ant-stat-value tabular">{{formatMoney .Queue.Summary.WorkExpectedLossMinor "RUB"}}</div>
-      <span class="ant-stat-footer">Ближайший платёж × риск</span>
+      <span class="ant-stat-footer">MRR под риском</span>
     </div>
 
     {{if not .NoControlMode}}
@@ -116,61 +138,38 @@
 
   <section class="card card-table">
     <div class="queue-card-header">
-      <nav class="ant-tabs-nav queue-tabs-nav" aria-label="Вкладки очереди">
-        <a class="ant-tab{{if eq .Tab "work"}} active{{end}}"
-           href="{{.QueueURL "work" .Status .Sort 1}}"
-           hx-get="{{.QueueURL "work" .Status .Sort 1}}"
-           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-           {{if eq .Tab "work"}}aria-current="page"{{end}}
-           data-testid="tab-work">
-          <span>Рабочая очередь</span>
-          <span class="ant-tab-count">{{.Queue.TabCounts.Work}}</span>
-        </a>
-        {{if not (and .NoControlMode (eq .Queue.TabCounts.Control 0))}}
-        <a class="ant-tab{{if eq .Tab "control"}} active{{end}}"
-           href="{{.QueueURL "control" "" .Sort 1}}"
-           hx-get="{{.QueueURL "control" "" .Sort 1}}"
-           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-           {{if eq .Tab "control"}}aria-current="page"{{end}}
-           data-testid="tab-control">
+      <div class="queue-view-group">
+        <form class="queue-view-form" method="get" action="/queue" data-testid="queue-view-form">
+          <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+          {{if .Sort}}
+          <input type="hidden" name="sort" value="{{.Sort}}">
+          {{end}}
+          <label class="queue-control-label" for="queue-view">Выборка</label>
+          <select id="queue-view" class="queue-sort-select queue-view-select" name="tab" aria-label="Выборка очереди"
+                  hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+                  hx-include="closest form" hx-trigger="change"
+                  data-testid="queue-view-select">
+            {{range .ViewOptions}}
+            <option value="{{.Value}}"{{if .Selected}} selected{{end}} data-testid="{{.TestID}}">{{.Label}}</option>
+            {{end}}
+          </select>
+        </form>
+        {{if eq .Tab "control"}}
+        <span class="queue-readonly-chip">
           <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="9" width="12" height="8" rx="2"/>
             <path d="M7 9V6.5a3 3 0 0 1 6 0V9"/>
           </svg>
-          <span>Контрольная группа (только чтение)</span>
-          <span class="ant-tab-count">{{.Queue.TabCounts.Control}}</span>
-        </a>
+          <span>Только чтение</span>
+        </span>
         {{end}}
-        <a class="ant-tab{{if eq .Tab "low_risk"}} active{{end}}"
-           href="{{.QueueURL "low_risk" "" .Sort 1}}"
-           hx-get="{{.QueueURL "low_risk" "" .Sort 1}}"
-           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-           {{if eq .Tab "low_risk"}}aria-current="page"{{end}}
-           data-testid="tab-low-risk">
-          <span>Низкий риск (&lt; 70)</span>
-          <span class="ant-tab-count">{{.Queue.TabCounts.LowRisk}}</span>
-        </a>
-        <a class="ant-tab{{if eq .Tab "no_score"}} active{{end}}"
-           href="{{.QueueURL "no_score" "" .Sort 1}}"
-           hx-get="{{.QueueURL "no_score" "" .Sort 1}}"
-           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-           {{if eq .Tab "no_score"}}aria-current="page"{{end}}
-           data-testid="tab-no-score">
-          <span>Без оценки</span>
-          <span class="ant-tab-count">{{.Queue.TabCounts.NoScore}}</span>
-        </a>
-      </nav>
+      </div>
 
       <div class="queue-header-meta">
         {{if .HasRuns}}
         <div class="queue-shown-count text-tertiary text-sm tabular">
           Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
         </div>
-        {{end}}
-        {{if and (eq .Tab "work") .Queue.Summary.FirstPendingAccountID}}
-        <a class="btn btn-primary btn-sm queue-cta-btn"
-           href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}"
-           data-testid="start-work-btn">Начать отработку →</a>
         {{end}}
       </div>
     </div>
@@ -455,6 +454,9 @@
   <td class="num" data-label="Ожидаемые потери">
     {{if .Item.ExpectedLossMinor}}
     <span class="money-strong">{{formatMoneyPtr .Item.ExpectedLossMinor .Item.Currency}}</span>
+    {{if and .Item.NearestPaymentMinor (formatDiffers .Item.NearestPaymentMinor .Item.ExpectedLossMinor)}}
+    <div class="cell-sub">Платёж: {{formatMoneyPtr .Item.NearestPaymentMinor .Item.Currency}}</div>
+    {{end}}
     {{else if gt .Item.AssignmentLossMinor 0}}
     <span class="money-strong">{{formatMoney .Item.AssignmentLossMinor .Item.Currency}}</span>
     {{else}}
@@ -468,6 +470,8 @@
     <span class="ant-status-dot ant-status-dot-success">Связались</span>
     {{else if eq .Item.ActionStatus "skipped"}}
     <span class="ant-status-dot ant-status-dot-warning">Пропущен</span>
+    {{else if .Item.ResolvedRenewed}}
+    <span class="ant-status-dot ant-status-dot-success" data-testid="resolved-renewed-badge">Продлил / риск снят</span>
     {{else}}
     <span class="ant-status-dot ant-status-dot-default">Не отработан</span>
     {{end}}

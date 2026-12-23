@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	currentSchemaVersion     = 1
+	currentSchemaVersion     = 2
 	MetaKeyPIIHashSalt       = "pii_hash_salt"
+	MetaKeySplitSalt         = "split_salt"
 	SettingKeyControlPercent = "control_percent"
 	piiSaltByteLen           = 32
 	CollationRuNocase        = "norisk_ru_nocase"
@@ -151,8 +152,8 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("ensure schema_migrations table: %w", err)
 	}
 
-	var applied int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, currentSchemaVersion).Scan(&applied); err != nil {
+	var maxVersion int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&maxVersion); err != nil {
 		return fmt.Errorf("check schema_migrations: %w", err)
 	}
 
@@ -166,13 +167,14 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}()
 
-	if applied == 0 {
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	if maxVersion == 0 {
 		ddl := stripTopLevelPragmas(schemaSQL)
 		if _, err := tx.ExecContext(ctx, ddl); err != nil {
 			return fmt.Errorf("apply schema v%d: %w", currentSchemaVersion, err)
 		}
 
-		now := time.Now().UTC().Format(time.RFC3339)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, currentSchemaVersion, now); err != nil {
 			return fmt.Errorf("record schema migration v%d: %w", currentSchemaVersion, err)
 		}
@@ -215,6 +217,12 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		`); err != nil {
 			return fmt.Errorf("ensure v1 extension tables: %w", err)
 		}
+
+		if maxVersion < 2 {
+			if err := migrateV1ToV2Tx(ctx, tx, now); err != nil {
+				return fmt.Errorf("migrate v1 to v2: %w", err)
+			}
+		}
 	}
 
 	if _, err := GetPIIHashSaltTx(ctx, tx); err != nil {
@@ -226,6 +234,113 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	}
 	tx = nil
 	return nil
+}
+
+// migrateV1ToV2Tx upgrades an existing v1 SQLite database idempotently to schema v2.
+func migrateV1ToV2Tx(ctx context.Context, tx *sql.Tx, now string) error {
+	alterColumns := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"score_runs", "limited_data_mode", `ALTER TABLE score_runs ADD COLUMN limited_data_mode INTEGER NOT NULL DEFAULT 0 CHECK (limited_data_mode IN (0, 1))`},
+		{"accounts", "phone", `ALTER TABLE accounts ADD COLUMN phone TEXT`},
+		{"accounts", "nearest_payment_minor", `ALTER TABLE accounts ADD COLUMN nearest_payment_minor INTEGER CHECK (nearest_payment_minor IS NULL OR nearest_payment_minor >= 0)`},
+		{"action_logs", "reason_tag", `ALTER TABLE action_logs ADD COLUMN reason_tag TEXT CHECK (reason_tag IS NULL OR reason_tag IN ('price', 'support_issue', 'payment_failed', 'accounting_delay', 'project_closed', 'competitor', 'will_renew', 'other'))`},
+	}
+
+	for _, col := range alterColumns {
+		tExists, tErr := tableExistsTx(ctx, tx, col.table)
+		if tErr != nil {
+			return fmt.Errorf("check table %s: %w", col.table, tErr)
+		}
+		if !tExists {
+			continue
+		}
+		exists, err := columnExistsTx(ctx, tx, col.table, col.column)
+		if err != nil {
+			return fmt.Errorf("check column %s.%s: %w", col.table, col.column, err)
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("add column %s.%s: %w", col.table, col.column, err)
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS account_cohorts (
+			account_id  INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+			cohort      TEXT    NOT NULL CHECK (cohort IN ('work', 'control')),
+			assigned_at TEXT    NOT NULL
+		);
+	`); err != nil {
+		return fmt.Errorf("create account_cohorts table: %w", err)
+	}
+
+	// Backfill sticky cohorts from each account's earliest work/control assignment if table exists.
+	if waExists, waErr := tableExistsTx(ctx, tx, "work_assignments"); waErr == nil && waExists {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO account_cohorts (account_id, cohort, assigned_at)
+			SELECT wa.account_id, wa.cohort, wa.window_start_at
+			FROM work_assignments wa
+			WHERE wa.cohort IN ('work', 'control')
+			  AND wa.id = (
+			      SELECT wa2.id FROM work_assignments wa2
+			      WHERE wa2.account_id = wa.account_id AND wa2.cohort IN ('work', 'control')
+			      ORDER BY wa2.window_start_at ASC, wa2.id ASC
+			      LIMIT 1
+			  )
+		`); err != nil {
+			return fmt.Errorf("backfill account_cohorts: %w", err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)`, now); err != nil {
+		return fmt.Errorf("record schema migration v2: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2;`); err != nil {
+		return fmt.Errorf("set user_version=2: %w", err)
+	}
+	return nil
+}
+
+func tableExistsTx(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
+	var name string
+	err := tx.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func columnExistsTx(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // GetSetting reads a string setting from app_settings. Returns ("", false, nil) if absent.

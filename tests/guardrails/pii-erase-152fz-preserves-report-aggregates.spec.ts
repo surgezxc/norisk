@@ -5,7 +5,7 @@ import { test, expect, loginAsOperator, importCsvSnapshot } from '../fixtures';
 
 test.describe('Негативные и защитные сценарии (обычный режим)', () => {
   test('pii-erase-152fz-preserves-report-aggregates', async ({ page }) => {
-    // Предусловие: выполнен цикл snapshot_1.csv -> acc_101 contacted с заметкой, acc_105 skipped -> snapshot_2.csv.
+    // Предусловие: выполнен цикл snapshot_1.csv -> acc_101 contacted с заметкой, acc_102 skipped -> snapshot_2.csv.
     await loginAsOperator(page);
     const snap1Res = await importCsvSnapshot(page, 'snapshot_1.csv', '2026-12-01');
     expect(snap1Res.status()).toBe(200);
@@ -21,14 +21,14 @@ test.describe('Негативные и защитные сценарии (обы
     const noteResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Отметить контакт с заметкой' }).click();
+    await page.getByRole('button', { name: 'Отметить контакт' }).click();
     expect((await noteResPromise).status()).toBe(200);
 
     await page.goto('/queue');
     const skipResPromise = page.waitForResponse(
       (res) => /\/customers\/\d+\/actions$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST',
     );
-    await page.getByRole('button', { name: 'Пропустить Эпсилон' }).click();
+    await page.getByRole('button', { name: 'Пропустить ИП Бета' }).click();
     expect((await skipResPromise).status()).toBe(200);
 
     const snap2Res = await importCsvSnapshot(page, 'snapshot_2.csv', '2026-12-08');
@@ -73,8 +73,8 @@ test.describe('Негативные и защитные сценарии (обы
       .getByRole('region', { name: 'Таблица очереди клиентов' })
       .locator('tbody tr');
     await expect(queueWorkRows).toHaveCount(1);
-    await expect(queueWorkRows.first()).toContainText('Эпсилон');
-    await expect(queueWorkRows.first()).toContainText('acc_105');
+    await expect(queueWorkRows.first()).toContainText('Гамма');
+    await expect(queueWorkRows.first()).toContainText('acc_103');
     await expect(page.locator('#queue-table')).not.toContainText('ООО Альфа');
     await expect(page.locator('#queue-table')).not.toContainText('acc_101');
 
@@ -107,11 +107,11 @@ test.describe('Негативные и защитные сценарии (обы
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
-    ).toHaveText(['2', '2', '1', '0', '1', '50.0%', '50.0%', '9 000,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['3', '2', '1', '1', '0', '50.0%', '33.3%', '5 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),
-    ).toHaveText(['1', '1', '0', '1', '0', '0.0%', '0.0%', '0,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['1', '1', '0', '0', '1', '0.0%', '0.0%', '4 000,00 ₽', '0 (0 усл.)']);
 
     const breakdownTable = page.getByRole('region', {
       name: 'Разбивка рабочей группы по статусу контакта',

@@ -43,7 +43,16 @@ type WorkBreakdown struct {
 	NoAction  CohortMetrics // contact_status == 'none' (no action or undone)
 }
 
-// Report contains the complete ITT comparison, work breakdown, VIP row, and sample-size diagnostics.
+// ReasonStat summarizes anonymized contact/churn reason tags inside the report window.
+type ReasonStat struct {
+	Tag            string
+	Label          string
+	CustomersCount int
+	ChurnedCount   int
+	LostMRRMinor   int64
+}
+
+// Report contains the complete ITT comparison, work breakdown, VIP row, reason stats, and sample-size diagnostics.
 type Report struct {
 	HasData          bool
 	HasOutcomes      bool
@@ -55,6 +64,8 @@ type Report struct {
 	Control          CohortMetrics
 	VIPWork          CohortMetrics
 	WorkBreakdown    WorkBreakdown
+	ReasonBreakdown  []ReasonStat
+	InfoNotice       string
 	LowSampleWarning bool
 	LowSampleReason  string
 }
@@ -222,6 +233,13 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 		return Report{}, err
 	}
 
+	// 4.5. Load anonymized reason_tag breakdown across qualifying work/vip_work assignments.
+	reasonStats, err := loadReasonBreakdownTx(ctx, tx, minLoss, startStr, latestStr)
+	if err != nil {
+		return Report{}, err
+	}
+	rep.ReasonBreakdown = reasonStats
+
 	// 5. Aggregate cohort metrics (customer-level ITT).
 	aggregateCohort := func(cohort string, m *CohortMetrics, trackWorkBreakdown bool) {
 		assignedMap := assignedByCohort[cohort]
@@ -282,8 +300,9 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 	rep.HasOutcomes = rep.Work.CustomersResolved > 0 || rep.Control.CustomersResolved > 0 || rep.VIPWork.CustomersResolved > 0
 
 	if filter.NoControlMode {
-		rep.LowSampleWarning = true
-		rep.LowSampleReason = "Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено."
+		rep.LowSampleWarning = false
+		rep.LowSampleReason = ""
+		rep.InfoNotice = "Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено."
 	} else if rep.Work.CustomersResolved < SmallSampleThreshold || rep.Control.CustomersResolved < SmallSampleThreshold {
 		rep.LowSampleWarning = true
 		rep.LowSampleReason = fmt.Sprintf("Недостаточно данных для статистического вывода: менее %d клиентов с исходами в рабочей или контрольной группе", SmallSampleThreshold)
@@ -388,6 +407,56 @@ func loadOverdueSuspendedServicesTx(ctx context.Context, tx *sql.Tx, latestAsOfS
 			return nil, fmt.Errorf("scan overdue suspended count: %w", err)
 		}
 		out[accID] = cnt
+	}
+	return out, rows.Err()
+}
+
+func loadReasonBreakdownTx(ctx context.Context, tx *sql.Tx, minLoss int64, startStr, latestStr string) ([]ReasonStat, error) {
+	rows, err := tx.QueryContext(ctx, `
+		WITH latest_tag AS (
+			SELECT al.account_id,
+			       al.reason_tag,
+			       wa.expected_loss_minor,
+			       ROW_NUMBER() OVER (PARTITION BY al.account_id ORDER BY al.created_at DESC, al.id DESC) AS rn
+			FROM action_logs al
+			JOIN work_assignments wa ON wa.id = al.assignment_id
+			WHERE al.reason_tag IS NOT NULL
+			  AND al.status IN ('contacted', 'skipped')
+			  AND wa.cohort IN ('work', 'vip_work')
+			  AND wa.expected_loss_minor >= ?
+			  AND wa.window_start_at >= ?
+			  AND wa.window_start_at <= ?
+		),
+		churned_acc AS (
+			SELECT DISTINCT se.account_id
+			FROM service_events se
+			WHERE se.event_type = 'churned'
+			  AND se.detected_at >= ?
+			  AND se.detected_at <= ?
+		)
+		SELECT lt.reason_tag,
+		       COUNT(1) AS total_cnt,
+		       COALESCE(SUM(CASE WHEN ca.account_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS churned_cnt,
+		       COALESCE(SUM(CASE WHEN ca.account_id IS NOT NULL THEN lt.expected_loss_minor ELSE 0 END), 0) AS lost_mrr
+		FROM latest_tag lt
+		LEFT JOIN churned_acc ca ON ca.account_id = lt.account_id
+		WHERE lt.rn = 1
+		GROUP BY lt.reason_tag
+		ORDER BY lost_mrr DESC, total_cnt DESC, lt.reason_tag ASC
+	`, minLoss, startStr, latestStr, startStr, latestStr)
+	if err != nil {
+		return nil, fmt.Errorf("query reason_tag breakdown: %w", err)
+	}
+	defer rows.Close()
+
+	var out []ReasonStat
+	for rows.Next() {
+		var rs ReasonStat
+		if err := rows.Scan(&rs.Tag, &rs.CustomersCount, &rs.ChurnedCount, &rs.LostMRRMinor); err != nil {
+			return nil, fmt.Errorf("scan reason_tag stat: %w", err)
+		}
+		rs.Label = domain.ReasonTagLabelRU(rs.Tag)
+		out = append(out, rs)
 	}
 	return out, rows.Err()
 }

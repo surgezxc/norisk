@@ -30,11 +30,13 @@ type Options struct {
 	VIPLossMinor   int64
 	WindowDays     int
 	Currency       string
+	ScoringPreset  domain.ScoringPreset
 }
 
 // ImportRequest describes an incoming CSV snapshot import.
 type ImportRequest struct {
 	Reader         io.Reader
+	ClientsReader  io.Reader // optional separate clients.csv for BILLmanager 6 two-file exports
 	Source         string
 	AsOf           time.Time
 	PriceUnit      domain.PriceUnit
@@ -66,6 +68,8 @@ type ImportResult struct {
 	PrevActiveCount    int
 	MissingActiveCount int
 	MissingRatio       float64
+	SkippedOrderRows   int
+	LimitedDataMode    bool
 	ValidationErrors   []domain.FieldError
 }
 
@@ -141,10 +145,17 @@ func (imp *Importer) ImportCSV(ctx context.Context, req ImportRequest) (ImportRe
 	}
 	controlPercentOverride := cloneIntPtr(req.ControlPercent)
 
-	snap, err := domain.ParseCSV(req.Reader, domain.CSVParseOptions{
+	var snap *domain.ParsedSnapshot
+	var err error
+	parseOpts := domain.CSVParseOptions{
 		PriceUnit: priceUnit,
 		Currency:  imp.opts.Currency,
-	})
+	}
+	if req.ClientsReader != nil {
+		snap, err = domain.ParseSplitCSV(req.Reader, req.ClientsReader, parseOpts)
+	} else {
+		snap, err = domain.ParseCSV(req.Reader, parseOpts)
+	}
 	if err != nil {
 		var valErr *domain.ValidationError
 		if errors.As(err, &valErr) {
@@ -176,12 +187,14 @@ func (imp *Importer) ConfirmPending(ctx context.Context, req ConfirmRequest) (Im
 }
 
 type existingServiceRow struct {
-	ID         int64
-	AccountID  int64
-	ExternalID string
-	PriceMinor int64
-	Status     string
-	ExpiresAt  time.Time
+	ID          int64
+	AccountID   int64
+	ExternalID  string
+	PriceMinor  int64
+	PaymentTerm string
+	Status      string
+	ExpiresAt   time.Time
+	AutoProlong *bool
 }
 
 type activeAssignmentRow struct {
@@ -377,6 +390,48 @@ func (imp *Importer) importSnapshot(
 	}
 
 	// 6. Diff existing active/suspended services against incoming snapshot BEFORE UPSERT.
+	// Build per-account max price of brand-new active services to avoid false churned on plan replacement/upgrade.
+	prevByExtID := make(map[string]existingServiceRow, len(prevServices))
+	for _, ps := range prevServices {
+		prevByExtID[ps.ExternalID] = ps
+	}
+	maxNewActivePriceByExtAcc := make(map[string]int64)
+	for _, acc := range filteredAccounts {
+		for _, svc := range acc.Services {
+			if !domain.IsScorableServiceStatus(svc.Status) {
+				continue
+			}
+			if _, existed := prevByExtID[svc.ExternalID]; !existed {
+				if svc.PriceMinor > maxNewActivePriceByExtAcc[acc.ExternalID] {
+					maxNewActivePriceByExtAcc[acc.ExternalID] = svc.PriceMinor
+				}
+			}
+		}
+	}
+	accExtIDByDBID := make(map[int64]string)
+	if len(prevServices) > 0 {
+		accExtIDByDBID, err = loadAccountExternalIDsTx(ctx, tx)
+		if err != nil {
+			return ImportResult{}, err
+		}
+	}
+
+	// Build previous service snapshots per account for cross-snapshot dynamic scoring.
+	prevAutoByAcc := make(map[int64]map[string]bool)
+	prevPriceByAcc := make(map[int64]map[string]int64)
+	for _, ps := range prevServices {
+		if ps.AutoProlong != nil {
+			if prevAutoByAcc[ps.AccountID] == nil {
+				prevAutoByAcc[ps.AccountID] = make(map[string]bool)
+			}
+			prevAutoByAcc[ps.AccountID][ps.ExternalID] = *ps.AutoProlong
+		}
+		if prevPriceByAcc[ps.AccountID] == nil {
+			prevPriceByAcc[ps.AccountID] = make(map[string]int64)
+		}
+		prevPriceByAcc[ps.AccountID][ps.ExternalID] = ps.PriceMinor
+	}
+
 	renewedEvents := 0
 	churnedEvents := 0
 	missingAccounts := make(map[int64]struct{})
@@ -393,6 +448,17 @@ func (imp *Importer) importSnapshot(
 		var newExpiresAt sql.NullString
 
 		if !found {
+			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok {
+				if newMax, hasNew := maxNewActivePriceByExtAcc[extAcc]; hasNew && newMax >= prev.PriceMinor {
+					// Replaced/upgraded service ID in same snapshot: mark deleted in services but skip false churned event.
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE services SET status = ?, last_run_id = ? WHERE id = ?
+					`, domain.ServiceStatusDeleted, runID, prev.ID); err != nil {
+						return ImportResult{}, fmt.Errorf("mark replaced service deleted: %w", err)
+					}
+					continue
+				}
+			}
 			eventType = domain.EventTypeChurned
 			amountMinor = prev.PriceMinor
 			newExpiresAt = sql.NullString{Valid: false}
@@ -403,10 +469,15 @@ func (imp *Importer) importSnapshot(
 			}
 			missingAccounts[prev.AccountID] = struct{}{}
 		} else if inc.Status == domain.ServiceStatusCancelled || inc.Status == domain.ServiceStatusDeleted {
+			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok {
+				if newMax, hasNew := maxNewActivePriceByExtAcc[extAcc]; hasNew && newMax >= prev.PriceMinor {
+					continue
+				}
+			}
 			eventType = domain.EventTypeChurned
 			amountMinor = prev.PriceMinor
 			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
-		} else if inc.ExpiresAt.UTC().Truncate(time.Second).After(prev.ExpiresAt.UTC().Truncate(time.Second)) {
+		} else if isValidRenewalShift(prev.ExpiresAt, inc.ExpiresAt, prev.PaymentTerm) {
 			eventType = domain.EventTypeRenewed
 			amountMinor = inc.PriceMinor
 			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
@@ -457,18 +528,45 @@ func (imp *Importer) importSnapshot(
 		}
 	}
 
+	// 6.5. Load recent churn/renewal history and sticky cohorts before scoring & assignment.
+	recentChurned60d, recentRenewed120d, err := loadRecentEventCountsTx(ctx, tx, asOfUTC)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	existingAccIDByExt := make(map[string]int64, len(accExtIDByDBID))
+	for dbID, extID := range accExtIDByDBID {
+		existingAccIDByExt[extID] = dbID
+	}
+	stickyCohorts, err := loadStickyCohortsTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+
 	// 7. Score accounts and UPSERT non-erased accounts & services.
 	accountsTotal := len(filteredAccounts)
 	scoredCount := 0
 	noScoreCount := 0
+	limitedScoredCount := 0
 
 	candidates := make([]domain.SplitCandidate, 0, len(filteredAccounts))
 	incomingAccountDBIDs := make(map[int64]struct{}, len(filteredAccounts))
 
 	for _, acc := range filteredAccounts {
-		scored := domain.ScoreAccount(acc, acc.Services, asOfUTC)
+		var hist *domain.AccountHistory
+		if existingID, ok := existingAccIDByExt[acc.ExternalID]; ok {
+			hist = &domain.AccountHistory{
+				PrevAutoProlong:          prevAutoByAcc[existingID],
+				PrevPriceMinor:           prevPriceByAcc[existingID],
+				RecentChurnedServices60d:  recentChurned60d[existingID],
+				RecentRenewedServices120d: recentRenewed120d[existingID],
+			}
+		}
+		scored := domain.ScoreAccountWithHistory(acc, acc.Services, asOfUTC, imp.opts.ScoringPreset, hist)
 		if scored.ScoreStatus == domain.ScoreStatusScored {
 			scoredCount++
+			if scored.LimitedDataMode {
+				limitedScoredCount++
+			}
 		} else {
 			noScoreCount++
 		}
@@ -486,6 +584,10 @@ func (imp *Importer) importSnapshot(
 		if acc.Email != nil {
 			email = sql.NullString{String: *acc.Email, Valid: true}
 		}
+		var phone sql.NullString
+		if acc.Phone != nil {
+			phone = sql.NullString{String: *acc.Phone, Valid: true}
+		}
 		var balance sql.NullInt64
 		if acc.BalanceMinor != nil {
 			balance = sql.NullInt64{Int64: *acc.BalanceMinor, Valid: true}
@@ -498,34 +600,42 @@ func (imp *Importer) importSnapshot(
 		if scored.ExpectedLossMinor != nil {
 			expectedLoss = sql.NullInt64{Int64: *scored.ExpectedLossMinor, Valid: true}
 		}
+		var nearestPayment sql.NullInt64
+		if scored.NearestPaymentMinor != nil {
+			nearestPayment = sql.NullInt64{Int64: *scored.NearestPaymentMinor, Valid: true}
+		}
 
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO accounts (
-				external_id, display_name, email, balance_minor, currency,
-				score_status, risk_score, expected_loss_minor, risk_reason,
+				external_id, display_name, email, phone, balance_minor, currency,
+				score_status, risk_score, expected_loss_minor, nearest_payment_minor, risk_reason,
 				last_run_id, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(external_id) DO UPDATE SET
-				display_name        = excluded.display_name,
-				email               = excluded.email,
-				balance_minor       = excluded.balance_minor,
-				currency            = excluded.currency,
-				score_status        = excluded.score_status,
-				risk_score          = excluded.risk_score,
-				expected_loss_minor = excluded.expected_loss_minor,
-				risk_reason         = excluded.risk_reason,
-				last_run_id         = excluded.last_run_id,
-				updated_at          = excluded.updated_at
+				display_name          = excluded.display_name,
+				email                 = excluded.email,
+				phone                 = excluded.phone,
+				balance_minor         = excluded.balance_minor,
+				currency              = excluded.currency,
+				score_status          = excluded.score_status,
+				risk_score            = excluded.risk_score,
+				expected_loss_minor   = excluded.expected_loss_minor,
+				nearest_payment_minor = excluded.nearest_payment_minor,
+				risk_reason           = excluded.risk_reason,
+				last_run_id           = excluded.last_run_id,
+				updated_at            = excluded.updated_at
 			WHERE accounts.erased_at IS NULL
 		`,
 			acc.ExternalID,
 			displayName,
 			email,
+			phone,
 			balance,
 			currency,
 			scored.ScoreStatus,
 			riskScore,
 			expectedLoss,
+			nearestPayment,
 			scored.RiskReason,
 			runID,
 			nowStr,
@@ -593,6 +703,7 @@ func (imp *Importer) importSnapshot(
 			RiskScore:           scored.RiskScore,
 			ExpectedLossMinor:   scored.ExpectedLossValue(),
 			LossBucket:          scored.LossBucket,
+			StickyCohort:        stickyCohorts[accountID],
 			HasActiveAssignment: hasActive,
 			Erased:              false,
 		})
@@ -645,6 +756,7 @@ func (imp *Importer) importSnapshot(
 		ControlPercent: controlPercent,
 		MinLossMinor:   imp.opts.MinLossMinor,
 		VIPLossMinor:   imp.opts.VIPLossMinor,
+		SplitSalt:      domain.DefaultSplitSalt,
 	})
 
 	windowEndStr := domain.FormatUTC(asOfUTC.Add(time.Duration(imp.opts.WindowDays) * 24 * time.Hour))
@@ -671,6 +783,15 @@ func (imp *Importer) importSnapshot(
 			return ImportResult{}, fmt.Errorf("insert work_assignment: %w", err)
 		}
 
+		if a.Cohort == domain.CohortWork || a.Cohort == domain.CohortControl {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO account_cohorts (account_id, cohort, assigned_at)
+				VALUES (?, ?, ?)
+			`, a.AccountID, a.Cohort, asOfStr); err != nil {
+				return ImportResult{}, fmt.Errorf("insert account_cohort: %w", err)
+			}
+		}
+
 		switch a.Cohort {
 		case domain.CohortWork:
 			assignedWork++
@@ -682,11 +803,16 @@ func (imp *Importer) importSnapshot(
 	}
 
 	// 9. Finalize score_runs counters.
+	limitedDataMode := scoredCount > 0 && limitedScoredCount*2 > scoredCount
+	limitedModeInt := 0
+	if limitedDataMode {
+		limitedModeInt = 1
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE score_runs
-		SET accounts_total = ?, scored_count = ?, no_score_count = ?
+		SET accounts_total = ?, scored_count = ?, no_score_count = ?, limited_data_mode = ?
 		WHERE id = ?
-	`, accountsTotal, scoredCount, noScoreCount, runID); err != nil {
+	`, accountsTotal, scoredCount, noScoreCount, limitedModeInt, runID); err != nil {
 		return ImportResult{}, fmt.Errorf("finalize score_run: %w", err)
 	}
 
@@ -696,17 +822,19 @@ func (imp *Importer) importSnapshot(
 	tx = nil
 
 	return ImportResult{
-		RunID:           runID,
-		Status:          domain.RunStatusCompleted,
-		AsOf:            asOfUTC,
-		AccountsTotal:   accountsTotal,
-		ScoredCount:     scoredCount,
-		NoScoreCount:    noScoreCount,
-		RenewedEvents:   renewedEvents,
-		ChurnedEvents:   churnedEvents,
-		AssignedWork:    assignedWork,
-		AssignedControl: assignedControl,
-		AssignedVIP:     assignedVIP,
+		RunID:            runID,
+		Status:           domain.RunStatusCompleted,
+		AsOf:             asOfUTC,
+		AccountsTotal:    accountsTotal,
+		ScoredCount:      scoredCount,
+		NoScoreCount:     noScoreCount,
+		RenewedEvents:    renewedEvents,
+		ChurnedEvents:    churnedEvents,
+		AssignedWork:     assignedWork,
+		AssignedControl:  assignedControl,
+		AssignedVIP:      assignedVIP,
+		SkippedOrderRows: snap.SkippedOrderRows,
+		LimitedDataMode:  limitedDataMode,
 	}, nil
 }
 
@@ -730,7 +858,7 @@ func loadErasedExternalIDHashesTx(ctx context.Context, tx *sql.Tx) (map[string]s
 
 func loadExistingServicesTx(ctx context.Context, tx *sql.Tx) ([]existingServiceRow, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT s.id, s.account_id, s.external_id, s.price_minor, s.status, s.expires_at
+		SELECT s.id, s.account_id, s.external_id, s.price_minor, s.payment_term, s.status, s.expires_at, s.auto_prolong
 		FROM services s
 		JOIN accounts a ON a.id = s.account_id
 		WHERE a.erased_at IS NULL
@@ -745,7 +873,8 @@ func loadExistingServicesTx(ctx context.Context, tx *sql.Tx) ([]existingServiceR
 	for rows.Next() {
 		var r existingServiceRow
 		var expStr string
-		if err := rows.Scan(&r.ID, &r.AccountID, &r.ExternalID, &r.PriceMinor, &r.Status, &expStr); err != nil {
+		var autoProlong sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.AccountID, &r.ExternalID, &r.PriceMinor, &r.PaymentTerm, &r.Status, &expStr, &autoProlong); err != nil {
 			return nil, fmt.Errorf("scan existing service: %w", err)
 		}
 		expTime, err := domain.ParseUTC(expStr)
@@ -753,7 +882,105 @@ func loadExistingServicesTx(ctx context.Context, tx *sql.Tx) ([]existingServiceR
 			return nil, fmt.Errorf("parse existing service expires_at: %w", err)
 		}
 		r.ExpiresAt = expTime
+		if autoProlong.Valid {
+			v := autoProlong.Int64 == 1
+			r.AutoProlong = &v
+		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func isValidRenewalShift(prevExpires, newExpires time.Time, paymentTerm string) bool {
+	shift := newExpires.UTC().Truncate(time.Second).Sub(prevExpires.UTC().Truncate(time.Second))
+	if shift <= 0 {
+		return false
+	}
+	switch paymentTerm {
+	case domain.PaymentTermQuarter, domain.PaymentTermHalfYear, domain.PaymentTermYear:
+		return shift >= 14*24*time.Hour
+	case domain.PaymentTermWeek:
+		return shift >= 3*24*time.Hour
+	case domain.PaymentTermDay, domain.PaymentTermHour:
+		return true
+	default: // month, other, ""
+		return shift >= 7*24*time.Hour
+	}
+}
+
+func loadAccountExternalIDsTx(ctx context.Context, tx *sql.Tx) (map[int64]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, external_id FROM accounts WHERE erased_at IS NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("query account external_ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var ext string
+		if err := rows.Scan(&id, &ext); err != nil {
+			return nil, fmt.Errorf("scan account external_id: %w", err)
+		}
+		out[id] = ext
+	}
+	return out, rows.Err()
+}
+
+func loadRecentEventCountsTx(ctx context.Context, tx *sql.Tx, asOf time.Time) (churned60d, renewed120d map[int64]int, err error) {
+	churned60d = make(map[int64]int)
+	renewed120d = make(map[int64]int)
+
+	cutoff60 := domain.FormatUTC(asOf.Add(-60 * 24 * time.Hour))
+	cutoff120 := domain.FormatUTC(asOf.Add(-120 * 24 * time.Hour))
+	asOfStr := domain.FormatUTC(asOf)
+
+	rows, qErr := tx.QueryContext(ctx, `
+		SELECT account_id, event_type, COUNT(1)
+		FROM service_events
+		WHERE detected_at <= ?
+		  AND (
+		      (event_type = 'churned' AND detected_at >= ?)
+		      OR (event_type = 'renewed' AND detected_at >= ?)
+		  )
+		GROUP BY account_id, event_type
+	`, asOfStr, cutoff60, cutoff120)
+	if qErr != nil {
+		return nil, nil, fmt.Errorf("query recent event counts: %w", qErr)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var accID int64
+		var evType string
+		var cnt int
+		if err := rows.Scan(&accID, &evType, &cnt); err != nil {
+			return nil, nil, fmt.Errorf("scan recent event count: %w", err)
+		}
+		if evType == domain.EventTypeChurned {
+			churned60d[accID] = cnt
+		} else if evType == domain.EventTypeRenewed {
+			renewed120d[accID] = cnt
+		}
+	}
+	return churned60d, renewed120d, rows.Err()
+}
+
+func loadStickyCohortsTx(ctx context.Context, tx *sql.Tx) (map[int64]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT account_id, cohort FROM account_cohorts`)
+	if err != nil {
+		return nil, fmt.Errorf("query sticky cohorts: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[int64]string)
+	for rows.Next() {
+		var accID int64
+		var cohort string
+		if err := rows.Scan(&accID, &cohort); err != nil {
+			return nil, fmt.Errorf("scan sticky cohort: %w", err)
+		}
+		out[accID] = cohort
 	}
 	return out, rows.Err()
 }

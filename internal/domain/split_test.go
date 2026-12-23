@@ -36,8 +36,8 @@ func TestAssignCohorts_GoldenSnapshot1_DeterministicOrder(t *testing.T) {
 		bucket string
 	}{
 		{"acc_101", domain.CohortWork, domain.LossBucketMid},
-		{"acc_102", domain.CohortControl, domain.LossBucketMid},
-		{"acc_105", domain.CohortWork, domain.LossBucketMid},
+		{"acc_105", domain.CohortControl, domain.LossBucketMid},
+		{"acc_102", domain.CohortWork, domain.LossBucketMid},
 	}
 
 	for i, w := range want {
@@ -118,14 +118,18 @@ func TestAssignCohorts_RatiosAndVIPBoundary(t *testing.T) {
 		if len(res) != 3 {
 			t.Fatalf("expected 3 eligible assignments, got %d: %+v", len(res), res)
 		}
-		if res[0].ExternalID != "acc_01" || res[0].Cohort != domain.CohortVIPWork {
-			t.Errorf("expected acc_01 == threshold to be vip_work, got %+v", res[0])
+		byExt := make(map[string]domain.SplitAssignment, len(res))
+		for _, a := range res {
+			byExt[a.ExternalID] = a
 		}
-		if res[1].ExternalID != "acc_02" || res[1].Cohort != domain.CohortWork {
-			t.Errorf("expected acc_02 (threshold-1) to be work (not vip_work), got %+v", res[1])
+		if a := byExt["acc_01"]; a.Cohort != domain.CohortVIPWork {
+			t.Errorf("expected acc_01 == threshold to be vip_work, got %+v", a)
 		}
-		if res[2].ExternalID != "acc_03" || res[2].Cohort != domain.CohortVIPWork {
-			t.Errorf("expected acc_03 > threshold to be vip_work, got %+v", res[2])
+		if a := byExt["acc_02"]; a.Cohort != domain.CohortWork {
+			t.Errorf("expected acc_02 (threshold-1) to be work (not vip_work), got %+v", a)
+		}
+		if a := byExt["acc_03"]; a.Cohort != domain.CohortVIPWork {
+			t.Errorf("expected acc_03 > threshold to be vip_work, got %+v", a)
 		}
 	})
 }

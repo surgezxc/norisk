@@ -1,6 +1,10 @@
 package domain
 
-import "sort"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"sort"
+)
 
 // SplitCandidate represents an account eligible for cohort assignment.
 type SplitCandidate struct {
@@ -9,6 +13,7 @@ type SplitCandidate struct {
 	RiskScore           *int
 	ExpectedLossMinor   int64
 	LossBucket          string
+	StickyCohort        string // "" | "work" | "control"
 	HasActiveAssignment bool
 	Erased              bool
 }
@@ -21,9 +26,10 @@ type BucketCounts struct {
 
 // SplitOptions defines deterministic stratified cohort split parameters.
 type SplitOptions struct {
-	ControlPercent int   // 0..50 (default 30 => split_pct = 70)
-	MinLossMinor   int64 // >= 0
-	VIPLossMinor   int64 // >= 0 (0 disables vip_work bypass)
+	ControlPercent int    // 0..50 (default 30 => split_pct = 70)
+	MinLossMinor   int64  // >= 0
+	VIPLossMinor   int64  // >= 0 (0 disables vip_work bypass)
+	SplitSalt      string // optional salt for deterministic SHA-256 ordering
 }
 
 // SplitAssignment is the deterministic cohort decision for one candidate.
@@ -36,7 +42,13 @@ type SplitAssignment struct {
 	ExpectedLossMinor int64
 }
 
-// AssignCohorts deterministically assigns work/control/vip_work cohorts per docs/csv-contract.md.
+func splitHashKey(salt, externalID string) string {
+	sum := sha256.Sum256([]byte(salt + ":" + externalID))
+	return hex.EncodeToString(sum[:])
+}
+
+// AssignCohorts deterministically assigns work/control/vip_work cohorts using SHA-256 ordering
+// and sticky cohorts per docs/csv-contract.md.
 func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts, opts SplitOptions) []SplitAssignment {
 	controlPct := opts.ControlPercent
 	if controlPct < 0 {
@@ -46,6 +58,11 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 		controlPct = 50
 	}
 	splitPct := 100 - controlPct
+
+	salt := opts.SplitSalt
+	if salt == "" {
+		salt = DefaultSplitSalt
+	}
 
 	eligible := make([]SplitCandidate, 0, len(candidates))
 	for _, c := range candidates {
@@ -59,6 +76,11 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 	}
 
 	sort.Slice(eligible, func(i, j int) bool {
+		hi := splitHashKey(salt, eligible[i].ExternalID)
+		hj := splitHashKey(salt, eligible[j].ExternalID)
+		if hi != hj {
+			return hi < hj
+		}
 		return eligible[i].ExternalID < eligible[j].ExternalID
 	})
 
@@ -77,6 +99,15 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 		var cohort string
 		if opts.VIPLossMinor > 0 && c.ExpectedLossMinor >= opts.VIPLossMinor {
 			cohort = CohortVIPWork
+		} else if controlPct > 0 && (c.StickyCohort == CohortWork || c.StickyCohort == CohortControl) {
+			cohort = c.StickyCohort
+			bc := counts[bucket]
+			if cohort == CohortWork {
+				bc.Work++
+			} else {
+				bc.Control++
+			}
+			counts[bucket] = bc
 		} else {
 			bc := counts[bucket]
 			if bc.Work*(100-splitPct) <= bc.Control*splitPct {
