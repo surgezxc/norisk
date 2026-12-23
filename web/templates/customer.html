@@ -15,14 +15,14 @@
         <h1>{{derefStr .Detail.DisplayName .Detail.ExternalID}}</h1>
         {{if .Detail.Assignment}}
           {{if eq .Detail.Assignment.Cohort "vip_work"}}
-          <span class="ant-tag ant-tag-vip" data-testid="cohort-badge">VIP-клиенты</span>
+          <span class="cohort-meta-label cohort-meta-label-vip" data-testid="cohort-badge">VIP-клиенты</span>
           {{else if eq .Detail.Assignment.Cohort "work"}}
-          <span class="ant-tag ant-tag-primary" data-testid="cohort-badge">Рабочая группа</span>
+          <span class="cohort-meta-label cohort-meta-label-work" data-testid="cohort-badge">Рабочая группа</span>
           {{else if eq .Detail.Assignment.Cohort "control"}}
-          <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Контрольная группа</span>
+          <span class="cohort-meta-label cohort-meta-label-muted" data-testid="cohort-badge">Контрольная группа</span>
           {{end}}
         {{else}}
-        <span class="ant-tag ant-tag-neutral" data-testid="cohort-badge">Без назначения</span>
+        <span class="cohort-meta-label cohort-meta-label-muted" data-testid="cohort-badge">Без назначения</span>
         {{end}}
       </div>
 
@@ -81,7 +81,7 @@
           <ul class="factors-list">
             {{range .Detail.TopFactors}}
             <li class="factor-item">
-              <span class="ant-tag ant-tag-error factor-points">+{{.Points}}</span>
+              <span class="factor-points">+{{.Points}}</span>
               <span>{{.Message}}</span>
             </li>
             {{end}}
@@ -95,7 +95,7 @@
       <section class="card card-table" data-testid="customer-services">
         <div class="card-head">
           <h2>Услуги клиента</h2>
-          {{if .Detail.Services}}<span class="ant-tag ant-tag-neutral">{{len .Detail.Services}} усл.</span>{{end}}
+          {{if .Detail.Services}}<span class="card-head-meta">{{len .Detail.Services}} усл.</span>{{end}}
         </div>
         {{if .Detail.Services}}
         <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
@@ -119,7 +119,7 @@
                   <div class="service-title-row">
                     <strong>{{if $svc.PlanName}}{{$svc.PlanName}}{{else}}{{$svc.ExternalID}}{{end}}</strong>
                     {{if and (eq $i 0) $svc.Scorable (ge $svc.ServiceScore 40)}}
-                    <span class="ant-tag ant-tag-warning service-primary-badge">Основной риск</span>
+                    <span class="service-primary-label">Основной риск</span>
                     {{end}}
                   </div>
                   <div class="mono">{{$svc.ExternalID}}</div>
@@ -355,7 +355,7 @@
   <div data-testid="action-history">
     <div class="card-head-plain mb-sm">
       <h3>История действий</h3>
-      {{if .Detail.ActionLogs}}<span class="ant-tag ant-tag-neutral">{{len .Detail.ActionLogs}}</span>{{end}}
+      {{if .Detail.ActionLogs}}<span class="card-head-meta">{{len .Detail.ActionLogs}}</span>{{end}}
     </div>
     {{if .Detail.ActionLogs}}
     <ol class="ant-timeline">

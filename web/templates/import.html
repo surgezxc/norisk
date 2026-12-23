@@ -125,9 +125,9 @@
   <span class="field-label">Распределение очереди</span>
   {{if .HasActiveAssignments}}
   <div class="import-mode-locked" data-testid="import-mode-locked">
-    <span class="ant-tag ant-tag-neutral">
+    <strong class="import-mode-locked-value">
       {{if eq .ActiveControlPercent 0}}Все в работу (без контроля){{else}}С контрольной группой ({{sub 100 .ActiveControlPercent}}/{{.ActiveControlPercent}}){{end}}
-    </span>
+    </strong>
     <span class="text-sm muted">Активное окно уже открыто — уже назначенные клиенты остаются в своих группах до конца окна.</span>
   </div>
   {{else}}
@@ -229,7 +229,7 @@
 
     {{if gt .DemoStage 0}}
     <div class="demo-reset-slot">
-      <button type="submit" form="demo-control-form" formaction="/demo/reset" hx-post="/demo/reset" hx-include="#demo-control-form" hx-target="#import-result" hx-swap="outerHTML" class="btn btn-danger-outline" data-testid="demo-reset">
+      <button type="submit" form="demo-control-form" formaction="/demo/reset" hx-post="/demo/reset" hx-include="#demo-control-form" hx-target="#import-result" hx-swap="outerHTML" class="btn" data-testid="demo-reset">
         <span class="spinner htmx-indicator" aria-hidden="true"></span>
         <span>{{if .DemoAutoSeed}}Сбросить к Дню 1{{else}}Сбросить песочницу{{end}}</span>
       </button>
@@ -330,11 +330,6 @@
   {{else if eq .Kind "info"}}
   <section class="alert-info" role="status" data-testid="import-info">
     <div class="alert-inline-main">
-      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5"/>
-        <path d="M10 9v4.5"/>
-        <path d="M10 6.5h.01"/>
-      </svg>
       <span>{{.Message}}</span>
     </div>
     {{if .ShowDemoLinks}}
@@ -352,7 +347,7 @@
 <section id="runs-history" class="card card-table" data-testid="runs-history"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   <div class="card-head">
     <h2>История последних прогонов</h2>
-    {{if .Runs}}<span class="ant-tag ant-tag-neutral">Показано: {{len .Runs}}</span>{{end}}
+    {{if .Runs}}<span class="card-head-meta">Показано: {{len .Runs}}</span>{{end}}
   </div>
   {{if .Runs}}
   <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
@@ -375,7 +370,7 @@
         {{range .Runs}}
         <tr>
           <td class="mono">#{{.ID}}</td>
-          <td><span class="ant-tag ant-tag-neutral">{{runSourceRU .Source}}</span></td>
+          <td>{{runSourceRU .Source}}</td>
           <td class="mono">{{formatDateRU .AsOf}}</td>
           <td>
             <span class="ant-status-dot{{if eq .Status "completed"}} ant-status-dot-success{{else if eq .Status "awaiting_confirm"}} ant-status-dot-warning{{else if or (eq .Status "rejected") (eq .Status "failed")}} ant-status-dot-error{{else}} ant-status-dot-default{{end}}">{{runStatusRU .Status}}</span>

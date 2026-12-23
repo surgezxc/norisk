@@ -38,7 +38,7 @@
   <section class="landing-hero-band" aria-labelledby="landing-hero-title">
     <div class="landing-container landing-hero">
       <div class="landing-hero-copy">
-        <p class="landing-audience">Для хостинг-провайдеров · 152-ФЗ</p>
+        <p class="landing-audience">Для хостинг-провайдеров (152-ФЗ)</p>
 
         <h1 id="landing-hero-title" class="landing-hero-title">
           Находите клиентов, которые не&nbsp;продлят услуги в&nbsp;следующем месяце
@@ -168,9 +168,9 @@
                   <span class="tabular-nums">{{.Score}}</span>
                 </div>
                 {{if eq .Cohort "control"}}
-                <span class="ant-tag ant-tag-warning">Контроль</span>
+                <span class="cohort-label cohort-label-muted">Контроль</span>
                 {{else}}
-                <span class="ant-tag ant-tag-primary">Рабочая</span>
+                <span class="cohort-label cohort-label-work">Рабочая</span>
                 {{end}}
               </div>
             </div>
@@ -291,12 +291,12 @@
       </ol>
 
       <div class="landing-deploy-formats-block">
-        <p class="landing-deploy-subhead">Шаг 3 · Два формата боевого подключения по договору</p>
+        <p class="landing-deploy-subhead">Шаг 3: два формата боевого подключения по договору</p>
         <div class="landing-deploy-formats">
           <article class="landing-deploy-card">
             <div class="landing-deploy-card-head">
               <h3>Выделенный сервер под вас (РФ)</h3>
-              <span class="ant-tag ant-tag-neutral">Наше сопровождение</span>
+              <span class="card-head-meta">Наше сопровождение</span>
             </div>
             <p>
               Изолированный инстанс и отдельная база только для вашей компании. Разворачиваем, обновляем и обслуживаем мы.
@@ -320,7 +320,7 @@
           <article class="landing-deploy-card">
             <div class="landing-deploy-card-head">
               <h3>Локально в вашем контуре (152-ФЗ)</h3>
-              <span class="ant-tag ant-tag-primary">Внутри периметра</span>
+              <span class="card-head-meta">Внутри периметра</span>
             </div>
             <p>
               Установка на ваш Linux-сервер рядом с биллингом. Персональные данные клиентов вообще не покидают ваш периметр.
@@ -363,7 +363,7 @@
         <article class="landing-fit-card landing-fit-card-yes">
           <div class="landing-fit-head">
             <h3>Подойдёт</h3>
-            <span class="ant-tag ant-tag-primary">Целевой сценарий</span>
+            <span class="card-head-meta">Целевой сценарий</span>
           </div>
           <ul class="landing-fit-list">
             <li>
@@ -390,7 +390,7 @@
         <article class="landing-fit-card landing-fit-card-no">
           <div class="landing-fit-head">
             <h3>Не подойдёт</h3>
-            <span class="ant-tag ant-tag-neutral">Вне рамок</span>
+            <span class="card-head-meta">Вне рамок</span>
           </div>
           <ul class="landing-fit-list">
             <li>

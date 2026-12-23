@@ -120,14 +120,7 @@
   {{else}}
   {{if .NoControlMode}}
   <div class="alert-info" role="status" data-testid="no-control-notice">
-    <div class="alert-inline-main">
-      <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5"/>
-        <path d="M10 9v4.5"/>
-        <path d="M10 6.5h.01"/>
-      </svg>
-      <span>Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено.</span>
-    </div>
+    <span>Включён режим без контрольной группы — все клиенты с высоким риском попадают в работу, сравнение с контролем отключено.</span>
   </div>
   {{else if .Report.LowSampleWarning}}
   <div class="alert-warn" role="status" data-testid="low-sample-warning">
@@ -163,11 +156,6 @@
     <div class="alert-info" role="status" data-testid="report-no-outcomes">
       <div class="alert-inline-row">
         <div class="alert-inline-main">
-          <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.5"/>
-            <path d="M10 9v4.5"/>
-            <path d="M10 6.5h.01"/>
-          </svg>
           <span>Загрузите второй снимок, чтобы зафиксировать продления и уходы.</span>
         </div>
         <a class="btn btn-sm" href="/import">Перейти к импорту →</a>
@@ -407,7 +395,7 @@
   <section class="card card-table" data-testid="vip-report-section">
     <div class="card-head">
       <h2>VIP-клиенты</h2>
-      {{if not .NoControlMode}}<span class="ant-tag ant-tag-vip">Вне общего сравнения</span>{{end}}
+      {{if not .NoControlMode}}<span class="card-head-meta">Вне общего сравнения</span>{{end}}
     </div>
     <div class="table-scroll-hint table-scroll-hint-wide" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Показатели VIP-клиентов" class="table-wrapper table-sticky-col">

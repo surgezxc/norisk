@@ -37,11 +37,6 @@
   <div class="alert-info" role="status" data-testid="queue-no-runs">
     <div class="alert-inline-row">
       <div class="alert-inline-main">
-        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5"/>
-          <path d="M10 9v4.5"/>
-          <path d="M10 6.5h.01"/>
-        </svg>
         <span>Сначала загрузите снимок, чтобы сформировать очередь приоритетов.</span>
       </div>
       <a class="btn btn-primary btn-sm" href="/import">Перейти к импорту →</a>
@@ -434,15 +429,15 @@
   </td>
   <td data-label="Когорта">
     {{if eq .Item.Cohort "vip_work"}}
-    <span class="ant-tag ant-tag-vip" data-testid="vip-badge">VIP-клиенты</span>
+    <span class="cohort-label cohort-label-vip" data-testid="vip-badge">VIP-клиенты</span>
     {{else if eq .Item.Cohort "work"}}
-    <span class="ant-tag ant-tag-primary">Рабочая</span>
+    <span class="cohort-label cohort-label-work">Рабочая</span>
     {{else if eq .Item.Cohort "control"}}
-    <span class="ant-tag ant-tag-neutral">Контроль</span>
+    <span class="cohort-label cohort-label-muted">Контроль</span>
     {{else if eq .Tab "low_risk"}}
-    <span class="ant-tag ant-tag-neutral">Вне очереди</span>
+    <span class="cohort-label cohort-label-muted">Вне очереди</span>
     {{else}}
-    <span class="ant-tag ant-tag-neutral">Без оценки</span>
+    <span class="cohort-label cohort-label-muted">Без оценки</span>
     {{end}}
   </td>
   <td class="num" data-label="Риск">
@@ -451,10 +446,10 @@
     <span class="ant-progress-inline">
       <progress class="ant-progress-bar {{if ge $score 85}}risk-critical{{else if ge $score 70}}risk-high{{else if ge $score 40}}risk-medium{{else}}risk-low{{end}}" value="{{$score}}" max="100" aria-hidden="true"></progress>
       <span class="risk-score-num {{if ge $score 70}}risk-text-high{{else if ge $score 40}}risk-text-medium{{else}}risk-text-low{{end}}">{{$score}}</span><span class="visually-hidden"> из 100</span>
-      {{if and (eq .Tab "work") (lt $score 40)}}<span class="ant-tag ant-tag-success score-reduced-tag">Снижен</span>{{end}}
+      {{if and (eq .Tab "work") (lt $score 40)}}<span class="score-reduced-tag">Снижен</span>{{end}}
     </span>
     {{else}}
-    <span class="ant-tag ant-tag-neutral">Нет оценки</span>
+    <span class="cohort-label cohort-label-muted">Нет оценки</span>
     {{end}}
   </td>
   <td class="num" data-label="Ожидаемые потери">

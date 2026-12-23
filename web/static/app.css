@@ -279,9 +279,9 @@ textarea {
    ========================================================================== */
 .demo-banner {
   grid-area: demo;
-  background: var(--ant-color-warning-bg);
-  border-bottom: 1px solid var(--ant-color-warning-border);
-  color: var(--ant-color-text);
+  background: #f0f3f7;
+  border-bottom: 1px solid #dfe5ee;
+  color: var(--ant-color-text-secondary);
   font-size: var(--ant-font-size-sm);
   line-height: var(--ant-line-height-sm);
 }
@@ -313,15 +313,16 @@ textarea {
 }
 
 .demo-banner-actions a {
-  color: var(--ant-color-warning-text);
+  color: var(--ant-color-text);
   font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
   white-space: nowrap;
 }
 
 .demo-banner-actions a:hover {
-  color: var(--ant-color-text);
+  color: var(--ant-color-primary-active);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .ant-app-shell {
@@ -419,13 +420,21 @@ textarea {
 }
 
 .ant-menu a.active {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary-active);
+  background: #eef2f6;
+  color: var(--ant-color-text);
   font-weight: 600;
 }
 
 .ant-menu a.active .icon {
-  color: var(--ant-color-primary-active);
+  color: var(--ant-color-text);
+}
+
+.header-env-label {
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 500;
+  color: var(--ant-color-text-tertiary);
+  white-space: nowrap;
 }
 
 .ant-header {
@@ -627,6 +636,15 @@ textarea {
   min-width: 0;
 }
 
+.card-head-meta {
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 500;
+  color: var(--ant-color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .card-section-divider {
   border: 0;
   border-top: 1px solid var(--ant-color-border-secondary);
@@ -660,9 +678,9 @@ textarea {
 }
 
 .btn:hover {
-  color: var(--ant-color-primary-active);
-  border-color: var(--ant-color-primary-hover);
-  background: var(--ant-color-primary-bg-subtle);
+  color: var(--ant-color-text);
+  border-color: #b8c4d4;
+  background: #f7f9fc;
 }
 
 .btn:active {
@@ -715,15 +733,15 @@ textarea {
 
 .btn-danger-outline {
   background: var(--ant-color-bg-container);
-  border-color: var(--ant-color-error-border);
+  border-color: var(--ant-color-border);
   color: var(--ant-color-error-text);
   box-shadow: none;
 }
 
 .btn-danger-outline:hover {
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error);
-  color: var(--ant-color-error-text);
+  background: #fef2f2;
+  border-color: #e0b4b4;
+  color: var(--ant-color-error-deep);
 }
 
 .btn-text {
@@ -801,22 +819,22 @@ textarea {
 }
 
 .btn-next-ready {
-  border-color: var(--ant-color-primary-border);
-  background: var(--ant-color-primary-bg);
+  border-color: var(--ant-color-primary-btn);
+  background: var(--ant-color-bg-container);
   color: var(--ant-color-primary-active);
   font-weight: 600;
 }
 
 .btn-next-ready:hover {
-  border-color: var(--ant-color-primary);
-  background: #d8edff;
+  border-color: var(--ant-color-primary-btn-hover);
+  background: #f5f8fc;
   color: var(--ant-color-primary-active);
 }
 
 .btn[data-copied='true'] {
-  border-color: var(--ant-color-success-border);
+  border-color: var(--ant-color-border);
   color: var(--ant-color-success-text);
-  background: var(--ant-color-success-bg);
+  background: var(--ant-color-bg-container);
 }
 
 .table-actions {
@@ -1193,13 +1211,10 @@ textarea:user-invalid {
 
 .file-selected-meta {
   margin-top: 4px;
-  padding: 4px 10px;
-  border-radius: var(--ant-radius-sm);
-  background: var(--ant-color-primary-bg);
-  border: 1px solid var(--ant-color-primary-border);
+  padding: 2px 0;
   font-size: var(--ant-font-size-sm);
   line-height: var(--ant-line-height-sm);
-  color: var(--ant-color-primary-active);
+  color: var(--ant-color-text);
   font-weight: 500;
   pointer-events: none;
 }
@@ -1218,32 +1233,34 @@ textarea:user-invalid {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px var(--ant-space-4);
-  border-radius: var(--ant-radius-lg);
-  border: 1px solid transparent;
+  padding: 11px var(--ant-space-4);
+  border-radius: var(--ant-radius);
+  border: 1px solid var(--ant-color-border);
+  background: var(--ant-color-bg-container);
   font-size: var(--ant-font-size);
   line-height: var(--ant-line-height);
   color: var(--ant-color-text);
 }
 
 .alert-info {
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-border);
-}
-
-.alert-success {
-  background: var(--ant-color-success-bg);
-  border-color: var(--ant-color-success-border);
-}
-
-.alert-warn {
-  background: var(--ant-color-warning-bg);
-  border-color: var(--ant-color-warning-border);
+  border-color: var(--ant-color-border-secondary);
+  color: var(--ant-color-text-secondary);
+  font-size: 13px;
 }
 
 .alert-error {
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error-border);
+  border-color: #e4c5c5;
+}
+
+.card .alert-info,
+.card .alert-success,
+.card .alert-warn,
+.card .alert-error,
+.auth-card .alert-info,
+.auth-card .alert-error,
+.landing-feedback-shell .alert-success,
+.landing-feedback-shell .alert-error {
+  background: var(--ant-color-fill-alter);
 }
 
 .alert-title {
@@ -1301,10 +1318,10 @@ textarea:user-invalid {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 7px;
-  min-height: 22px;
+  padding: 0 6px;
+  min-height: 20px;
   border-radius: var(--ant-radius-sm);
-  border: 1px solid var(--ant-color-border);
+  border: 1px solid var(--ant-color-border-secondary);
   background: var(--ant-color-fill-alter);
   color: var(--ant-color-text-secondary);
   font-size: var(--ant-font-size-sm);
@@ -1313,40 +1330,61 @@ textarea:user-invalid {
   white-space: nowrap;
 }
 
-.ant-tag-primary {
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-border);
-  color: var(--ant-color-primary-active);
-}
-
-.ant-tag-success {
-  background: var(--ant-color-success-bg);
-  border-color: var(--ant-color-success-border);
-  color: var(--ant-color-success-text);
-}
-
-.ant-tag-warning {
-  background: var(--ant-color-warning-bg);
-  border-color: var(--ant-color-warning-border);
-  color: var(--ant-color-warning-text);
-}
-
-.ant-tag-error {
-  background: var(--ant-color-error-bg);
-  border-color: var(--ant-color-error-border);
-  color: var(--ant-color-error-text);
-}
-
-.ant-tag-vip {
-  background: var(--ant-color-vip-bg);
-  border-color: var(--ant-color-vip-border);
-  color: var(--ant-color-vip-text);
-}
-
+.ant-tag-primary,
+.ant-tag-success,
+.ant-tag-warning,
+.ant-tag-error,
+.ant-tag-vip,
 .ant-tag-neutral {
   background: var(--ant-color-fill-alter);
   border-color: var(--ant-color-border-secondary);
   color: var(--ant-color-text-secondary);
+}
+
+.cohort-label {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cohort-label-work {
+  color: var(--ant-color-text-secondary);
+}
+
+.cohort-label-muted {
+  color: var(--ant-color-text-tertiary);
+}
+
+.cohort-label-vip {
+  color: var(--ant-color-vip-text);
+  font-weight: 600;
+}
+
+.cohort-meta-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--ant-radius-sm);
+  background: var(--ant-color-fill-tertiary);
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cohort-meta-label-work {
+  color: var(--ant-color-text-secondary);
+}
+
+.cohort-meta-label-muted {
+  color: var(--ant-color-text-tertiary);
+}
+
+.cohort-meta-label-vip {
+  color: var(--ant-color-vip-text);
+  font-weight: 600;
 }
 
 .ant-status-dot {
@@ -1497,7 +1535,9 @@ textarea:user-invalid {
 .score-reduced-tag {
   font-size: var(--ant-font-size-sm);
   line-height: 18px;
-  padding: 0 6px;
+  font-weight: 500;
+  color: var(--ant-color-success-text);
+  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -1567,8 +1607,8 @@ textarea:user-invalid {
 }
 
 .ant-tab.active .ant-tab-count {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary-active);
+  background: #eceff4;
+  color: var(--ant-color-text);
 }
 
 .ant-segmented {
@@ -1910,12 +1950,12 @@ textarea:user-invalid {
 
 .tab-hint-strip .icon {
   flex: 0 0 auto;
-  color: var(--ant-color-primary-active);
+  color: var(--ant-color-text-tertiary);
 }
 
 .tab-hint-strip-info {
-  background: var(--ant-color-primary-bg-subtle);
-  color: var(--ant-color-text);
+  background: var(--ant-color-fill-alter);
+  color: var(--ant-color-text-secondary);
 }
 
 .queue-control-strip {
@@ -2011,14 +2051,14 @@ thead th:not(:last-child)::before {
 }
 
 .queue-table thead th.th-sortable .th-sort-link.is-sorted {
-  background: var(--ant-color-primary-bg-subtle);
-  color: var(--ant-color-primary-active);
-  box-shadow: inset 0 -2px 0 var(--ant-color-primary);
+  background: #f2f5f9;
+  color: var(--ant-color-text);
+  box-shadow: inset 0 -2px 0 var(--ant-color-primary-btn);
 }
 
 .queue-table thead th.th-sortable .th-sort-link.is-sorted:hover {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary-active);
+  background: #eaedf2;
+  color: var(--ant-color-text);
 }
 
 .queue-table thead th.th-sortable .th-sort-link:focus-visible {
@@ -2078,7 +2118,7 @@ tbody tr:hover th {
 }
 
 .queue-table tbody tr[data-href]:hover td {
-  background: var(--ant-color-primary-bg);
+  background: #f5f7fa;
 }
 
 .queue-table tbody tr[data-href]:hover .cell-primary {
@@ -2094,7 +2134,7 @@ tbody tr.row-handled .cell-primary {
 }
 
 .queue-table tbody tr.row-handled[data-href]:hover td {
-  background: var(--ant-color-primary-bg);
+  background: #f5f7fa;
   color: var(--ant-color-text);
 }
 
@@ -2364,11 +2404,9 @@ td.num {
 }
 
 .demo-status-box {
-  padding: 12px 14px;
-  margin-bottom: 12px;
-  border-radius: var(--ant-radius);
-  background: var(--ant-color-bg-container);
-  border: 1px solid var(--ant-color-border-secondary);
+  padding: 0 0 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
 .demo-status-title {
@@ -2396,11 +2434,8 @@ td.num {
   display: flex;
   align-items: flex-start;
   gap: var(--ant-space-2);
-  padding: 10px 14px;
+  padding: 0 0 14px;
   margin-bottom: 14px;
-  border-radius: var(--ant-radius);
-  background: var(--ant-color-fill-alter);
-  border: 1px solid var(--ant-color-border-secondary);
   color: var(--ant-color-text-secondary);
   font-size: var(--ant-font-size-sm);
   line-height: var(--ant-line-height-sm);
@@ -2478,6 +2513,14 @@ td.num {
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: var(--ant-radius);
   background: var(--ant-color-fill-alter);
+}
+
+.import-mode-locked-value {
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 600;
+  color: var(--ant-color-text);
+  white-space: nowrap;
 }
 
 .demo-reset-slot {
@@ -2675,10 +2718,12 @@ td.num {
 
 .factor-points {
   flex: 0 0 auto;
-  min-width: 44px;
-  justify-content: center;
+  min-width: 36px;
+  text-align: right;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  color: var(--ant-color-error-text);
 }
 
 .factors-footnote {
@@ -2687,7 +2732,7 @@ td.num {
 }
 
 .service-row-primary {
-  background: #faf7ef;
+  background: #f8fafc;
 }
 
 .service-title-row {
@@ -2697,9 +2742,12 @@ td.num {
   flex-wrap: wrap;
 }
 
-.service-primary-badge {
+.service-primary-label {
   font-size: var(--ant-font-size-sm);
   line-height: 18px;
+  font-weight: 500;
+  color: var(--ant-color-warning-text);
+  white-space: nowrap;
 }
 
 .action-panel-head {
@@ -2777,7 +2825,7 @@ td.num {
 }
 
 .low-risk-aside-card {
-  border-color: var(--ant-color-success-border);
+  border-color: var(--ant-color-border-secondary);
 }
 
 .low-risk-aside-head {
@@ -2902,7 +2950,7 @@ td.num {
 
 .danger-zone {
   background: var(--ant-color-bg-container);
-  border: 1px solid var(--ant-color-error-border);
+  border: 1px solid var(--ant-color-border);
 }
 
 .danger-zone-title {
@@ -3178,6 +3226,16 @@ td.num {
   letter-spacing: -0.025em;
 }
 
+.auth-env-label {
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 500;
+  color: var(--ant-color-text-tertiary);
+  padding-left: 10px;
+  border-left: 1px solid var(--ant-color-border);
+  white-space: nowrap;
+}
+
 .auth-brand-sub {
   font-size: var(--ant-font-size);
   line-height: var(--ant-line-height);
@@ -3205,8 +3263,19 @@ td.num {
   color: var(--ant-color-text-tertiary);
 }
 
-.auth-demo-callout {
+.auth-demo-note {
   padding: 12px 14px;
+  border-radius: var(--ant-radius);
+  background: var(--ant-color-fill-alter);
+  border: 1px solid var(--ant-color-border-secondary);
+}
+
+.auth-demo-note-title {
+  font-size: var(--ant-font-size);
+  line-height: var(--ant-line-height);
+  font-weight: 600;
+  color: var(--ant-color-text);
+  margin-bottom: 4px;
 }
 
 .auth-form {
@@ -3580,11 +3649,11 @@ td.num {
 }
 
 .preview-row-control {
-  background: #faf7ef;
+  background: #f8fafc;
 }
 
 .preview-row-control:hover {
-  background: var(--ant-color-warning-bg);
+  background: #f2f5f9;
 }
 
 .preview-row-main {
@@ -4109,7 +4178,7 @@ td.num {
 }
 
 .landing-faq-item[open] {
-  border-color: var(--ant-color-primary-border);
+  border-color: var(--ant-color-border);
 }
 
 .landing-faq-summary {
@@ -4133,8 +4202,8 @@ td.num {
 }
 
 .landing-faq-summary:hover {
-  background: var(--ant-color-primary-bg-subtle);
-  color: var(--ant-color-primary-active);
+  background: #f8fafc;
+  color: var(--ant-color-text);
 }
 
 .landing-faq-summary:focus-visible {
@@ -4399,10 +4468,8 @@ td.num {
   margin: 0;
   font-size: var(--ant-font-size-sm);
   line-height: var(--ant-line-height-sm);
-  font-weight: 600;
-  color: var(--ant-color-primary-active);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-weight: 500;
+  color: var(--ant-color-text-tertiary);
 }
 
 .legal-doc-head h1 {
@@ -5258,8 +5325,8 @@ td.num {
   .queue-table tbody tr[data-href]:focus-within,
   .queue-table tbody tr.row-handled[data-href]:hover,
   .queue-table tbody tr.row-handled[data-href]:focus-within {
-    border-color: var(--ant-color-primary-border);
-    background: var(--ant-color-primary-bg-subtle);
+    border-color: var(--ant-color-border);
+    background: #f8fafc;
   }
 
   .queue-table tbody tr[data-href]:hover td,
@@ -5374,8 +5441,8 @@ td.num {
   }
 
   .queue-table tbody td[data-label='Действия'] .table-action-link {
-    border-color: var(--ant-color-primary-border);
-    background: var(--ant-color-primary-bg-subtle);
+    border-color: var(--ant-color-border);
+    background: var(--ant-color-bg-container);
   }
 
   .queue-table tbody td[data-label='Действия'] .table-action-divider {

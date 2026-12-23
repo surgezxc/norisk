@@ -11,7 +11,7 @@
         </svg>
       </span>
       <span class="auth-brand-name">NoRisk</span>
-      {{if .DemoMode}}<span class="ant-tag ant-tag-warning">Демо</span>{{end}}
+      {{if .DemoMode}}<span class="auth-env-label">Демо</span>{{end}}
     </div>
     <p class="auth-brand-sub">Анализатор рисков оттока</p>
   </div>
@@ -29,15 +29,8 @@
     {{end}}
 
     {{if .DemoMode}}
-    <div class="alert-info auth-demo-callout" role="status">
-      <div class="alert-title">
-        <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="10" cy="10" r="7.5"/>
-          <path d="M10 9v4.5"/>
-          <path d="M10 6.5h.01"/>
-        </svg>
-        <span>Войти в демо в 1 клик</span>
-      </div>
+    <div class="auth-demo-note" role="status">
+      <div class="auth-demo-note-title">Войти в демо в 1 клик</div>
       <p class="muted text-sm">Демо-режим активен — пароль не требуется. Работа идёт на встроенных тестовых снимках без реальных ПДн.</p>
     </div>
 
