@@ -30,10 +30,11 @@ const (
 // service disappearance guardrail and ConfirmDrop is false.
 var ErrDropConfirmationRequired = errors.New("backtest snapshot tripped active service drop guardrail; pass --confirm-drop to proceed")
 
-// SnapshotSpec describes one CSV snapshot file and its explicit as_of timestamp.
+// SnapshotSpec describes one CSV snapshot (or BILLmanager two-file services+clients pair) and its explicit as_of timestamp.
 type SnapshotSpec struct {
-	Path string
-	AsOf time.Time
+	Path        string
+	ClientsPath string
+	AsOf        time.Time
 }
 
 // Options configures an offline backtest run.
@@ -43,6 +44,7 @@ type Options struct {
 	ConfirmDrop   bool
 	Currency      string
 	ScoringPreset domain.ScoringPreset
+	MinLossMinor  int64
 }
 
 // ScoreBin reports empirical churn vs average predicted sigmoid probability in one score range.
@@ -66,6 +68,8 @@ type LiftMetrics struct {
 	HighChurned      int      `json:"high_churned"`
 	BaseChurnRate    float64  `json:"base_churn_rate"`
 	HighChurnRate    float64  `json:"high_churn_rate"`
+	QueueShare       float64  `json:"queue_share"`
+	ChurnRecall      float64  `json:"churn_recall"`
 	Lift             *float64 `json:"lift"`
 }
 
@@ -127,20 +131,17 @@ func ParseSnapshotsFlag(raw string) ([]SnapshotSpec, error) {
 			return nil, fmt.Errorf("snapshot #%d is empty", i+1)
 		}
 
-		path, asOf, err := parseSnapshotEntry(entry)
+		spec, err := parseSnapshotEntry(entry)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot #%d: %w", i+1, err)
 		}
 
-		if i > 0 && !asOf.UTC().Truncate(time.Second).After(specs[i-1].AsOf.UTC().Truncate(time.Second)) {
+		if i > 0 && !spec.AsOf.UTC().Truncate(time.Second).After(specs[i-1].AsOf.UTC().Truncate(time.Second)) {
 			return nil, fmt.Errorf("snapshot #%d as_of (%s) must be strictly after snapshot #%d (%s)",
-				i+1, domain.FormatUTC(asOf), i, domain.FormatUTC(specs[i-1].AsOf))
+				i+1, domain.FormatUTC(spec.AsOf), i, domain.FormatUTC(specs[i-1].AsOf))
 		}
 
-		specs = append(specs, SnapshotSpec{
-			Path: path,
-			AsOf: asOf,
-		})
+		specs = append(specs, spec)
 	}
 
 	if len(specs) < 2 {
@@ -149,21 +150,35 @@ func ParseSnapshotsFlag(raw string) ([]SnapshotSpec, error) {
 	return specs, nil
 }
 
-func parseSnapshotEntry(entry string) (string, time.Time, error) {
+func parseSnapshotEntry(entry string) (SnapshotSpec, error) {
 	for idx := 0; idx < len(entry); idx++ {
 		if entry[idx] != ':' {
 			continue
 		}
-		path := strings.TrimSpace(entry[:idx])
+		pathPart := strings.TrimSpace(entry[:idx])
 		dateStr := strings.TrimSpace(entry[idx+1:])
-		if path == "" || dateStr == "" {
+		if pathPart == "" || dateStr == "" {
 			continue
 		}
-		if t, ok := parseAsOfDate(dateStr); ok {
-			return path, t, nil
+		t, ok := parseAsOfDate(dateStr)
+		if !ok {
+			continue
 		}
+		if plusIdx := strings.IndexByte(pathPart, '+'); plusIdx >= 0 {
+			rest := pathPart[plusIdx+1:]
+			if strings.ContainsRune(rest, '+') {
+				return SnapshotSpec{}, errors.New("expected <services.csv>+<clients.csv>:<YYYY-MM-DD|RFC3339>")
+			}
+			srvPath := strings.TrimSpace(pathPart[:plusIdx])
+			cliPath := strings.TrimSpace(rest)
+			if srvPath == "" || cliPath == "" {
+				return SnapshotSpec{}, errors.New("expected <services.csv>+<clients.csv>:<YYYY-MM-DD|RFC3339>")
+			}
+			return SnapshotSpec{Path: srvPath, ClientsPath: cliPath, AsOf: t}, nil
+		}
+		return SnapshotSpec{Path: pathPart, AsOf: t}, nil
 	}
-	return "", time.Time{}, errors.New("expected <path>:<YYYY-MM-DD|RFC3339>")
+	return SnapshotSpec{}, errors.New("expected <path>:<YYYY-MM-DD|RFC3339>")
 }
 
 func parseAsOfDate(s string) (time.Time, bool) {
@@ -177,9 +192,14 @@ func parseAsOfDate(s string) (time.Time, bool) {
 }
 
 type priorAccountState struct {
-	score       int
-	mrrMinor    int64
-	hasNonAct   bool // true if account had any suspended or stale active service at prior snapshot
+	score     int
+	mrrMinor  int64
+	hasNonAct bool // true if account had any paid suspended or stale active service at prior snapshot
+}
+
+type priorSnapshotState struct {
+	accounts     map[int64]priorAccountState
+	serviceTerms map[int64]string
 }
 
 // Run executes an offline backtest using the same domain scoring and ingest diff
@@ -222,10 +242,16 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		_ = db.Close()
 	}()
 
+	minLoss := opts.MinLossMinor
+	if minLoss < 0 {
+		minLoss = 0
+	}
+
 	imp := ingest.NewImporter(db, ingest.Options{
-		ControlPercent: 0,
-		Currency:       currency,
-		ScoringPreset:  preset,
+		ControlPercent:       0,
+		Currency:             currency,
+		ScoringPreset:        preset,
+		SkipCohortAssignment: true,
 	}, nil)
 	defer imp.Close()
 
@@ -255,14 +281,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 		// Read pre-transition scores and active-only flags BEFORE importing snapshot i
 		// so churned/deleted services are attributed without future leakage.
-		var prevStates map[int64]priorAccountState
+		var prevState priorSnapshotState
 		gapDays := 0
 		if i > 0 {
 			gapDays = int(math.Round(spec.AsOf.UTC().Sub(opts.Snapshots[i-1].AsOf.UTC()).Hours() / 24.0))
 			if gapDays > res.MaxSnapshotGapDays {
 				res.MaxSnapshotGapDays = gapDays
 			}
-			prevStates, err = loadPriorAccountStates(ctx, db, opts.Snapshots[i-1].AsOf.UTC())
+			prevState, err = loadPriorAccountStates(ctx, db, opts.Snapshots[i-1].AsOf.UTC(), minLoss)
 			if err != nil {
 				return Result{}, fmt.Errorf("snapshot #%d: load prior account states: %w", i+1, err)
 			}
@@ -293,7 +319,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 
 		if i > 0 {
-			stepAgg, evErr := aggregateRunEvents(ctx, db, impRes.RunID, prevStates)
+			stepAgg, evErr := aggregateRunEvents(ctx, db, impRes.RunID, prevState)
 			if evErr != nil {
 				return Result{}, fmt.Errorf("snapshot #%d: aggregate events: %w", i+1, evErr)
 			}
@@ -380,6 +406,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 func finalizeLiftMetrics(m *LiftMetrics) {
 	if m.AccountsResolved > 0 {
 		m.BaseChurnRate = float64(m.AccountsChurned) / float64(m.AccountsResolved)
+		m.QueueShare = float64(m.HighAccounts) / float64(m.AccountsResolved)
+	}
+	if m.AccountsChurned > 0 {
+		m.ChurnRecall = float64(m.HighChurned) / float64(m.AccountsChurned)
 	}
 	if m.HighAccounts > 0 {
 		m.HighChurnRate = float64(m.HighChurned) / float64(m.HighAccounts)
@@ -405,23 +435,39 @@ func importFile(
 		_ = f.Close()
 	}()
 
+	var clientsReader io.Reader
+	if strings.TrimSpace(spec.ClientsPath) != "" {
+		cf, cErr := os.Open(spec.ClientsPath)
+		if cErr != nil {
+			return ingest.ImportResult{}, fmt.Errorf("open clients file: %w", cErr)
+		}
+		defer func() {
+			_ = cf.Close()
+		}()
+		clientsReader = cf
+	}
+
 	return imp.ImportCSV(ctx, ingest.ImportRequest{
-		Reader:      f,
-		Source:      domain.RunSourceCSV,
-		AsOf:        spec.AsOf,
-		PriceUnit:   priceUnit,
-		ConfirmDrop: confirmDrop,
+		Reader:        f,
+		ClientsReader: clientsReader,
+		Source:        domain.RunSourceCSV,
+		AsOf:          spec.AsOf,
+		PriceUnit:     priceUnit,
+		ConfirmDrop:   confirmDrop,
 	})
 }
 
-func loadPriorAccountStates(ctx context.Context, db *sql.DB, prevAsOf time.Time) (map[int64]priorAccountState, error) {
+func loadPriorAccountStates(ctx context.Context, db *sql.DB, prevAsOf time.Time, minLossMinor int64) (priorSnapshotState, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, risk_score
 		FROM accounts
-		WHERE erased_at IS NULL AND score_status = 'scored' AND risk_score IS NOT NULL
-	`)
+		WHERE erased_at IS NULL
+		  AND score_status = 'scored'
+		  AND risk_score IS NOT NULL
+		  AND COALESCE(expected_loss_minor, 0) >= ?
+	`, minLossMinor)
 	if err != nil {
-		return nil, err
+		return priorSnapshotState{}, err
 	}
 	defer rows.Close()
 
@@ -430,50 +476,62 @@ func loadPriorAccountStates(ctx context.Context, db *sql.DB, prevAsOf time.Time)
 		var id int64
 		var score int
 		if err := rows.Scan(&id, &score); err != nil {
-			return nil, err
+			return priorSnapshotState{}, err
 		}
 		states[id] = priorAccountState{score: score}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return priorSnapshotState{}, err
 	}
+	_ = rows.Close()
 
-	// Load scorable services to calculate MRR and detect suspended / stale accounts.
+	// Load scorable services to calculate MRR, snapshot prior payment_term, and detect paid suspended/stale accounts.
 	svcRows, err := db.QueryContext(ctx, `
-		SELECT account_id, status, price_minor, payment_term, expires_at
+		SELECT id, account_id, status, price_minor, payment_term, expires_at
 		FROM services
 		WHERE status IN ('active', 'suspended')
 	`)
 	if err != nil {
-		return nil, err
+		return priorSnapshotState{}, err
 	}
 	defer svcRows.Close()
 
+	serviceTerms := make(map[int64]string)
 	staleCutoff := prevAsOf.UTC().Add(-24 * time.Hour)
 	for svcRows.Next() {
 		var (
-			accID   int64
-			status  string
-			price   int64
-			term    string
-			expStr  string
+			svcID  int64
+			accID  int64
+			status string
+			price  int64
+			term   string
+			expStr string
 		)
-		if err := svcRows.Scan(&accID, &status, &price, &term, &expStr); err != nil {
-			return nil, err
+		if err := svcRows.Scan(&svcID, &accID, &status, &price, &term, &expStr); err != nil {
+			return priorSnapshotState{}, err
 		}
+		serviceTerms[svcID] = term
 		st, ok := states[accID]
 		if !ok {
 			continue
 		}
 		st.mrrMinor += domain.MonthlyPriceMinor(price, term)
-		if status == domain.ServiceStatusSuspended {
-			st.hasNonAct = true
-		} else if expTime, pErr := domain.ParseUTC(expStr); pErr == nil && expTime.Before(staleCutoff) {
-			st.hasNonAct = true
+		if price > 0 {
+			if status == domain.ServiceStatusSuspended {
+				st.hasNonAct = true
+			} else if expTime, pErr := domain.ParseUTC(expStr); pErr == nil && expTime.Before(staleCutoff) {
+				st.hasNonAct = true
+			}
 		}
 		states[accID] = st
 	}
-	return states, svcRows.Err()
+	if err := svcRows.Err(); err != nil {
+		return priorSnapshotState{}, err
+	}
+	return priorSnapshotState{
+		accounts:     states,
+		serviceTerms: serviceTerms,
+	}, nil
 }
 
 type accountObs struct {
@@ -497,10 +555,10 @@ func aggregateRunEvents(
 	ctx context.Context,
 	db *sql.DB,
 	runID int64,
-	prevStates map[int64]priorAccountState,
+	prev priorSnapshotState,
 ) (stepAggregate, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT se.account_id, se.event_type, se.amount_minor, s.payment_term
+		SELECT se.service_id, se.account_id, se.event_type, se.amount_minor, s.payment_term
 		FROM service_events se
 		JOIN services s ON s.id = se.service_id
 		WHERE se.score_run_id = ?
@@ -520,16 +578,17 @@ func aggregateRunEvents(
 
 	for rows.Next() {
 		var (
+			serviceID   int64
 			accountID   int64
 			eventType   string
 			amountMinor int64
-			term        string
+			postTerm    string
 		)
-		if err := rows.Scan(&accountID, &eventType, &amountMinor, &term); err != nil {
+		if err := rows.Scan(&serviceID, &accountID, &eventType, &amountMinor, &postTerm); err != nil {
 			return stepAggregate{}, err
 		}
-		if _, ok := prevStates[accountID]; !ok {
-			// Skip accounts without a prior score (no_score).
+		if _, ok := prev.accounts[accountID]; !ok {
+			// Skip accounts without a prior score (no_score or filtered out by MinLossMinor).
 			continue
 		}
 		ao, exists := perAcc[accountID]
@@ -544,6 +603,10 @@ func aggregateRunEvents(
 		case domain.EventTypeChurned:
 			agg.churnedServices++
 			ao.hasChurned = true
+			term := postTerm
+			if priorTerm, ok := prev.serviceTerms[serviceID]; ok && priorTerm != "" {
+				term = priorTerm
+			}
 			ao.churnedMRR += domain.MonthlyPriceMinor(amountMinor, term)
 		}
 	}
@@ -552,7 +615,7 @@ func aggregateRunEvents(
 	}
 
 	for accID, ao := range perAcc {
-		ps := prevStates[accID]
+		ps := prev.accounts[accID]
 		isHigh := ps.score >= domain.HighRiskThreshold
 		pureChurn := ao.hasChurned && !ao.hasRenewed
 		pureRenew := ao.hasRenewed && !ao.hasChurned
@@ -639,12 +702,14 @@ func FormatText(w io.Writer, res Result) error {
 	fmt.Fprintf(&b, "Снимков обработано: %d (макс. шаг: %d дн.)\n", res.SnapshotsCount, res.MaxSnapshotGapDays)
 	fmt.Fprintf(&b, "Исходов клиентов (events_total): %d (продлено: %d, ушло: %d, смешанных: %d; событий услуг: %d)\n",
 		res.All.AccountsResolved, res.All.AccountsRenewed, res.All.AccountsChurned, res.All.AccountsMixed, res.ServiceEventsTotal)
-	fmt.Fprintf(&b, "[Все клиенты] base_churn_rate: %.2f%% (%d/%d) | high_churn_rate (score >= %d): %.2f%% (%d/%d) | lift: %s\n",
+	fmt.Fprintf(&b, "[Все клиенты] base_churn_rate: %.2f%% (%d/%d) | high_churn_rate (score >= %d): %.2f%% (%d/%d) | queue_share: %.1f%% | churn_recall: %.1f%% | lift: %s\n",
 		res.All.BaseChurnRate*100, res.All.AccountsChurned, res.All.AccountsResolved,
-		domain.HighRiskThreshold, res.All.HighChurnRate*100, res.All.HighChurned, res.All.HighAccounts, formatLiftPtr(res.All.Lift))
-	fmt.Fprintf(&b, "[Только active] base_churn_rate: %.2f%% (%d/%d) | high_churn_rate (score >= %d): %.2f%% (%d/%d) | lift: %s\n",
+		domain.HighRiskThreshold, res.All.HighChurnRate*100, res.All.HighChurned, res.All.HighAccounts,
+		res.All.QueueShare*100, res.All.ChurnRecall*100, formatLiftPtr(res.All.Lift))
+	fmt.Fprintf(&b, "[Только active] base_churn_rate: %.2f%% (%d/%d) | high_churn_rate (score >= %d): %.2f%% (%d/%d) | queue_share: %.1f%% | churn_recall: %.1f%% | lift: %s\n",
 		res.ActiveOnly.BaseChurnRate*100, res.ActiveOnly.AccountsChurned, res.ActiveOnly.AccountsResolved,
-		domain.HighRiskThreshold, res.ActiveOnly.HighChurnRate*100, res.ActiveOnly.HighChurned, res.ActiveOnly.HighAccounts, formatLiftPtr(res.ActiveOnly.Lift))
+		domain.HighRiskThreshold, res.ActiveOnly.HighChurnRate*100, res.ActiveOnly.HighChurned, res.ActiveOnly.HighAccounts,
+		res.ActiveOnly.QueueShare*100, res.ActiveOnly.ChurnRecall*100, formatLiftPtr(res.ActiveOnly.Lift))
 	fmt.Fprintf(&b, "MRR под риском: ушло %s (в high: %s, доля %.1f%%) | revenue_lift: %s\n",
 		domain.FormatMoneyMinor(res.TotalChurnedMRR, domain.DefaultCurrency),
 		domain.FormatMoneyMinor(res.HighChurnedMRR, domain.DefaultCurrency),
@@ -675,12 +740,12 @@ func FormatText(w io.Writer, res Result) error {
 // FormatComparisonText writes a compact table comparing multiple preset backtest results.
 func FormatComparisonText(w io.Writer, results []Result) error {
 	var b strings.Builder
-	b.WriteString("Пресет    | Клиентов | All Lift | Active Lift | Revenue Lift | High MRR%\n")
-	b.WriteString("----------+----------+----------+-------------+--------------+----------\n")
+	b.WriteString("Пресет    | Клиентов | All Lift | Active Lift | Revenue Lift | Queue% | Recall% | High MRR%\n")
+	b.WriteString("----------+----------+----------+-------------+--------------+--------+---------+----------\n")
 	for _, r := range results {
-		fmt.Fprintf(&b, "%-9s | %8d | %8s | %11s | %12s | %8.1f%%\n",
+		fmt.Fprintf(&b, "%-9s | %8d | %8s | %11s | %12s | %5.1f%% | %6.1f%% | %8.1f%%\n",
 			r.Preset, r.All.AccountsResolved, formatLiftPtr(r.All.Lift), formatLiftPtr(r.ActiveOnly.Lift),
-			formatLiftPtr(r.RevenueLift), r.HighChurnedMRRShare*100)
+			formatLiftPtr(r.RevenueLift), r.All.QueueShare*100, r.All.ChurnRecall*100, r.HighChurnedMRRShare*100)
 	}
 	_, err := io.WriteString(w, b.String())
 	return err

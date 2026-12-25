@@ -186,7 +186,7 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 
 	repAll := getPage(t, srv, authCookie, "/report?window=30", false, "")
 	repAllHTML := repAll.Body.String()
-	for _, want := range []string{`data-testid="no-control-notice"`, "63.8%", "282 250,00 ₽"} {
+	for _, want := range []string{`data-testid="no-control-notice"`, "63.8%", "392 610,00 ₽"} {
 		if !strings.Contains(repAllHTML, want) {
 			t.Fatalf("unexpected 100/0 demo report: missing %q", want)
 		}
@@ -224,7 +224,7 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 		t.Fatalf("after switching back to ab_70_30: work=%d control=%d runs=%d, want 51/23/2", workAB, ctrlAB, runsAB)
 	}
 	repAB := getPage(t, srv, authCookie, "/report?window=30", false, "")
-	for _, want := range []string{"row-work-itt", "row-control", "205 410,00 ₽", "76 840,00 ₽"} {
+	for _, want := range []string{"row-work-itt", "row-control", "252 930,00 ₽", "139 680,00 ₽"} {
 		if !strings.Contains(repAB.Body.String(), want) {
 			t.Fatalf("70/30 demo report missing %q", want)
 		}

@@ -72,11 +72,11 @@ test.describe('Выбор режима очереди (100/0 без контро
       '2',
       '63.8%',
       '59.5%',
-      '282 250,00 ₽',
+      '392 610,00 ₽',
       '5 (5 усл.)',
     ]);
     await expect(page.getByTestId('row-work-contacted')).toContainText('78.0%');
-    await expect(page.getByTestId('row-work-contacted')).toContainText('275 130,00 ₽');
+    await expect(page.getByTestId('row-work-contacted')).toContainText('387 760,00 ₽');
     await expect(page.getByTestId('row-work-skipped')).toContainText('33.3%');
     await expect(page.getByTestId('row-work-none')).toContainText('25.0%');
 
@@ -121,8 +121,8 @@ test.describe('Выбор режима очереди (100/0 без контро
       page.getByRole('heading', { name: 'Отчёт: сравнение рабочей и контрольной групп', level: 1 }),
     ).toBeVisible();
     await expect(page.getByTestId('low-sample-warning')).toHaveCount(0);
-    await expect(page.getByTestId('row-work-itt')).toContainText('205 410,00 ₽');
-    await expect(page.getByTestId('row-control')).toContainText('76 840,00 ₽');
+    await expect(page.getByTestId('row-work-itt')).toContainText('252 930,00 ₽');
+    await expect(page.getByTestId('row-control')).toContainText('139 680,00 ₽');
 
     // 5. На /import переключить режим на «Все в работу (без контроля)» и нажать «Сбросить к Дню 1» — сброс применяет выбранный режим.
     await page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Импорт' }).click();

@@ -225,6 +225,34 @@ func (s *PendingStore) DeleteBySession(sessionID string) {
 	}
 }
 
+// PurgeExternalID immediately removes all buffered pending snapshots containing externalID (152-FZ).
+func (s *PendingStore) PurgeExternalID(externalID string) {
+	if s == nil || externalID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, entry := range s.entries {
+		if entry.Snapshot == nil {
+			continue
+		}
+		found := false
+		for _, acc := range entry.Snapshot.Accounts {
+			if acc.ExternalID == externalID {
+				found = true
+				break
+			}
+		}
+		if found {
+			entry.Snapshot.Accounts = nil
+			entry.Snapshot.ServicesByID = nil
+			entry.Snapshot = nil
+			s.entries[k] = entry
+			delete(s.entries, k)
+		}
+	}
+}
+
 // Clear wipes all buffered pending snapshots across all sessions (e.g., on demo reset).
 func (s *PendingStore) Clear() {
 	if s == nil {

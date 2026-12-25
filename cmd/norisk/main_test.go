@@ -286,3 +286,78 @@ func TestRunBacktestPresetAll(t *testing.T) {
 		}
 	}
 }
+
+func TestRunBacktestMinLossFlag_AndStatsDaysOperational(t *testing.T) {
+	ctx := context.Background()
+	snap1 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_1.csv")
+	snap2 := filepath.Join("..", "..", "docs", "fixtures", "snapshot_2.csv")
+
+	// With --min-loss 1000 (100_000 minor), acc_102 (loss=56_281) is filtered out, leaving acc_101 + acc_105 (2 accounts).
+	var stdout, stderr bytes.Buffer
+	err := runBacktest(ctx, []string{
+		"--snapshots", snap1 + ":2026-12-01," + snap2 + ":2026-12-08",
+		"--min-loss", "1000",
+		"--json",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runBacktest --min-loss failed: %v (stderr=%s)", err, stderr.String())
+	}
+	var res backtest.Result
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if res.EventsTotal != 2 {
+		t.Fatalf("expected 2 accounts with --min-loss 1000, got %d", res.EventsTotal)
+	}
+
+	// Test stats --days 30 with operational DB tables.
+	dbPath := filepath.Join(t.TempDir(), "ops_stats.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO product_events (event_name, created_at) VALUES
+			('landing_view', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-20 days'));
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, created_at) VALUES
+			('csv', '2026-12-01T00:00:00Z', 'completed', 2, 2, 0, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+		INSERT INTO accounts (external_id, score_status, risk_score, expected_loss_minor, last_run_id, updated_at) VALUES
+			('a1', 'scored', 80, 100000, 1, '2026-12-01T00:00:00Z'),
+			('a2', 'scored', 75, 100000, 1, '2026-12-01T00:00:00Z');
+		INSERT INTO work_assignments (account_id, assigned_run_id, cohort, loss_bucket, window_start_at, window_end_at, initial_score, expected_loss_minor, is_active) VALUES
+			(1, 1, 'work', 'mid', '2026-12-01T00:00:00Z', '2026-12-31T00:00:00Z', 80, 100000, 1),
+			(2, 1, 'control', 'mid', '2026-12-01T00:00:00Z', '2026-12-31T00:00:00Z', 75, 100000, 1);
+		INSERT INTO action_logs (account_id, assignment_id, operator_id, status, score_at_action, created_at) VALUES
+			(1, 1, 'op1', 'contacted', 80, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
+	`)
+	_ = db.Close()
+	if err != nil {
+		t.Fatalf("seed ops_stats db: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := runStats(ctx, []string{"--db", dbPath, "--days", "30"}, &stdout, &stderr); err != nil {
+		t.Fatalf("runStats --days 30 text failed: %v (stderr=%s)", err, stderr.String())
+	}
+	textOut := stdout.String()
+	for _, needle := range []string{"за 30 дней=1", "Операционная сводка (БД)", "Отработка очереди: 1/1 (100.0%)"} {
+		if !strings.Contains(textOut, needle) {
+			t.Fatalf("stats text output missing %q:\n%s", needle, textOut)
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := runStats(ctx, []string{"--db", dbPath, "--days", "30", "--json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("runStats --days 30 json failed: %v (stderr=%s)", err, stderr.String())
+	}
+	var rep statsReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if rep.WindowDays != 30 || rep.Operational.ActiveWork != 1 || rep.Operational.ActiveControl != 1 ||
+		rep.Operational.WorkHandled != 1 || rep.Operational.ContactedLogsTotal != 1 {
+		t.Fatalf("unexpected operational stats: %+v", rep)
+	}
+}

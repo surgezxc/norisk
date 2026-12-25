@@ -2,7 +2,7 @@
 <div class="landing-page">
   <header class="landing-topbar">
     <div class="landing-container landing-topbar-inner">
-      <a class="landing-brand" href="/landing">
+      <a class="landing-brand" href="{{if .Authenticated}}/landing{{else}}/{{end}}">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-opacity="0.2" stroke-width="0.9"/>
@@ -23,7 +23,7 @@
           {{if .Authenticated}}
           <a href="/queue" class="btn btn-sm">В очередь</a>
           {{else}}
-          <a href="/login" class="btn btn-sm btn-text landing-login-link">Войти</a>
+          <a href="/login" rel="nofollow" class="btn btn-sm btn-text landing-login-link">Войти</a>
           {{end}}
           {{if .DemoMode}}
           <button type="submit" form="landing-demo-form" class="btn btn-primary btn-sm">Запустить демо</button>
@@ -45,7 +45,7 @@
         </h1>
 
         <p class="landing-hero-lead">
-          Работает с CSV-выгрузками из BILLmanager и других биллингов — формат колонок проверяем на вашем обезличенном файле до старта. За 5 минут строит очередь приоритетов в рублях с причиной риска и контрольной группой для замера эффекта.
+          <strong>NoRisk</strong> — сервис контроля оттока для хостинг-провайдеров на BILLmanager и других биллингах с CSV-выгрузкой (формат колонок проверяем на вашем обезличенном файле до старта). За 5 минут строит очередь приоритетов в рублях по оценке потерь выручки в месяц с учётом риска непродления, показывает причину и выделяет контрольную группу для замера эффекта.
         </p>
 
         {{if .DemoMode}}
@@ -186,25 +186,26 @@
     </div>
   </section>
 
-  <section id="advantages" class="landing-proof-band" aria-label="Ключевые принципы">
+  <section id="advantages" class="landing-proof-band" aria-labelledby="landing-advantages-title">
     <div class="landing-container">
+      <h2 id="landing-advantages-title" class="visually-hidden">Ключевые принципы NoRisk</h2>
       <div class="landing-proof-strip">
         <article class="landing-proof-item">
-          <h2>Потери в рублях</h2>
+          <h3>Потери в рублях</h3>
           <p>
-            Очередь сортируется по сумме ближайшего платежа с учётом баланса. Если обязательных данных в выгрузке не хватает — клиент честно помечается «без оценки», без подстановки нулей.
+            Очередь сортируется по оценке ожидаемых потерь выручки в месяц с учётом риска непродления. Если обязательных данных в выгрузке не хватает — клиент честно помечается «без оценки», без подстановки нулей.
           </p>
         </article>
 
         <article class="landing-proof-item">
-          <h2>Честный контроль 70/30</h2>
+          <h3>Честный контроль 70/30</h3>
           <p>
             Долю клиентов можно заморозить в контрольной группе на окно наблюдения или отправить всю базу в работу (100/0). Отчёт сравнивает всю рабочую группу с контролем и предупреждает при малой выборке.
           </p>
         </article>
 
         <article class="landing-proof-item">
-          <h2>Совместимость и 152-ФЗ</h2>
+          <h3>Совместимость и 152-ФЗ</h3>
           <p>
             Работает с CSV-выгрузками из BILLmanager и других биллингов; формат колонок проверяем на вашем обезличенном файле до старта. Боевой стенд разворачивается изолированно в РФ или полностью в вашем контуре.
           </p>
@@ -227,7 +228,7 @@
           <span class="landing-timeline-marker" aria-hidden="true">1</span>
           <div class="landing-timeline-content">
             <h3>Очередь приоритетов</h3>
-            <p>Список клиентов с высоким риском непродления, суммой ближайшего платежа, понятной причиной риска и разделением на рабочую и контрольную группы.</p>
+            <p>Список клиентов с высоким риском непродления, оценкой ожидаемых потерь выручки в месяц, понятной причиной риска и разделением на рабочую и контрольную группы.</p>
           </div>
         </li>
 
@@ -259,6 +260,64 @@
           {{end}}
         </div>
         <a href="#deployment" class="landing-sandbox-note-link">Как подключаем в прод →</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="comparison" class="landing-comparison-band" aria-labelledby="landing-comparison-title">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-comparison-title">NoRisk и встроенный BI BILLmanager 6: как дополняют друг друга</h2>
+        <p class="landing-section-lead">
+          Встроенный BI в BILLmanager 6 закрывает финансовую и ретроспективную отчётность по базе. NoRisk закрывает ежедневный цикл удержания: с кем связаться сегодня, почему клиент под риском и окупилась ли работа команды.
+        </p>
+      </div>
+
+      <div class="card card-table comparison-card">
+        <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
+        <div tabindex="0" role="region" aria-labelledby="landing-comparison-title" class="table-wrapper">
+          <table class="comparison-table" data-testid="billmanager-comparison">
+            <thead>
+              <tr>
+                <th scope="col">Критерий</th>
+                <th scope="col">Встроенный BI BILLmanager 6</th>
+                <th scope="col">NoRisk</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Задача</th>
+                <td>Отчёты по выручке, оплатам и динамике клиентской базы за прошлые периоды.</td>
+                <td>Ежедневная приоритетная очередь клиентов под риском непродления до фактического ухода.</td>
+              </tr>
+              <tr>
+                <th scope="row">Момент реакции</th>
+                <td>Фиксирует свершившийся отток после окончания периода или удаления услуг.</td>
+                <td>Подсвечивает риск заранее: за дни до окончания оплаты, при приостановке и нехватке баланса.</td>
+              </tr>
+              <tr>
+                <th scope="row">Приоритет в деньгах</th>
+                <td>Агрегированные срезы по тарифам и услугам без ранжирования каждого клиента.</td>
+                <td>Ранжирование по оценке потерь выручки в месяц с учётом вероятности непродления (1–70%).</td>
+              </tr>
+              <tr>
+                <th scope="row">Работа менеджера</th>
+                <td>Дашборды и выгрузки без очереди действий, заметок оператора и готовых текстов.</td>
+                <td>Карточка клиента с топ-факторами риска, черновиком (тикет/чат и email) и журналом контактов.</td>
+              </tr>
+              <tr>
+                <th scope="row">Замер эффекта 70/30</th>
+                <td>Нет встроенного разделения базы на рабочую и контрольную группы.</td>
+                <td>Замороженный сплит 70/30 (или 100/0) и отчёт по продлениям уникальных клиентов с предупреждением при малой выборке.</td>
+              </tr>
+              <tr>
+                <th scope="row">152-ФЗ и данные</th>
+                <td>Работает внутри вашего контура BILLmanager.</td>
+                <td>Локальный импорт CSV (UTF-8 / Windows-1251), установка on-prem или выделенный сервер в РФ, обезличивание ПДн по запросу.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
@@ -427,77 +486,19 @@
       </div>
 
       <div class="landing-faq-list">
+        {{range .FAQItems}}
         <details class="landing-faq-item">
           <summary class="landing-faq-summary">
-            <span>Как соблюдается 152-ФЗ и что происходит с данными клиентов?</span>
+            <span>{{.Question}}</span>
             <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="m5 7.5 5 5 5-5"/>
             </svg>
           </summary>
           <div class="landing-faq-answer">
-            <p>В открытой песочнице используются только вымышленные синтетические профили. В боевом контуре система устанавливается на ваш сервер в РФ или на выделенный изолированный сервер под вашу компанию, не делает внешних сетевых запросов и поддерживает обезличивание ПДн клиента по запросу.</p>
+            <p>{{.Answer}}</p>
           </div>
         </details>
-
-        <details class="landing-faq-item">
-          <summary class="landing-faq-summary">
-            <span>Можно ли загрузить свой CSV-файл в онлайн-демо?</span>
-            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m5 7.5 5 5 5-5"/>
-            </svg>
-          </summary>
-          <div class="landing-faq-answer">
-            <p>Нет. Загрузка произвольных CSV-файлов на публичном стенде технически заблокирована, чтобы не собирать и не хранить чужие персональные данные. Для проверки на ваших данных мы проводим отдельный расчёт на обезличенных выгрузках.</p>
-          </div>
-        </details>
-
-        <details class="landing-faq-item">
-          <summary class="landing-faq-summary">
-            <span>Откуда берутся данные и какие биллинги поддерживаются?</span>
-            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m5 7.5 5 5 5-5"/>
-            </svg>
-          </summary>
-          <div class="landing-faq-answer">
-            <p>NoRisk принимает CSV-выгрузки клиентов и услуг из BILLmanager и других биллингов по понятному контракту колонок (UTF-8 или Windows-1251, разделитель запятая или точка с запятой). Формат вашей выгрузки проверяем до старта на обезличенном файле.</p>
-          </div>
-        </details>
-
-        <details class="landing-faq-item">
-          <summary class="landing-faq-summary">
-            <span>Почему в сервисе нет автоматической отправки писем и звонков?</span>
-            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m5 7.5 5 5 5-5"/>
-            </svg>
-          </summary>
-          <div class="landing-faq-answer">
-            <p>Базовые автоматические напоминания об оплате уже есть в биллинге. Задача NoRisk — подсказать команде удержания, с какими ценными клиентами под риском стоит связаться лично, дать причину риска и черновик текста, не превращая работу в спам-рассылку.</p>
-          </div>
-        </details>
-
-        <details class="landing-faq-item">
-          <summary class="landing-faq-summary">
-            <span>Какой сейчас статус продукта и сколько стоит доступ?</span>
-            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m5 7.5 5 5 5-5"/>
-            </svg>
-          </summary>
-          <div class="landing-faq-answer">
-            <p>Сейчас продукт находится на этапе раннего MVP: интерактивная песочница полностью бесплатна и открыта без регистрации. Условия боевого пилота и подписки по договору обсуждаем после бесплатного расчёта на вашей истории.</p>
-          </div>
-        </details>
-
-        <details class="landing-faq-item">
-          <summary class="landing-faq-summary">
-            <span>Как попробовать NoRisk на своих исторических данных до пилота?</span>
-            <svg class="icon icon-sm landing-faq-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m5 7.5 5 5 5-5"/>
-            </svg>
-          </summary>
-          <div class="landing-faq-answer">
-            <p>Оставьте запрос в форме ниже и пришлите обезличенные CSV-выгрузки за 3–6 месяцев (без ФИО и контактов). Мы прогоним их через офлайн-бэктест по тем же правилам скоринга и покажем, сколько выручки попадало в риск и как точно отбирались ушедшие клиенты.</p>
-          </div>
-        </details>
+        {{end}}
       </div>
     </div>
   </section>
@@ -516,7 +517,7 @@
             <li>Нашёл замечание в песочнице или не хватает поля из нашего биллинга</li>
           </ul>
           {{if .FeedbackURL}}
-          <a href="{{.FeedbackURL}}" target="_blank" rel="noopener noreferrer" class="btn landing-external-btn">Внешняя форма опроса</a>
+          <a href="{{.FeedbackURL}}" target="_blank" rel="noopener noreferrer" class="btn landing-external-btn">Внешняя форма опроса<span class="visually-hidden"> (откроется в новой вкладке)</span></a>
           {{end}}
         </div>
 
@@ -547,7 +548,7 @@
             <div class="field landing-consent-field">
               <label class="checkbox-label" for="privacy_consent">
                 <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox"{{if .ConsentChecked}} checked{{end}}>
-                <span>Даю согласие на обработку персональных данных в соответствии с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных</a></span>
+                <span>Даю согласие на обработку персональных данных в соответствии с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных<span class="visually-hidden"> (откроется в новой вкладке)</span></a></span>
               </label>
             </div>
 
@@ -558,7 +559,7 @@
               </button>
               <div class="landing-feedback-notes">
                 <span class="landing-privacy-note">Сохраняется только в базе этого стенда, без передачи третьим лицам.</span>
-                <span class="landing-terms-note">Отправляя сообщение, вы принимаете <a href="/terms" target="_blank" rel="noopener noreferrer">Пользовательское соглашение</a>.</span>
+                <span class="landing-terms-note">Отправляя сообщение, вы принимаете <a href="/terms" target="_blank" rel="noopener noreferrer">Пользовательское соглашение<span class="visually-hidden"> (откроется в новой вкладке)</span></a>.</span>
               </div>
             </div>
           </form>

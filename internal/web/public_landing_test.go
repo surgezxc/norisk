@@ -285,7 +285,7 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("GET /report = %d, want 200", repRec.Code)
 	}
 	repHTML := repRec.Body.String()
-	for _, want := range []string{"64.6%", "61.9%", "+2.7 п.п.", "205 410,00 ₽", "76 840,00 ₽"} {
+	for _, want := range []string{"70.8%", "47.6%", "+23.2 п.п.", "252 930,00 ₽", "139 680,00 ₽"} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report after /demo/advance missing %q", want)
 		}
@@ -1363,7 +1363,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 			t.Fatal("expected rotated authenticated session")
 		}
 
-		// 3. Another IP trying POST /demo/start with mode switch -> 429 + Retry-After, mode remains 0.
+		// 3. Another IP trying POST /demo/start with mode switch during cooldown -> soft 303 redirect to /queue?cooldown=1, mode remains 0.
 		c3, csrf3 := getSession("198.51.100.99")
 		startBlockedReq := httptest.NewRequest(http.MethodPost, "http://example.local/demo/start", strings.NewReader(url.Values{
 			"_csrf":      {csrf3},
@@ -1376,11 +1376,11 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 		startBlockedReq.AddCookie(c3)
 		startBlockedRec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(startBlockedRec, startBlockedReq)
-		if startBlockedRec.Code != http.StatusTooManyRequests || startBlockedRec.Header().Get("Retry-After") == "" {
-			t.Fatalf("blocked /demo/start = %d Retry-After=%q, want 429 + Retry-After", startBlockedRec.Code, startBlockedRec.Header().Get("Retry-After"))
+		if startBlockedRec.Code != http.StatusSeeOther || startBlockedRec.Header().Get("Location") != "/queue?cooldown=1" {
+			t.Fatalf("soft-cooldown /demo/start = %d loc=%q, want 303 /queue?cooldown=1", startBlockedRec.Code, startBlockedRec.Header().Get("Location"))
 		}
 		if gotPct := srv.activeControlPercent(ctx); gotPct != 0 {
-			t.Fatalf("activeControlPercent after blocked /demo/start = %d, want 0", gotPct)
+			t.Fatalf("activeControlPercent after cooldown /demo/start = %d, want 0", gotPct)
 		}
 
 		// 4. POST /demo/reset from another IP during cooldown -> 429 + Retry-After.
@@ -2002,7 +2002,6 @@ func TestLandingTitleAndSEOEndpoints(t *testing.T) {
 		for _, want := range []string{
 			"http://www.sitemaps.org/schemas/sitemap/0.9",
 			"<loc>https://noriskapp.ru/</loc>",
-			"<loc>https://noriskapp.ru/landing</loc>",
 			"<loc>https://noriskapp.ru/privacy</loc>",
 			"<loc>https://noriskapp.ru/terms</loc>",
 			"<loc>https://noriskapp.ru/contacts-requisites</loc>",
@@ -2010,6 +2009,9 @@ func TestLandingTitleAndSEOEndpoints(t *testing.T) {
 			if !strings.Contains(mapBody, want) {
 				t.Errorf("sitemap.xml missing %q:\n%s", want, mapBody)
 			}
+		}
+		if strings.Contains(mapBody, "/landing") {
+			t.Errorf("sitemap.xml must not contain /landing:\n%s", mapBody)
 		}
 		if strings.Contains(mapBody, "evil.example") {
 			t.Errorf("sitemap.xml leaked request Host:\n%s", mapBody)

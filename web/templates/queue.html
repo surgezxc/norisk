@@ -3,7 +3,7 @@
   <div class="ant-page-header-row">
     <div class="ant-page-header-main">
       <h1>Очередь приоритетов</h1>
-      <p class="page-subtitle">Клиенты с риском оттока и оценкой ожидаемых потерь от ближайшего платежа.</p>
+      <p class="page-subtitle">Клиенты с риском оттока и оценкой ожидаемых потерь выручки в месяц. Ожидаемые потери = месячный тариф × вероятность ухода (1–70%).</p>
       <div class="meta-inline-list" data-testid="queue-config-summary">
         {{if .NoControlMode}}
         <span class="meta-inline-item">Режим: <strong>все в работу (без контроля)</strong></span>
@@ -31,6 +31,12 @@
       <span>Обезличивание по 152-ФЗ выполнено</span>
     </div>
     <p>Персональные данные клиента обезличены по 152-ФЗ, клиент удалён из очереди, агрегаты отчёта сохранены.</p>
+  </div>
+  {{end}}
+
+  {{if .CooldownFlash}}
+  <div class="alert-info" role="status" data-testid="demo-cooldown-flash">
+    <span>Смена режима песочницы временно ограничена — вы открыли текущий активный режим демо.</span>
   </div>
   {{end}}
 
@@ -65,7 +71,7 @@
     <div class="help-disclosure-body">
       <div class="help-grid">
         <div>
-          <h3>Шкала риска (0–100)</h3>
+          <h2>Шкала риска (0–100)</h2>
           <ul class="help-list">
             <li><strong>70–100 (Высокий)</strong> — попадают в очередь удержания и распределяются в рабочую или контрольную группу (либо в отдельную группу VIP-клиентов выше порога).</li>
             <li><strong>40–69 (Средний)</strong> и <strong>0–39 (Низкий)</strong> — доступны на вкладке «Низкий риск (&lt; 70)» для обзора, без ручного вмешательства.</li>
@@ -73,11 +79,11 @@
           </ul>
         </div>
         <div>
-          <h3>Зачем нужна контрольная группа</h3>
+          <h2>Зачем нужна контрольная группа</h2>
           <ul class="help-list">
             <li>В режиме с контролем часть клиентов автоматически замораживается в контрольной группе и закрыта от контактов.</li>
             <li>Это позволяет честно измерить реальный вклад команды удержания при сравнении рабочей и контрольной групп на странице Отчёта.</li>
-            <li>Ожидаемые потери считаются по сумме ближайшего платежа услуг клиента.</li>
+            <li>Ожидаемые потери = месячный тариф × вероятность ухода (1–70%). Многомесячные тарифы приводятся к месяцу, а сумма ближайшего платежа показана отдельно.</li>
           </ul>
         </div>
       </div>
@@ -90,7 +96,7 @@
 <div id="queue-header-cta" class="queue-page-cta"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   {{if and .HasRuns (eq .Tab "work") .Queue.Summary.FirstPendingAccountID}}
   <a class="btn btn-primary queue-cta-btn"
-     href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}"
+     href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}{{if .Sort}}&amp;sort={{.Sort}}{{end}}"
      data-testid="start-work-btn">Начать отработку →</a>
   {{end}}
 </div>
@@ -101,10 +107,22 @@
 {{template "queue_table" .}}
 {{end}}
 
-{{define "queue_table"}}
-<div id="queue-table" class="stack" data-testid="queue-table" aria-live="polite">
+{{define "queue_action_oob"}}
+{{if .ShowRow}}{{template "queue_row" .Row}}{{end}}
+{{template "queue_header_cta" .Page}}
+{{if .SwapFullList}}
+<div id="queue-table" class="stack" data-testid="queue-table" aria-live="polite" hx-swap-oob="outerHTML">
+  {{template "queue_table_inner" .Page}}
+</div>
+{{else}}
+{{template "queue_kpi_strip_oob" .Page}}
+{{end}}
+{{template "sidebar_status_oob" .Page}}
+{{template "sidebar_queue_badge_oob" .Page}}
+{{end}}
+
+{{define "queue_kpi_strip_inner"}}
   {{if .HasRuns}}
-  <div class="{{if .NoControlMode}}ant-stat-grid-3 kpi-grid-3{{else}}ant-stat-grid-4{{end}} queue-kpi-strip" aria-label="Сводка по очереди">
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Осталось отработать</span>
       <div class="ant-stat-value tabular">{{.Queue.Summary.WorkPending}}</div>
@@ -117,7 +135,7 @@
     <div class="ant-stat-card queue-kpi-card">
       <span class="ant-stat-title">Ожидаемые потери в работе</span>
       <div class="ant-stat-value tabular">{{formatMoney .Queue.Summary.WorkExpectedLossMinor "RUB"}}</div>
-      <span class="ant-stat-footer">MRR под риском</span>
+      <span class="ant-stat-footer">Оценка потерь выручки в месяц</span>
     </div>
 
     {{if not .NoControlMode}}
@@ -133,14 +151,45 @@
       <div class="ant-stat-value tabular">{{.Queue.TabCounts.LowRisk}}</div>
       <span class="ant-stat-footer">Вне зоны высокого риска</span>
     </div>
+  {{end}}
+{{end}}
+
+{{define "queue_kpi_strip"}}
+  {{if .HasRuns}}
+  <div id="queue-kpi-strip" class="{{if .NoControlMode}}ant-stat-grid-3 kpi-grid-3{{else}}ant-stat-grid-4{{end}} queue-kpi-strip" aria-label="Сводка по очереди">
+    {{template "queue_kpi_strip_inner" .}}
   </div>
   {{end}}
+{{end}}
+
+{{define "queue_kpi_strip_oob"}}
+  {{if .HasRuns}}
+  <div id="queue-kpi-strip" class="{{if .NoControlMode}}ant-stat-grid-3 kpi-grid-3{{else}}ant-stat-grid-4{{end}} queue-kpi-strip" aria-label="Сводка по очереди" hx-swap-oob="outerHTML">
+    {{template "queue_kpi_strip_inner" .}}
+  </div>
+  {{end}}
+{{end}}
+
+{{define "queue_table"}}
+<div id="queue-table" class="stack" data-testid="queue-table" aria-live="polite">
+  {{template "queue_table_inner" .}}
+</div>
+{{end}}
+
+{{define "queue_table_inner"}}
+  {{template "queue_kpi_strip" .}}
 
   <section class="card card-table">
     <div class="queue-card-header">
       <div class="queue-view-group">
         <form class="queue-view-form" method="get" action="/queue" data-testid="queue-view-form">
           <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+          {{if .Search}}
+          <input type="hidden" name="q" value="{{.Search}}">
+          {{end}}
+          {{if and .Signal (ne .Signal "all")}}
+          <input type="hidden" name="signal" value="{{.Signal}}">
+          {{end}}
           {{if .Sort}}
           <input type="hidden" name="sort" value="{{.Sort}}">
           {{end}}
@@ -170,90 +219,183 @@
         <div class="queue-shown-count text-tertiary text-sm tabular">
           Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
         </div>
+        <a class="btn btn-sm" href="{{.ExportCSVURL}}" data-testid="queue-export-csv">
+          <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3.5v9"/>
+            <path d="m6.5 9.5 3.5 3.5 3.5-3.5"/>
+            <path d="M4 15.5h12"/>
+          </svg>
+          <span>Экспорт CSV</span>
+        </a>
         {{end}}
       </div>
     </div>
 
     {{if .HasRuns}}
     <search class="ant-table-toolbar queue-toolbar" aria-label="Фильтры и сортировка очереди">
-      <div class="queue-toolbar-filters">
-        {{if eq .Tab "work"}}
-        <div class="queue-status-segmented" role="group" aria-label="Фильтр по статусу">
-          <a class="queue-seg-item{{if eq .Status "all"}} active{{end}}"
-             href="{{.QueueURL "work" "all" .Sort 1}}"
-             hx-get="{{.QueueURL "work" "all" .Sort 1}}"
-             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-             {{if eq .Status "all"}}aria-current="true"{{end}}>Все</a>
-          <a class="queue-seg-item{{if eq .Status "pending"}} active{{end}}"
-             href="{{.QueueURL "work" "pending" .Sort 1}}"
-             hx-get="{{.QueueURL "work" "pending" .Sort 1}}"
-             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-             {{if eq .Status "pending"}}aria-current="true"{{end}}>Не отработаны</a>
-          <a class="queue-seg-item{{if eq .Status "contacted"}} active{{end}}"
-             href="{{.QueueURL "work" "contacted" .Sort 1}}"
-             hx-get="{{.QueueURL "work" "contacted" .Sort 1}}"
-             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-             {{if eq .Status "contacted"}}aria-current="true"{{end}}>Связались</a>
-          <a class="queue-seg-item{{if eq .Status "skipped"}} active{{end}}"
-             href="{{.QueueURL "work" "skipped" .Sort 1}}"
-             hx-get="{{.QueueURL "work" "skipped" .Sort 1}}"
-             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-             {{if eq .Status "skipped"}}aria-current="true"{{end}}>Пропущены</a>
-        </div>
-        {{end}}
-
-        {{if or (eq .Tab "work") (eq .Tab "control")}}
-        <form class="queue-filter-form" method="get" action="/queue"
+      <div class="queue-toolbar-row queue-toolbar-row-top">
+        <form class="queue-filter-form queue-search-form" method="get" action="/queue"
               hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-              data-testid="queue-filter-form">
+              hx-disabled-elt="find button[type='submit']"
+              data-testid="queue-search-form">
           <input type="hidden" name="tab" value="{{.Tab}}">
+          <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
           {{if eq .Tab "work"}}
           <input type="hidden" name="status" value="{{.Status}}">
+          {{end}}
+          {{if and .Signal (ne .Signal "all")}}
+          <input type="hidden" name="signal" value="{{.Signal}}">
           {{end}}
           {{if .Sort}}
           <input type="hidden" name="sort" value="{{.Sort}}">
           {{end}}
-
-          <label class="queue-control-label" for="queue-min-loss">Мин. потери (₽)</label>
-          <div class="ant-input-group-compact">
-            <input id="queue-min-loss" class="queue-loss-input" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
-            <button type="submit" class="btn queue-apply-btn">
+          <label class="queue-control-label" for="queue-search">Поиск</label>
+          <div class="ant-input-group-compact queue-search-group">
+            <input id="queue-search" class="queue-search-input" name="q" type="search" value="{{.Search}}" placeholder="Имя, ID, email или телефон" data-testid="queue-search-input">
+            <button type="submit" class="btn queue-apply-btn" data-testid="queue-search-submit">
               <span class="spinner htmx-indicator" aria-hidden="true"></span>
-              <span>Применить</span>
+              <span>Найти</span>
             </button>
           </div>
+        </form>
 
-          {{if or (ne .MinLossRub .ConfigMinLossRub) (and (eq .Tab "work") (ne .Status "all"))}}
+        <div class="queue-signal-group">
+          <span class="queue-control-label">Сигнал</span>
+          <div class="queue-status-segmented" role="group" aria-label="Быстрый фильтр по сигналу">
+            <a class="queue-seg-item{{if eq .Signal "all"}} active{{end}}"
+               href="{{.QueueURLWithSignal .Tab .Status "all" .Sort 1}}"
+               hx-get="{{.QueueURLWithSignal .Tab .Status "all" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Signal "all"}}aria-current="true"{{end}}
+               data-testid="signal-all">Все</a>
+            <a class="queue-seg-item{{if eq .Signal "suspended"}} active{{end}}"
+               href="{{.QueueURLWithSignal .Tab .Status "suspended" .Sort 1}}"
+               hx-get="{{.QueueURLWithSignal .Tab .Status "suspended" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Signal "suspended"}}aria-current="true"{{end}}
+               data-testid="signal-suspended">Приостановлены</a>
+            <a class="queue-seg-item{{if eq .Signal "expiring_3d"}} active{{end}}"
+               href="{{.QueueURLWithSignal .Tab .Status "expiring_3d" .Sort 1}}"
+               hx-get="{{.QueueURLWithSignal .Tab .Status "expiring_3d" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Signal "expiring_3d"}}aria-current="true"{{end}}
+               data-testid="signal-expiring-3d">До 3 дн.</a>
+            <a class="queue-seg-item{{if eq .Signal "vip"}} active{{end}}"
+               href="{{.QueueURLWithSignal .Tab .Status "vip" .Sort 1}}"
+               hx-get="{{.QueueURLWithSignal .Tab .Status "vip" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Signal "vip"}}aria-current="true"{{end}}
+               data-testid="signal-vip">VIP</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="queue-toolbar-row queue-toolbar-row-bottom">
+        <div class="queue-toolbar-filters">
+          {{if eq .Tab "work"}}
+          <div class="queue-status-segmented" role="group" aria-label="Фильтр по статусу">
+            <a class="queue-seg-item{{if eq .Status "all"}} active{{end}}"
+               href="{{.QueueURL "work" "all" .Sort 1}}"
+               hx-get="{{.QueueURL "work" "all" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Status "all"}}aria-current="true"{{end}}>Все</a>
+            <a class="queue-seg-item{{if eq .Status "pending"}} active{{end}}"
+               href="{{.QueueURL "work" "pending" .Sort 1}}"
+               hx-get="{{.QueueURL "work" "pending" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Status "pending"}}aria-current="true"{{end}}>Не отработаны</a>
+            <a class="queue-seg-item{{if eq .Status "contacted"}} active{{end}}"
+               href="{{.QueueURL "work" "contacted" .Sort 1}}"
+               hx-get="{{.QueueURL "work" "contacted" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Status "contacted"}}aria-current="true"{{end}}>Связались</a>
+            <a class="queue-seg-item{{if eq .Status "skipped"}} active{{end}}"
+               href="{{.QueueURL "work" "skipped" .Sort 1}}"
+               hx-get="{{.QueueURL "work" "skipped" .Sort 1}}"
+               hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+               {{if eq .Status "skipped"}}aria-current="true"{{end}}>Пропущены</a>
+          </div>
+          {{end}}
+
+          {{if or (eq .Tab "work") (eq .Tab "control")}}
+          <form class="queue-filter-form" method="get" action="/queue"
+                hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+                hx-disabled-elt="find button[type='submit']"
+                data-testid="queue-filter-form">
+            <input type="hidden" name="tab" value="{{.Tab}}">
+            {{if eq .Tab "work"}}
+            <input type="hidden" name="status" value="{{.Status}}">
+            {{end}}
+            {{if .Search}}
+            <input type="hidden" name="q" value="{{.Search}}">
+            {{end}}
+            {{if and .Signal (ne .Signal "all")}}
+            <input type="hidden" name="signal" value="{{.Signal}}">
+            {{end}}
+            {{if .Sort}}
+            <input type="hidden" name="sort" value="{{.Sort}}">
+            {{end}}
+
+            <label class="queue-control-label" for="queue-min-loss">Мин. потери (₽)</label>
+            <div class="ant-input-group-compact">
+              <input id="queue-min-loss" class="queue-loss-input" name="min_loss" type="number" min="0" step="1" inputmode="numeric" value="{{.MinLossRub}}">
+              <button type="submit" class="btn queue-apply-btn">
+                <span class="spinner htmx-indicator" aria-hidden="true"></span>
+                <span>Применить</span>
+              </button>
+            </div>
+          </form>
+          {{if or (ne .MinLossRub .ConfigMinLossRub) (and (eq .Tab "work") (ne .Status "all")) (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
           <a class="btn btn-text queue-reset-link"
              href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
              hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
              hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
              data-testid="queue-filter-reset">Сбросить</a>
           {{end}}
-        </form>
-        {{else if eq .Tab "low_risk"}}
-        <p class="queue-toolbar-note" data-testid="low-risk-tab-notice">Клиенты со средним (40–69) и низким (0–39) риском, вне срочной очереди.</p>
-        {{else if eq .Tab "no_score"}}
-        <p class="queue-toolbar-note" data-testid="no-score-tab-notice">Клиенты без оценки риска из-за нехватки обязательных данных в снимке.</p>
-        {{end}}
-      </div>
-
-      <form class="queue-sort-form" method="get" action="/queue" data-testid="queue-sort-form">
-        <input type="hidden" name="tab" value="{{.Tab}}">
-        <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
-        {{if eq .Tab "work"}}
-        <input type="hidden" name="status" value="{{.Status}}">
-        {{end}}
-        <label class="queue-control-label" for="queue-sort">Сортировка</label>
-        <select id="queue-sort" class="queue-sort-select" name="sort" aria-label="Сортировка"
-                hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
-                hx-include="closest form" hx-trigger="change"
-                data-testid="queue-sort-select">
-          {{range .SortOptions}}
-          <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{else if eq .Tab "low_risk"}}
+          <p class="queue-toolbar-note" data-testid="low-risk-tab-notice">Клиенты со средним (40–69) и низким (0–39) риском, вне срочной очереди.</p>
+          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
+          <a class="btn btn-text queue-reset-link"
+             href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
+             hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
+             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+             data-testid="queue-filter-reset">Сбросить</a>
           {{end}}
-        </select>
-      </form>
+          {{else if eq .Tab "no_score"}}
+          <p class="queue-toolbar-note" data-testid="no-score-tab-notice">Клиенты без оценки риска из-за нехватки обязательных данных в снимке.</p>
+          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
+          <a class="btn btn-text queue-reset-link"
+             href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
+             hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
+             hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+             data-testid="queue-filter-reset">Сбросить</a>
+          {{end}}
+          {{end}}
+        </div>
+
+        <form class="queue-sort-form" method="get" action="/queue" data-testid="queue-sort-form">
+          <input type="hidden" name="tab" value="{{.Tab}}">
+          <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
+          {{if eq .Tab "work"}}
+          <input type="hidden" name="status" value="{{.Status}}">
+          {{end}}
+          {{if .Search}}
+          <input type="hidden" name="q" value="{{.Search}}">
+          {{end}}
+          {{if and .Signal (ne .Signal "all")}}
+          <input type="hidden" name="signal" value="{{.Signal}}">
+          {{end}}
+          <label class="queue-control-label" for="queue-sort">Сортировка</label>
+          <select id="queue-sort" class="queue-sort-select" name="sort" aria-label="Сортировка"
+                  hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+                  hx-include="closest form" hx-trigger="change"
+                  data-testid="queue-sort-select">
+            {{range .SortOptions}}
+            <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+            {{end}}
+          </select>
+        </form>
+      </div>
     </search>
     {{end}}
 
@@ -412,19 +554,21 @@
     </div>
     {{end}}
   </section>
-</div>
 {{end}}
 
 {{define "queue_row"}}
 <tr id="queue-row-{{.Item.AccountID}}"
     {{if and (eq .Tab "work") (or (eq .Item.ActionStatus "contacted") (eq .Item.ActionStatus "skipped"))}}class="row-handled"{{end}}
-    data-href="/customers/{{.Item.AccountID}}?min_loss={{.MinLossRub}}"
+    data-href="{{.CustomerURL}}"
     data-testid="queue-row-{{.Item.ExternalID}}">
   <td data-label="Клиент">
-    <a class="cell-primary" href="/customers/{{.Item.AccountID}}?min_loss={{.MinLossRub}}" data-testid="customer-link-{{.Item.ExternalID}}">
+    <a class="cell-primary" href="{{.CustomerURL}}" data-testid="customer-link-{{.Item.ExternalID}}">
       {{derefStr .Item.DisplayName .Item.ExternalID}}
     </a>
     <div class="mono">{{.Item.ExternalID}}</div>
+    {{if .Item.NearestExpiresAt}}
+    <div class="cell-sub" data-testid="queue-expires-{{.Item.ExternalID}}">До {{formatDatePtrRU .Item.NearestExpiresAt}}{{if .DaysLeftLabel}} · {{.DaysLeftLabel}}{{end}}</div>
+    {{end}}
   </td>
   <td data-label="Когорта">
     {{if eq .Item.Cohort "vip_work"}}
@@ -480,7 +624,7 @@
   <td data-label="Действия">
     <div class="table-actions">
       <a class="table-action-link"
-         href="/customers/{{.Item.AccountID}}?min_loss={{.MinLossRub}}"
+         href="{{.CustomerURL}}"
          aria-label="{{if eq .Tab "work"}}Открыть{{else}}Просмотр{{end}} {{derefStr .Item.DisplayName .Item.ExternalID}}">
         {{if eq .Tab "work"}}Открыть{{else}}Просмотр{{end}}
       </a>
@@ -488,17 +632,34 @@
       <span class="table-action-divider" aria-hidden="true"></span>
       <form class="table-action-form" method="post" action="/customers/{{.Item.AccountID}}/actions"
             hx-post="/customers/{{.Item.AccountID}}/actions"
-            hx-target="#queue-row-{{.Item.AccountID}}" hx-swap="outerHTML">
+            hx-target="#queue-row-{{.Item.AccountID}}" hx-swap="outerHTML"
+            hx-disabled-elt="find button[type='submit']">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        {{if or (eq .Item.ActionStatus "contacted") (eq .Item.ActionStatus "skipped")}}
+        <input type="hidden" name="status" value="undone">
+        {{else}}
         <input type="hidden" name="status" value="skipped">
+        {{end}}
         <input type="hidden" name="source" value="queue">
         <input type="hidden" name="tab" value="{{.Tab}}">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
         <input type="hidden" name="filter_status" value="{{.Status}}">
+        {{if .Search}}
+        <input type="hidden" name="q" value="{{.Search}}">
+        {{end}}
+        {{if and .Signal (ne .Signal "all")}}
+        <input type="hidden" name="signal" value="{{.Signal}}">
+        {{end}}
         <input type="hidden" name="sort" value="{{.Sort}}">
+        {{if or (eq .Item.ActionStatus "contacted") (eq .Item.ActionStatus "skipped")}}
+        <button type="submit" class="table-action-btn"
+                aria-label="Отменить {{derefStr .Item.DisplayName .Item.ExternalID}}"
+                data-testid="quick-undo-{{.Item.ExternalID}}">Отменить</button>
+        {{else}}
         <button type="submit" class="table-action-btn"
                 aria-label="Пропустить {{derefStr .Item.DisplayName .Item.ExternalID}}"
                 data-testid="quick-skip-{{.Item.ExternalID}}">Пропустить</button>
+        {{end}}
       </form>
       {{end}}
     </div>

@@ -350,20 +350,54 @@ func TestLoadBillingAccountURLValidation(t *testing.T) {
 		t.Fatalf("BillingAccountURL = %q", cfg.BillingAccountURL)
 	}
 
-	// Reject javascript:, missing placeholder, and missing host.
+	// Reject javascript:, missing placeholder, missing host, userinfo, and placeholder in scheme/host.
 	for _, bad := range []string{
 		"javascript:alert({account_id})",
 		"data:text/html,{account_id}",
 		"https://bill.example.ru/billmgr?func=user.edit",
 		"ftp://bill.example.ru/{account_id}",
 		"https:///only-path/{account_id}",
+		"https://user:pass@bill.example.ru/{account_id}",
+		"https://{account_id}:pass@bill.example.ru/u",
+		"https://{account_id}.example.ru/user",
+		"{account_id}://bill.example.ru/user",
 	} {
 		envBad := map[string]string{
-			"NORISK_ADMIN_PASSWORD":     base["NORISK_ADMIN_PASSWORD"],
+			"NORISK_ADMIN_PASSWORD":      base["NORISK_ADMIN_PASSWORD"],
 			"NORISK_BILLING_ACCOUNT_URL": bad,
 		}
 		if _, err := Load(mapLookup(envBad)); err == nil {
 			t.Errorf("expected error for invalid NORISK_BILLING_ACCOUNT_URL %q, got nil", bad)
 		}
+	}
+}
+
+func TestLoadTimezone(t *testing.T) {
+	cfg, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "secret",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Timezone != DefaultTimezone || cfg.Location == nil || cfg.Location.String() != "Europe/Moscow" {
+		t.Fatalf("default Timezone=%q Location=%v, want Europe/Moscow", cfg.Timezone, cfg.Location)
+	}
+
+	cfgUTC, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "secret",
+		"NORISK_TIMEZONE":       "utc",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error for UTC: %v", err)
+	}
+	if cfgUTC.Timezone != "UTC" || cfgUTC.Location != time.UTC {
+		t.Fatalf("UTC Timezone=%q Location=%v", cfgUTC.Timezone, cfgUTC.Location)
+	}
+
+	if _, err := Load(mapLookup(map[string]string{
+		"NORISK_ADMIN_PASSWORD": "secret",
+		"NORISK_TIMEZONE":       "Invalid/Timezone",
+	})); err == nil {
+		t.Fatal("expected error for invalid NORISK_TIMEZONE")
 	}
 }

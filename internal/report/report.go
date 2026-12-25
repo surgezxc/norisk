@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"time"
 
 	"norisk/internal/domain"
@@ -413,52 +414,110 @@ func loadOverdueSuspendedServicesTx(ctx context.Context, tx *sql.Tx, latestAsOfS
 
 func loadReasonBreakdownTx(ctx context.Context, tx *sql.Tx, minLoss int64, startStr, latestStr string) ([]ReasonStat, error) {
 	rows, err := tx.QueryContext(ctx, `
-		WITH latest_tag AS (
+		WITH latest_action AS (
 			SELECT al.account_id,
+			       al.assignment_id,
+			       al.status,
 			       al.reason_tag,
-			       wa.expected_loss_minor,
-			       ROW_NUMBER() OVER (PARTITION BY al.account_id ORDER BY al.created_at DESC, al.id DESC) AS rn
+			       ROW_NUMBER() OVER (
+			           PARTITION BY al.account_id, al.assignment_id
+			           ORDER BY al.created_at DESC, al.id DESC
+			       ) AS rn
 			FROM action_logs al
 			JOIN work_assignments wa ON wa.id = al.assignment_id
-			WHERE al.reason_tag IS NOT NULL
-			  AND al.status IN ('contacted', 'skipped')
-			  AND wa.cohort IN ('work', 'vip_work')
+			WHERE wa.cohort IN ('work', 'vip_work')
 			  AND wa.expected_loss_minor >= ?
 			  AND wa.window_start_at >= ?
 			  AND wa.window_start_at <= ?
-		),
-		churned_acc AS (
-			SELECT DISTINCT se.account_id
-			FROM service_events se
-			WHERE se.event_type = 'churned'
-			  AND se.detected_at >= ?
-			  AND se.detected_at <= ?
 		)
-		SELECT lt.reason_tag,
-		       COUNT(1) AS total_cnt,
-		       COALESCE(SUM(CASE WHEN ca.account_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS churned_cnt,
-		       COALESCE(SUM(CASE WHEN ca.account_id IS NOT NULL THEN lt.expected_loss_minor ELSE 0 END), 0) AS lost_mrr
-		FROM latest_tag lt
-		LEFT JOIN churned_acc ca ON ca.account_id = lt.account_id
+		SELECT lt.account_id,
+		       lt.assignment_id,
+		       lt.reason_tag,
+		       se.amount_minor,
+		       s.payment_term
+		FROM latest_action lt
+		LEFT JOIN service_events se
+		       ON se.assignment_id = lt.assignment_id
+		      AND se.event_type = 'churned'
+		      AND se.detected_at <= ?
+		LEFT JOIN services s ON s.id = se.service_id
 		WHERE lt.rn = 1
-		GROUP BY lt.reason_tag
-		ORDER BY lost_mrr DESC, total_cnt DESC, lt.reason_tag ASC
-	`, minLoss, startStr, latestStr, startStr, latestStr)
+		  AND lt.status IN ('contacted', 'skipped')
+		  AND lt.reason_tag IS NOT NULL
+	`, minLoss, startStr, latestStr, latestStr)
 	if err != nil {
 		return nil, fmt.Errorf("query reason_tag breakdown: %w", err)
 	}
 	defer rows.Close()
 
-	var out []ReasonStat
+	type assignmentAgg struct {
+		accountID int64
+		tag       string
+		churned   bool
+		lostMRR   int64
+	}
+	byAssignment := make(map[int64]*assignmentAgg)
+
 	for rows.Next() {
-		var rs ReasonStat
-		if err := rows.Scan(&rs.Tag, &rs.CustomersCount, &rs.ChurnedCount, &rs.LostMRRMinor); err != nil {
+		var (
+			accID       int64
+			asgnID      int64
+			tag         string
+			amountMinor sql.NullInt64
+			paymentTerm sql.NullString
+		)
+		if err := rows.Scan(&accID, &asgnID, &tag, &amountMinor, &paymentTerm); err != nil {
 			return nil, fmt.Errorf("scan reason_tag stat: %w", err)
 		}
-		rs.Label = domain.ReasonTagLabelRU(rs.Tag)
-		out = append(out, rs)
+		ag, ok := byAssignment[asgnID]
+		if !ok {
+			ag = &assignmentAgg{accountID: accID, tag: tag}
+			byAssignment[asgnID] = ag
+		}
+		if amountMinor.Valid {
+			ag.churned = true
+			term := domain.PaymentTermMonth
+			if paymentTerm.Valid && paymentTerm.String != "" {
+				term = paymentTerm.String
+			}
+			ag.lostMRR += domain.MonthlyPriceMinor(amountMinor.Int64, term)
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	byTag := make(map[string]*ReasonStat)
+	for _, ag := range byAssignment {
+		rs, ok := byTag[ag.tag]
+		if !ok {
+			rs = &ReasonStat{
+				Tag:   ag.tag,
+				Label: domain.ReasonTagLabelRU(ag.tag),
+			}
+			byTag[ag.tag] = rs
+		}
+		rs.CustomersCount++
+		if ag.churned {
+			rs.ChurnedCount++
+			rs.LostMRRMinor += ag.lostMRR
+		}
+	}
+
+	out := make([]ReasonStat, 0, len(byTag))
+	for _, rs := range byTag {
+		out = append(out, *rs)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LostMRRMinor != out[j].LostMRRMinor {
+			return out[i].LostMRRMinor > out[j].LostMRRMinor
+		}
+		if out[i].CustomersCount != out[j].CustomersCount {
+			return out[i].CustomersCount > out[j].CustomersCount
+		}
+		return out[i].Tag < out[j].Tag
+	})
+	return out, nil
 }
 
 func applyCustomerOutcome(m *CohortMetrics, hasRenewed, hasChurned bool, renewedRevenueMinor int64) {

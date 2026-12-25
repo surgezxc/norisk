@@ -77,10 +77,11 @@ var headerSynonyms = map[string]string{
 	"окончание":     colExpiresAt,
 
 	// status
-	"status":    colStatus,
-	"state":     colStatus,
-	"статус":    colStatus,
-	"состояние": colStatus,
+	"status":        colStatus,
+	"state":         colStatus,
+	"servicestatus": colStatus,
+	"статус":        colStatus,
+	"состояние":     colStatus,
 
 	// email
 	"email":   colEmail,
@@ -99,6 +100,7 @@ var headerSynonyms = map[string]string{
 	"displayname": colDisplayName,
 	"name":        colDisplayName,
 	"clientname":  colDisplayName,
+	"accountname": colDisplayName,
 	"имя":         colDisplayName,
 	"клиент":      colDisplayName,
 	"компания":    colDisplayName,
@@ -112,7 +114,9 @@ var headerSynonyms = map[string]string{
 	"planname":       colPlanName,
 	"tariff":         colPlanName,
 	"product":        colPlanName,
+	"pricelist":      colPlanName,
 	"тариф":          colPlanName,
+	"тарифныйплан":   colPlanName,
 	"услуга":         colPlanName,
 	"названиеуслуги": colPlanName,
 
@@ -134,6 +138,46 @@ var headerSynonyms = map[string]string{
 	"autoprolong":   colAutoProlong,
 	"autorenew":     colAutoProlong,
 	"автопродление": colAutoProlong,
+}
+
+var clientHeaderSynonyms = map[string]string{
+	// account_id
+	"accountid":  colAccountID,
+	"clientid":   colAccountID,
+	"userid":     colAccountID,
+	"id":         colAccountID,
+	"idклиента":  colAccountID,
+	"кодклиента": colAccountID,
+	"клиентid":   colAccountID,
+
+	// display_name
+	"displayname": colDisplayName,
+	"name":        colDisplayName,
+	"clientname":  colDisplayName,
+	"accountname": colDisplayName,
+	"название":    colDisplayName,
+	"фио":         colDisplayName,
+	"имя":         colDisplayName,
+	"клиент":      colDisplayName,
+	"компания":    colDisplayName,
+
+	// email
+	"email":   colEmail,
+	"почта":   colEmail,
+	"элпочта": colEmail,
+
+	// phone
+	"phone":         colPhone,
+	"tel":           colPhone,
+	"telephone":     colPhone,
+	"телефон":       colPhone,
+	"номертелефона": colPhone,
+	"мобтелефон":    colPhone,
+
+	// balance
+	"balance":       colBalance,
+	"баланс":        colBalance,
+	"текущийбаланс": colBalance,
 }
 
 var statusDictionary = map[string]string{
@@ -260,25 +304,18 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		}}}
 	}
 
-	detectedCP1251 := false
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	if !utf8.Valid(raw) {
-		decoded, decErr := charmap.Windows1251.NewDecoder().Bytes(raw)
-		if decErr != nil {
-			return nil, &ValidationError{Errors: []FieldError{{
-				Row:     0,
-				Field:   "file",
-				Code:    "invalid_encoding",
-				Message: "не удалось декодировать файл как UTF-8 или Windows-1251",
-			}}}
-		}
-		raw = decoded
-		detectedCP1251 = true
+	raw, detectedCP1251, err := decodeToUTF8(raw)
+	if err != nil {
+		return nil, &ValidationError{Errors: []FieldError{{
+			Row:     0,
+			Field:   "file",
+			Code:    "invalid_encoding",
+			Message: "не удалось декодировать файл как UTF-8 или Windows-1251",
+		}}}
 	}
 
-	// Normalize CRLF/CR to LF for deterministic line tracking.
-	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-	raw = bytes.ReplaceAll(raw, []byte("\r"), []byte("\n"))
+	// Normalize CRLF/CR to LF in a single pass for deterministic line tracking.
+	raw = normalizeLineEndings(raw)
 
 	delim := detectDelimiter(raw)
 
@@ -322,6 +359,10 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		headerRow, _ = reader.FieldPos(0)
 		break
 	}
+	if len(header) > MaxCSVColumns {
+		addErr(headerRow, "file", "too_many_columns", "число колонок превышает лимит 256")
+		return nil, valErr
+	}
 
 	colIndex := make(map[string]int, len(header))
 	for i, h := range header {
@@ -340,9 +381,10 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 		colIndex[canon] = i
 	}
 
+	recognizedList := formatRecognizedColumns(colIndex)
 	for _, req := range requiredColumns {
 		if _, ok := colIndex[req]; !ok {
-			addErr(headerRow, req, "missing_column", "отсутствует обязательная колонка")
+			addErr(headerRow, req, "missing_column", "отсутствует обязательная колонка (распознаны: "+recognizedList+")")
 		}
 	}
 	if len(valErr.Errors) > 0 {
@@ -353,6 +395,7 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 	seenServices := make(map[string]struct{})
 	accountsByID := make(map[string]*ParsedAccount)
 	servicesByID := make(map[string]ParsedService)
+	totalRecords := 0
 	dataRows := 0
 	skippedOrderRows := 0
 
@@ -377,19 +420,32 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 			}
 			continue
 		}
+		totalRecords++
+		if totalRecords > MaxTotalCSVRecords {
+			rowNum, _ := reader.FieldPos(0)
+			addErr(rowNum, "file", "too_many_rows", "превышен лимит в 150 000 строк файла")
+			break
+		}
 		if isEmptyRecord(rec) {
 			continue
 		}
 
 		rowNum, _ := reader.FieldPos(0)
+		if len(rec) != headerLen {
+			addErr(rowNum, "row", "invalid_column_count", "число колонок в строке не совпадает с заголовком")
+			continue
+		}
+
+		statusRaw := strings.ToLower(trimSpaces(getCell(rec, colStatus)))
+		if _, ignored := ignoredStatusDictionary[statusRaw]; ignored {
+			skippedOrderRows++
+			continue
+		}
+
 		dataRows++
 		if dataRows > MaxCSVRows {
 			addErr(rowNum, "file", "too_many_rows", "превышен лимит в 100 000 строк")
 			break
-		}
-		if len(rec) != headerLen {
-			addErr(rowNum, "row", "invalid_column_count", "число колонок в строке не совпадает с заголовком")
-			continue
 		}
 
 		rowValid := true
@@ -439,11 +495,6 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 			}
 		}
 
-		statusRaw := strings.ToLower(trimSpaces(getCell(rec, colStatus)))
-		if _, ignored := ignoredStatusDictionary[statusRaw]; ignored {
-			skippedOrderRows++
-			continue
-		}
 		status := ""
 		if statusRaw == "" {
 			addErr(rowNum, colStatus, "required", "отсутствует обязательный статус услуги")
@@ -521,14 +572,7 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 
 		paymentTerm := PaymentTermMonth
 		if _, has := colIndex[colPaymentTerm]; has {
-			v := strings.ToLower(trimSpaces(getCell(rec, colPaymentTerm)))
-			if v != "" {
-				if mapped, ok := paymentTermDictionary[v]; ok {
-					paymentTerm = mapped
-				} else {
-					paymentTerm = PaymentTermOther
-				}
-			}
+			paymentTerm = normalizePaymentTerm(getCell(rec, colPaymentTerm))
 		}
 
 		var createdAtPtr *time.Time
@@ -575,19 +619,19 @@ func ParseCSV(r io.Reader, opts CSVParseOptions) (*ParsedSnapshot, error) {
 			}
 			accountsByID[accountID] = acc
 		} else {
-			if !equalStringPtr(acc.Email, emailPtr) {
+			if !mergeOptionalStringPtr(&acc.Email, emailPtr) {
 				addErr(rowNum, colEmail, "account_field_conflict", "значение email различается в строках одного клиента")
 				continue
 			}
-			if !equalStringPtr(acc.Phone, phonePtr) {
+			if !mergeOptionalStringPtr(&acc.Phone, phonePtr) {
 				addErr(rowNum, colPhone, "account_field_conflict", "номер телефона различается в строках одного клиента")
 				continue
 			}
-			if !equalStringPtr(acc.DisplayName, displayNamePtr) {
+			if !mergeOptionalStringPtr(&acc.DisplayName, displayNamePtr) {
 				addErr(rowNum, colDisplayName, "account_field_conflict", "имя клиента различается в строках одного клиента")
 				continue
 			}
-			if !equalInt64Ptr(acc.BalanceMinor, balancePtr) {
+			if !mergeOptionalInt64Ptr(&acc.BalanceMinor, balancePtr) {
 				addErr(rowNum, colBalance, "account_field_conflict", "баланс различается в строках одного клиента")
 				continue
 			}
@@ -649,9 +693,12 @@ func ParseSplitCSV(servicesReader, clientsReader io.Reader, opts CSVParseOptions
 		return nil, err
 	}
 
-	clients, err := parseClientsCSV(clientsReader, opts)
+	clients, clientsCP1251, err := parseClientsCSV(clientsReader, opts)
 	if err != nil {
 		return nil, err
+	}
+	if clientsCP1251 {
+		snap.DetectedCP1251 = true
 	}
 
 	for i := range snap.Accounts {
@@ -683,14 +730,14 @@ type clientMeta struct {
 	BalanceMinor *int64
 }
 
-func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, error) {
+func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, bool, error) {
 	limited := io.LimitReader(r, MaxCSVSizeBytes+1)
 	raw, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(raw) > MaxCSVSizeBytes {
-		return nil, &ValidationError{
+		return nil, false, &ValidationError{
 			Errors: []FieldError{{
 				Row:     0,
 				Field:   "clients_file",
@@ -700,18 +747,16 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 		}
 	}
 
-	raw, err = decodeToUTF8(raw)
+	raw, detectedCP1251, err := decodeToUTF8(raw)
 	if err != nil {
-		return nil, &ValidationError{Errors: []FieldError{{
+		return nil, false, &ValidationError{Errors: []FieldError{{
 			Row:     0,
 			Field:   "clients_file",
 			Code:    "invalid_encoding",
 			Message: "не удалось декодировать файл клиентов как UTF-8 или Windows-1251",
 		}}}
 	}
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
-	raw = bytes.ReplaceAll(raw, []byte("\r"), []byte("\n"))
+	raw = normalizeLineEndings(raw)
 
 	delim := detectDelimiter(raw)
 	reader := csv.NewReader(bytes.NewReader(raw))
@@ -739,11 +784,11 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 		rec, rErr := reader.Read()
 		if errors.Is(rErr, io.EOF) {
 			addErr(0, "clients_file", "empty_file", "файл клиентов CSV не содержит заголовка")
-			return nil, valErr
+			return nil, detectedCP1251, valErr
 		}
 		if rErr != nil {
 			addErr(csvErrLine(rErr), "clients_file", "csv_syntax_error", "синтаксическая ошибка CSV в файле клиентов")
-			return nil, valErr
+			return nil, detectedCP1251, valErr
 		}
 		if isEmptyRecord(rec) {
 			continue
@@ -752,6 +797,10 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 		headerRow, _ = reader.FieldPos(0)
 		break
 	}
+	if len(header) > MaxCSVColumns {
+		addErr(headerRow, "clients_file", "too_many_columns", "число колонок превышает лимит 256")
+		return nil, detectedCP1251, valErr
+	}
 
 	colIndex := make(map[string]int, len(header))
 	for i, h := range header {
@@ -759,7 +808,7 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 		if norm == "" {
 			continue
 		}
-		canon, ok := headerSynonyms[norm]
+		canon, ok := clientHeaderSynonyms[norm]
 		if !ok {
 			continue
 		}
@@ -770,8 +819,9 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 		colIndex[canon] = i
 	}
 	if _, ok := colIndex[colAccountID]; !ok {
-		addErr(headerRow, colAccountID, "missing_column", "в файле клиентов отсутствует обязательная колонка account_id")
-		return nil, valErr
+		recognizedList := formatRecognizedColumns(colIndex)
+		addErr(headerRow, colAccountID, "missing_column", "в файле клиентов отсутствует обязательная колонка account_id (распознаны: "+recognizedList+")")
+		return nil, detectedCP1251, valErr
 	}
 
 	getCell := func(rec []string, col string) string {
@@ -784,6 +834,7 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 
 	out := make(map[string]clientMeta)
 	headerLen := len(header)
+	totalRecords := 0
 	dataRows := 0
 	for {
 		rec, rErr := reader.Read()
@@ -796,6 +847,12 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 				break
 			}
 			continue
+		}
+		totalRecords++
+		if totalRecords > MaxTotalCSVRecords {
+			rowNum, _ := reader.FieldPos(0)
+			addErr(rowNum, "clients_file", "too_many_rows", "превышен лимит в 150 000 строк файла")
+			break
 		}
 		if isEmptyRecord(rec) {
 			continue
@@ -885,31 +942,32 @@ func parseClientsCSV(r io.Reader, opts CSVParseOptions) (map[string]clientMeta, 
 			BalanceMinor: balancePtr,
 		}
 		if prev, exists := out[accountID]; exists {
-			if !equalStringPtr(prev.Email, cm.Email) {
+			if !mergeOptionalStringPtr(&prev.Email, cm.Email) {
 				addErr(rowNum, colEmail, "account_field_conflict", "значение email различается в файле клиентов")
 				continue
 			}
-			if !equalStringPtr(prev.Phone, cm.Phone) {
+			if !mergeOptionalStringPtr(&prev.Phone, cm.Phone) {
 				addErr(rowNum, colPhone, "account_field_conflict", "номер телефона различается в файле клиентов")
 				continue
 			}
-			if !equalStringPtr(prev.DisplayName, cm.DisplayName) {
+			if !mergeOptionalStringPtr(&prev.DisplayName, cm.DisplayName) {
 				addErr(rowNum, colDisplayName, "account_field_conflict", "имя клиента различается в файле клиентов")
 				continue
 			}
-			if !equalInt64Ptr(prev.BalanceMinor, cm.BalanceMinor) {
+			if !mergeOptionalInt64Ptr(&prev.BalanceMinor, cm.BalanceMinor) {
 				addErr(rowNum, colBalance, "account_field_conflict", "баланс различается в файле клиентов")
 				continue
 			}
+			out[accountID] = prev
 		} else {
 			out[accountID] = cm
 		}
 	}
 
 	if len(valErr.Errors) > 0 {
-		return nil, valErr
+		return nil, detectedCP1251, valErr
 	}
-	return out, nil
+	return out, detectedCP1251, nil
 }
 
 // ParseMinorUnits parses a monetary string into exact integer minor units without floating-point math.
@@ -922,7 +980,7 @@ func ParseMinorUnits(raw string, unit PriceUnit, allowNegative bool) (int64, err
 }
 
 func parseMoneyField(raw string, unit PriceUnit, allowNegative bool, required bool) (int64, string, string) {
-	cleaned := stripCurrencyAffixes(stripNumberSpaces(raw))
+	cleaned := stripNumberSpaces(raw)
 	if cleaned == "" {
 		if required {
 			return 0, "required", "отсутствует обязательное числовое значение"
@@ -938,6 +996,7 @@ func parseMoneyField(raw string, unit PriceUnit, allowNegative bool, required bo
 	case '+':
 		cleaned = cleaned[1:]
 	}
+	cleaned = stripCurrencyAffixes(cleaned)
 	if cleaned == "" {
 		return 0, "invalid_number", "некорректное числовое значение"
 	}
@@ -1141,53 +1200,139 @@ func csvErrLine(err error) int {
 	return 0
 }
 
-func equalStringPtr(a, b *string) bool {
-	if a == nil && b == nil {
+func mergeOptionalStringPtr(dst **string, src *string) bool {
+	if src == nil {
 		return true
 	}
-	if a == nil || b == nil {
-		return false
+	if *dst == nil {
+		*dst = src
+		return true
 	}
-	return *a == *b
+	return **dst == *src
 }
 
-func equalInt64Ptr(a, b *int64) bool {
-	if a == nil && b == nil {
+func mergeOptionalInt64Ptr(dst **int64, src *int64) bool {
+	if src == nil {
 		return true
 	}
-	if a == nil || b == nil {
-		return false
+	if *dst == nil {
+		*dst = src
+		return true
 	}
-	return *a == *b
+	return **dst == *src
+}
+
+func normalizePaymentTerm(raw string) string {
+	v := strings.ToLower(trimSpaces(raw))
+	if v == "" {
+		return PaymentTermMonth
+	}
+	v = strings.Join(strings.Fields(strings.ReplaceAll(v, "\u00A0", " ")), " ")
+	if mapped, ok := paymentTermDictionary[v]; ok {
+		return mapped
+	}
+	switch v {
+	case "1 месяц", "месячный", "ежемесячно", "30 дней":
+		return PaymentTermMonth
+	case "3 месяца", "ежеквартально":
+		return PaymentTermQuarter
+	case "6 месяцев":
+		return PaymentTermHalfYear
+	case "12 месяцев", "1 год", "ежегодно", "раз в год":
+		return PaymentTermYear
+	case "7 дней", "1 неделя":
+		return PaymentTermWeek
+	case "1 день", "ежедневно":
+		return PaymentTermDay
+	case "1 час", "почасовой":
+		return PaymentTermHour
+	default:
+		return PaymentTermOther
+	}
+}
+
+func formatRecognizedColumns(colIndex map[string]int) string {
+	if len(colIndex) == 0 {
+		return "нет"
+	}
+	recognized := make([]string, 0, len(colIndex))
+	for k := range colIndex {
+		recognized = append(recognized, k)
+	}
+	sort.Strings(recognized)
+	return strings.Join(recognized, ", ")
+}
+
+func normalizeLineEndings(raw []byte) []byte {
+	if bytes.IndexByte(raw, '\r') < 0 {
+		return raw
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '\r' {
+			if i+1 < len(raw) && raw[i+1] == '\n' {
+				i++
+			}
+			out = append(out, '\n')
+		} else {
+			out = append(out, raw[i])
+		}
+	}
+	return out
 }
 
 var currencyAffixes = []string{
 	"руб.", "руб", "rub", "rur", "usd", "eur", "₽", "$", "€",
 }
 
-func decodeToUTF8(raw []byte) ([]byte, error) {
+func decodeToUTF8(raw []byte) ([]byte, bool, error) {
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if utf8.Valid(raw) {
-		return raw, nil
+		return raw, false, nil
 	}
-	return charmap.Windows1251.NewDecoder().Bytes(raw)
+	decoded, err := charmap.Windows1251.NewDecoder().Bytes(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	return decoded, true, nil
 }
 
 func stripCurrencyAffixes(s string) string {
-	lower := strings.ToLower(s)
 	for _, af := range currencyAffixes {
-		if strings.HasSuffix(lower, af) {
-			s = s[:len(s)-len(af)]
-			lower = strings.ToLower(s)
+		if trimmed, ok := trimSuffixCaseFold(s, af); ok {
+			s = trimmed
 			break
 		}
 	}
 	for _, af := range currencyAffixes {
-		if strings.HasPrefix(lower, af) {
-			s = s[len(af):]
-			lower = strings.ToLower(s)
+		if trimmed, ok := trimPrefixCaseFold(s, af); ok {
+			s = trimmed
 			break
 		}
 	}
 	return s
+}
+
+func trimSuffixCaseFold(s, suffix string) (string, bool) {
+	suffixRunes := utf8.RuneCountInString(suffix)
+	runes := []rune(s)
+	if len(runes) < suffixRunes {
+		return s, false
+	}
+	if strings.EqualFold(string(runes[len(runes)-suffixRunes:]), suffix) {
+		return string(runes[:len(runes)-suffixRunes]), true
+	}
+	return s, false
+}
+
+func trimPrefixCaseFold(s, prefix string) (string, bool) {
+	prefixRunes := utf8.RuneCountInString(prefix)
+	runes := []rune(s)
+	if len(runes) < prefixRunes {
+		return s, false
+	}
+	if strings.EqualFold(string(runes[:prefixRunes]), prefix) {
+		return string(runes[prefixRunes:]), true
+	}
+	return s, false
 }

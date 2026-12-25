@@ -36,14 +36,15 @@
     <div class="help-disclosure-body">
       <div class="help-grid">
         <div>
-          <h3>Методика расчёта</h3>
+          <h2>Методика расчёта</h2>
           <ul class="help-list">
             <li><strong>Вся рабочая группа</strong> — считаем по всем клиентам рабочей группы целиком (включая клиентов без контакта или пропущенных), а не только по тем, с кем успели связаться. Это защищает от завышенного результата.</li>
             <li><strong>С исходом</strong> — клиенты, по которым за окно зафиксировано продление, уход или смешанный результат.</li>
+            <li><strong>Сумма продлённых счетов</strong> — фактическая сумма платежей по продлённым услугам за период; <strong>факт. потери в месяц</strong> — нормализованная к месяцу выручка по ушедшим услугам.</li>
           </ul>
         </div>
         <div>
-          <h3>Статусы клиентов и услуг</h3>
+          <h2>Статусы клиентов и услуг</h2>
           <ul class="help-list">
             <li><strong>Смешанные</strong> — клиент продлил одни услуги, но не продлил или отключил другие за то же окно.</li>
             <li><strong>Просроченные приостановленные</strong> — клиенты с приостановленными услугами, срок оплаты которых уже истёк; учитываются отдельно как незакрытый риск.</li>
@@ -86,6 +87,7 @@
 
         <form class="inline-form" method="get" action="/report"
               hx-get="/report" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true"
+              hx-disabled-elt="find button[type='submit']"
               data-testid="report-filter-form">
           <input type="hidden" name="window" value="{{.WindowDays}}">
           <div class="field field-compact">
@@ -202,7 +204,7 @@
     </div>
 
     <div class="ant-stat-card">
-      <span class="ant-stat-title">Сумма продлений</span>
+      <span class="ant-stat-title">Сумма продлённых счетов</span>
       <span class="ant-stat-value">
         {{formatMoney .Report.Work.RenewedRevenueMinor "RUB"}}
       </span>
@@ -292,7 +294,7 @@
             <th scope="col" class="num">Смешанные</th>
             <th scope="col" class="num">Продлили / с исходом</th>
             <th scope="col" class="num">Продлили / назначено</th>
-            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Сумма продлённых счетов</th>
             <th scope="col" class="num">Приостановлены</th>
           </tr>
         </thead>
@@ -345,7 +347,7 @@
             <th scope="col" class="num">Смешанные</th>
             <th scope="col" class="num">Продлили / с исходом</th>
             <th scope="col" class="num">Продлили / назначено</th>
-            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Сумма продлённых счетов</th>
             <th scope="col" class="num">Приостановлены</th>
           </tr>
         </thead>
@@ -410,7 +412,7 @@
             <th scope="col" class="num">Смешанные</th>
             <th scope="col" class="num">Продлили / с исходом</th>
             <th scope="col" class="num">Продлили / назначено</th>
-            <th scope="col" class="num">Сумма продлений</th>
+            <th scope="col" class="num">Сумма продлённых счетов</th>
             <th scope="col" class="num">Приостановлены</th>
           </tr>
         </thead>
@@ -444,7 +446,7 @@
             <th scope="col">Причина</th>
             <th scope="col" class="num">Клиентов</th>
             <th scope="col" class="num">Ушли</th>
-            <th scope="col" class="num">Потери MRR</th>
+            <th scope="col" class="num">Факт. потери в месяц</th>
           </tr>
         </thead>
         <tbody>

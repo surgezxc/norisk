@@ -57,10 +57,10 @@ var builtinPresets = map[ScoringPreset]ScoringWeights{
 		AutoOffShare:   0.05,
 	},
 	PresetStatus: {
-		ExpiryPressure: 0.28,
-		FundsGap:       0.17,
-		StatusPressure: 0.33,
-		AutorenewOff:   0.12,
+		ExpiryPressure: 0.34,
+		FundsGap:       0.20,
+		StatusPressure: 0.23,
+		AutorenewOff:   0.13,
 		ServiceTenure:  0.05,
 		AutoOffShare:   0.05,
 	},
@@ -180,25 +180,6 @@ type factorSample struct {
 	message string
 }
 
-func totalModelWeight(weights ScoringWeights, includeAutoOffShare bool) float64 {
-	total := 0.0
-	for _, w := range []float64{
-		weights.ExpiryPressure,
-		weights.FundsGap,
-		weights.StatusPressure,
-		weights.AutorenewOff,
-		weights.ServiceTenure,
-	} {
-		if w > 0 {
-			total += w
-		}
-	}
-	if includeAutoOffShare && weights.AutoOffShare > 0 {
-		total += weights.AutoOffShare
-	}
-	return total
-}
-
 func scoreServiceCore(
 	svc ParsedService,
 	balanceMinor *int64,
@@ -262,14 +243,18 @@ func scoreServiceCore(
 				Message: expMsg,
 			})
 		}
-		if statusVal > 0 && statusMsg != "" {
-			stPts := int(math.Round(weights.StatusPressure * statusVal * 100.0))
-			if stPts > 0 {
-				res.Factors = append(res.Factors, RiskFactor{
-					Code:    "status",
-					Points:  stPts,
-					Message: statusMsg,
-				})
+		if statusVal > 0 {
+			stContrib := weights.StatusPressure * statusVal
+			rawScore += stContrib
+			if statusMsg != "" {
+				stPts := int(math.Round(stContrib * 100.0))
+				if stPts > 0 {
+					res.Factors = append(res.Factors, RiskFactor{
+						Code:    "status",
+						Points:  stPts,
+						Message: statusMsg,
+					})
+				}
 			}
 		}
 		if svc.CreatedAt != nil {
@@ -364,15 +349,20 @@ func scoreServiceCore(
 			})
 		}
 
-		// When auto_off_share is absent (single-service account), exclude its weight from the denominator
-		// so single-service customers are not penalized compared to multi-service ones.
-		totalWeight := totalModelWeight(weights, includeAutoOff)
-		if totalWeight > 0 {
+		// Use only actually present factors as the denominator so missing optional fields
+		// (balance, auto_prolong, created_at, auto_off_share) do not dilute the score.
+		availableWeight := 0.0
+		for _, s := range samples {
+			if s.weight > 0 {
+				availableWeight += s.weight
+			}
+		}
+		if availableWeight > 0 {
 			for _, s := range samples {
 				if s.weight <= 0 || s.value <= 0 {
 					continue
 				}
-				contrib := (s.weight / totalWeight) * s.value
+				contrib := (s.weight / availableWeight) * s.value
 				rawScore += contrib
 				pts := int(math.Round(contrib * 100.0))
 				if pts > 0 && s.message != "" {

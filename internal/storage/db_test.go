@@ -55,13 +55,13 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("PRAGMA secure_delete = %d, want 1", secureDelete)
 	}
 
-	// Verify user_version=2 per docs/schema.sql.
+	// Verify user_version=3 per docs/schema.sql.
 	var userVersion int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 2 {
-		t.Fatalf("PRAGMA user_version = %d, want 2", userVersion)
+	if userVersion != 3 {
+		t.Fatalf("PRAGMA user_version = %d, want 3", userVersion)
 	}
 
 	// Verify all domain/meta tables + schema_migrations exist.
@@ -130,11 +130,11 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("second Migrate() call failed: %v", err)
 	}
 	var migCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 2").Scan(&migCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 3").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migCount != 1 {
-		t.Fatalf("schema_migrations count for version 2 = %d, want 1", migCount)
+		t.Fatalf("schema_migrations count for version 3 = %d, want 1", migCount)
 	}
 
 	// Close and re-open existing file DB to confirm persistence and idempotency.
@@ -518,8 +518,38 @@ func TestMigrateV1ToV2PreservesDataAndBackfillsStickyCohorts(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 2 {
-		t.Fatalf("user_version = %d, want 2", userVersion)
+	if userVersion != 3 {
+		t.Fatalf("user_version = %d, want 3", userVersion)
+	}
+
+	// Verify v3 columns & indexes were created during v1 -> v2 -> v3 upgrade.
+	for _, colCheck := range []struct {
+		table  string
+		column string
+	}{
+		{"accounts", "top_factors_json"},
+		{"services", "service_score"},
+		{"services", "expected_loss_minor"},
+		{"services", "factors_json"},
+	} {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatalf("begin read tx: %v", err)
+		}
+		exists, err := columnExistsTx(ctx, tx, colCheck.table, colCheck.column)
+		_ = tx.Rollback()
+		if err != nil || !exists {
+			t.Fatalf("expected %s.%s after v1->v2->v3 migration (exists=%v, err=%v)", colCheck.table, colCheck.column, exists, err)
+		}
+	}
+	for _, idxName := range []string{
+		"ix_action_logs_account_time",
+		"ix_work_assignments_window_cohort",
+	} {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idxName).Scan(&name); err != nil {
+			t.Fatalf("expected index %q after v1->v2->v3 migration: %v", idxName, err)
+		}
 	}
 
 	// Verify sticky cohorts were backfilled.
@@ -550,5 +580,164 @@ func TestMigrateV1ToV2PreservesDataAndBackfillsStickyCohorts(t *testing.T) {
 	}
 	if limitedMode != 0 {
 		t.Fatalf("limited_data_mode = %d, want 0", limitedMode)
+	}
+}
+
+func TestMigrateV2ToV3IdempotentWithPreexistingColumns(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v2.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open raw v2 db: %v", err)
+	}
+	v2DDL := `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE score_runs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source TEXT NOT NULL,
+			as_of TEXT NOT NULL,
+			status TEXT NOT NULL,
+			accounts_total INTEGER NOT NULL DEFAULT 0,
+			scored_count INTEGER NOT NULL DEFAULT 0,
+			no_score_count INTEGER NOT NULL DEFAULT 0,
+			note TEXT NOT NULL DEFAULT '',
+			limited_data_mode INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE accounts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			external_id TEXT NOT NULL UNIQUE,
+			display_name TEXT,
+			email TEXT,
+			phone TEXT,
+			balance_minor INTEGER,
+			currency TEXT NOT NULL DEFAULT 'RUB',
+			score_status TEXT NOT NULL DEFAULT 'no_score',
+			risk_score INTEGER,
+			expected_loss_minor INTEGER,
+			nearest_payment_minor INTEGER,
+			risk_reason TEXT NOT NULL DEFAULT '',
+			last_run_id INTEGER NOT NULL REFERENCES score_runs(id),
+			updated_at TEXT NOT NULL,
+			erased_at TEXT
+		);
+		CREATE TABLE services (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			external_id TEXT NOT NULL UNIQUE,
+			plan_name TEXT NOT NULL DEFAULT '',
+			price_minor INTEGER NOT NULL,
+			payment_term TEXT NOT NULL DEFAULT 'month',
+			status TEXT NOT NULL,
+			created_at TEXT,
+			expires_at TEXT NOT NULL,
+			auto_prolong INTEGER,
+			last_run_id INTEGER NOT NULL REFERENCES score_runs(id)
+		);
+		CREATE TABLE work_assignments (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			assigned_run_id INTEGER NOT NULL REFERENCES score_runs(id),
+			cohort TEXT NOT NULL,
+			loss_bucket TEXT NOT NULL,
+			window_start_at TEXT NOT NULL,
+			window_end_at TEXT NOT NULL,
+			initial_score INTEGER NOT NULL,
+			expected_loss_minor INTEGER NOT NULL,
+			is_active INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE TABLE action_logs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			assignment_id INTEGER NOT NULL REFERENCES work_assignments(id) ON DELETE CASCADE,
+			operator_id TEXT NOT NULL,
+			status TEXT NOT NULL,
+			score_at_action INTEGER NOT NULL,
+			note TEXT,
+			reason_tag TEXT,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE service_events (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+			score_run_id INTEGER NOT NULL REFERENCES score_runs(id),
+			assignment_id INTEGER REFERENCES work_assignments(id) ON DELETE SET NULL,
+			event_type TEXT NOT NULL,
+			cohort TEXT NOT NULL,
+			contact_status TEXT NOT NULL,
+			amount_minor INTEGER NOT NULL,
+			prev_expires_at TEXT NOT NULL,
+			new_expires_at TEXT,
+			detected_at TEXT NOT NULL
+		);
+		CREATE TABLE account_cohorts (
+			account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+			cohort TEXT NOT NULL,
+			assigned_at TEXT NOT NULL
+		);
+		-- Pre-create one column to prove idempotency.
+		ALTER TABLE services ADD COLUMN service_score INTEGER;
+		INSERT INTO schema_migrations (version, applied_at) VALUES (2, '2026-12-01T00:00:00Z');
+		INSERT INTO score_runs (source, as_of, status, accounts_total, scored_count, no_score_count, note, created_at)
+			VALUES ('csv', '2026-12-01T00:00:00Z', 'completed', 1, 1, 0, '', '2026-12-01T00:00:00Z');
+		INSERT INTO accounts (external_id, score_status, risk_score, expected_loss_minor, last_run_id, updated_at)
+			VALUES ('acc_v2', 'scored', 75, 100000, 1, '2026-12-01T00:00:00Z');
+		PRAGMA user_version = 2;
+	`
+	if _, err := rawDB.ExecContext(ctx, v2DDL); err != nil {
+		t.Fatalf("seed v2 db: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close v2 db: %v", err)
+	}
+
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(v2 db) failed: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var uv int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 3 {
+		t.Fatalf("user_version = %d (err=%v), want 3", uv, err)
+	}
+	// Repeat Migrate idempotently.
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("repeat Migrate failed: %v", err)
+	}
+	var ext string
+	if err := db.QueryRowContext(ctx, `SELECT external_id FROM accounts WHERE external_id = 'acc_v2'`).Scan(&ext); err != nil {
+		t.Fatalf("v2 account missing after migration: %v", err)
+	}
+	for _, idxName := range []string{
+		"ix_service_events_assignment_type",
+		"ix_action_logs_account_time",
+		"ix_work_assignments_window_cohort",
+	} {
+		var name string
+		if err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name=?`, idxName).Scan(&name); err != nil {
+			t.Fatalf("expected index %q after v2->v3 migration: %v", idxName, err)
+		}
+	}
+	for _, colCheck := range []struct {
+		table  string
+		column string
+	}{
+		{"accounts", "top_factors_json"},
+		{"services", "service_score"},
+		{"services", "expected_loss_minor"},
+		{"services", "factors_json"},
+	} {
+		tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatalf("begin read tx: %v", err)
+		}
+		exists, err := columnExistsTx(ctx, tx, colCheck.table, colCheck.column)
+		_ = tx.Rollback()
+		if err != nil || !exists {
+			t.Fatalf("expected %s.%s after v2->v3 migration (exists=%v, err=%v)", colCheck.table, colCheck.column, exists, err)
+		}
 	}
 }

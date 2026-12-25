@@ -16,7 +16,7 @@
 
 1. Локально перед отправкой изменений проверить сборку и тесты:
    ```bash
-   go vet ./... && go test -count=1 ./... && npx playwright test
+   go vet ./... && go test -count=1 -race ./... && npx playwright test
    ```
 2. Отправить изменения в основную ветку (`git push origin main` с подтверждением человека) — в Amvera запускается автосборка из `Dockerfile`.
 3. **Нюанс тарифа при сборке Go 1.26:** компиляция Go-проекта с `modernc.org/sqlite` требует больше памяти, чем доступно на минимальном тарифе. Сборку выполнять на тарифе **«Начальный Плюс» (1 ГБ ОЗУ)**, а после успешного деплоя переключить рантайм на тариф **«Начальный» (500 МБ ОЗУ)**.
@@ -41,6 +41,9 @@
 | `NORISK_TRUSTED_ORIGINS` | `https://noriskapp.ru` | Разрешённый `Origin` для CSRF и базовый URL для `og:url` / `og:image` |
 | `NORISK_TRUSTED_PROXIES` | `127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Доверенные подсети прокси Amvera для корректного per-IP rate-limit через `X-Forwarded-For` / `X-Real-IP` |
 | `NORISK_DEMO_DESTRUCTIVE_COOLDOWN` | `60s` | Глобальный интервал на смену режима / перезагрузку / сброс демо и обезличивание |
+| `NORISK_SCORING_PRESET` | `balanced` | Пресет весов скоринга v2 (`balanced`, `money`, `urgency`, `status`) |
+| `NORISK_TIMEZONE` | `Europe/Moscow` | Часовой пояс IANA для отображения дат и срезов в интерфейсе |
+| `NORISK_BILLING_ACCOUNT_URL` | *(опционально)* | `http(s)`-шаблон ссылки на клиента в биллинге с `{account_id}` (без userinfo) |
 | `NORISK_OPERATOR_NAME` | *задаётся в панели Amvera* | ФИО или наименование оператора для `/privacy`, `/terms`, `/contacts-requisites` |
 | `NORISK_OPERATOR_STATUS` | *задаётся в панели Amvera* | Правовой статус оператора (например, `Самозанятый (плательщик НПД)`) |
 | `NORISK_OPERATOR_INN` | *задаётся в панели Amvera* | ИНН оператора |
@@ -73,6 +76,7 @@
    - **`A`-запись** для `@` (`noriskapp.ru`) → IPv4-адрес балансировщика Amvera;
    - **`TXT`-запись** для `_amvera` → проверочное значение из панели Amvera.
 3. После обновления DNS Amvera автоматически выпускает и продлевает TLS-сертификат Let's Encrypt. Проверить через `curl -fsSI https://noriskapp.ru/healthz`.
+4. **Редирект `www.noriskapp.ru` → `noriskapp.ru` и HSTS:** на уровне балансировщика/reverse proxy (или отдельного редирект-блока Caddy/Timeweb) настраивается `301` с `https://www.noriskapp.ru/*` на `https://noriskapp.ru$request_uri` и заголовок `Strict-Transport-Security: max-age=31536000; includeSubDomains` (пример — в `deploy/Caddyfile.example`).
 
 ---
 

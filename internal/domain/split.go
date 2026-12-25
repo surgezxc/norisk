@@ -1,8 +1,8 @@
 package domain
 
 import (
+	"bytes"
 	"crypto/sha256"
-	"encoding/hex"
 	"sort"
 )
 
@@ -42,9 +42,13 @@ type SplitAssignment struct {
 	ExpectedLossMinor int64
 }
 
-func splitHashKey(salt, externalID string) string {
-	sum := sha256.Sum256([]byte(salt + ":" + externalID))
-	return hex.EncodeToString(sum[:])
+func splitHashKey(salt, externalID string) [32]byte {
+	return sha256.Sum256([]byte(salt + ":" + externalID))
+}
+
+type hashedSplitCandidate struct {
+	candidate SplitCandidate
+	key       [32]byte
 }
 
 // AssignCohorts deterministically assigns work/control/vip_work cohorts using SHA-256 ordering
@@ -64,7 +68,7 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 		salt = DefaultSplitSalt
 	}
 
-	eligible := make([]SplitCandidate, 0, len(candidates))
+	hashed := make([]hashedSplitCandidate, 0, len(candidates))
 	for _, c := range candidates {
 		if c.Erased || c.HasActiveAssignment || c.RiskScore == nil || *c.RiskScore < HighRiskThreshold {
 			continue
@@ -72,16 +76,17 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 		if c.ExpectedLossMinor < opts.MinLossMinor {
 			continue
 		}
-		eligible = append(eligible, c)
+		hashed = append(hashed, hashedSplitCandidate{
+			candidate: c,
+			key:       splitHashKey(salt, c.ExternalID),
+		})
 	}
 
-	sort.Slice(eligible, func(i, j int) bool {
-		hi := splitHashKey(salt, eligible[i].ExternalID)
-		hj := splitHashKey(salt, eligible[j].ExternalID)
-		if hi != hj {
-			return hi < hj
+	sort.Slice(hashed, func(i, j int) bool {
+		if cmp := bytes.Compare(hashed[i].key[:], hashed[j].key[:]); cmp != 0 {
+			return cmp < 0
 		}
-		return eligible[i].ExternalID < eligible[j].ExternalID
+		return hashed[i].candidate.ExternalID < hashed[j].candidate.ExternalID
 	})
 
 	counts := make(map[string]BucketCounts, len(existing)+4)
@@ -89,8 +94,9 @@ func AssignCohorts(candidates []SplitCandidate, existing map[string]BucketCounts
 		counts[k] = v
 	}
 
-	out := make([]SplitAssignment, 0, len(eligible))
-	for _, c := range eligible {
+	out := make([]SplitAssignment, 0, len(hashed))
+	for _, h := range hashed {
+		c := h.candidate
 		bucket := c.LossBucket
 		if bucket == "" || bucket == LossBucketNone {
 			bucket = LossBucketForLoss(c.ExpectedLossMinor)

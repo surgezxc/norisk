@@ -1014,3 +1014,130 @@ func TestQueue_HidesRenewedFromPending_AndEraseClearsPhonePreservesReasonTag(t *
 		t.Fatalf("expected anonymized reason_tag preserved, got %+v", reasonTag)
 	}
 }
+
+func TestCohort_Wave1_Search_Signal_PageClamp_Hydration_Sidebar_Export_Erase(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{
+		ControlPercent: 0,
+		VIPLossMinor:   1_000_000,
+		WindowDays:     30,
+	}, nil)
+	t.Cleanup(imp.Close)
+	svc := cohort.NewService(db)
+
+	snap1 := strings.Join([]string{
+		"account_id,service_id,display_name,email,phone,balance,price,status,expires_at,auto_prolong",
+		"acc_yo,srv_yo,ООО Ёжик Хост,yo@example.test,+79991112233,0,5000,active,2026-12-03,1",
+		"acc_susp,srv_susp,ЗАО Спец%Сервис,susp@example.test,+79990001122,0,3000,suspended,2026-12-10,0",
+		"acc_vip,srv_vip,ПАО Гигант,vip@example.test,+79995556677,0,30000,active,2026-12-03,0",
+		"acc_low,srv_low,ИП Тихий,low@example.test,+79994443322,5000,1000,active,2026-12-25,1",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap1),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap1: %v", err)
+	}
+
+	// Snap2 turns off auto_prolong on acc_yo -> dynamic factor auto_prolong_turned_off must persist & hydrate!
+	snap2 := strings.Join([]string{
+		"account_id,service_id,display_name,email,phone,balance,price,status,expires_at,auto_prolong",
+		"acc_yo,srv_yo,ООО Ёжик Хост,yo@example.test,+79991112233,0,5000,active,2026-12-03,0",
+		"acc_susp,srv_susp,ЗАО Спец%Сервис,susp@example.test,+79990001122,0,3000,suspended,2026-12-10,0",
+		"acc_vip,srv_vip,ПАО Гигант,vip@example.test,+79995556677,0,30000,active,2026-12-03,0",
+		"acc_low,srv_low,ИП Тихий,low@example.test,+79994443322,5000,1000,active,2026-12-25,1",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap2),
+		AsOf:   time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap2: %v", err)
+	}
+
+	// 1. Hydrated GetCustomerDetail preserves auto_prolong_turned_off factor from DB.
+	yoID := lookupAccountID(t, db, "acc_yo")
+	detail, err := svc.GetCustomerDetail(ctx, yoID, 0)
+	if err != nil {
+		t.Fatalf("GetCustomerDetail(acc_yo): %v", err)
+	}
+	foundAutoOff := false
+	for _, f := range detail.Services[0].Factors {
+		if f.Code == "auto_prolong_turned_off" {
+			foundAutoOff = true
+			break
+		}
+	}
+	if !foundAutoOff {
+		t.Fatalf("expected hydrated auto_prolong_turned_off factor from DB, got %+v", detail.Services[0].Factors)
+	}
+
+	// Fallback when service_score IS NULL (legacy v2 row).
+	if _, err := db.ExecContext(ctx, `UPDATE services SET service_score = NULL WHERE account_id = ?`, yoID); err != nil {
+		t.Fatalf("clear service_score for fallback test: %v", err)
+	}
+	detailFallback, err := svc.GetCustomerDetail(ctx, yoID, 0)
+	if err != nil || detailFallback.Services[0].ServiceScore == 0 {
+		t.Fatalf("expected fallback scoring when service_score is NULL, got err=%v detail=%+v", err, detailFallback)
+	}
+
+	// 2. Cyrillic + ё/е case-insensitive search and LIKE escaping ('%').
+	qYo, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Search: "ежик"})
+	if err != nil || qYo.TotalCount != 1 || qYo.Items[0].ExternalID != "acc_yo" {
+		t.Fatalf("cyrillic yo search failed: err=%v res=%+v", err, qYo)
+	}
+	qEsc, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Search: "спец%сервис"})
+	if err != nil || qEsc.TotalCount != 1 || qEsc.Items[0].ExternalID != "acc_susp" {
+		t.Fatalf("escaped LIKE search failed: err=%v res=%+v", err, qEsc)
+	}
+
+	// 3. Signal filters: suspended, expiring_3d, vip.
+	qSusp, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Signal: cohort.SignalSuspended})
+	if err != nil || qSusp.TotalCount != 1 || qSusp.Items[0].ExternalID != "acc_susp" || !qSusp.Items[0].HasSuspended {
+		t.Fatalf("signal=suspended failed: err=%v res=%+v", err, qSusp)
+	}
+	qExp3d, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Signal: cohort.SignalExpiring3D})
+	if err != nil || qExp3d.TotalCount != 2 {
+		t.Fatalf("signal=expiring_3d expected 2 (acc_yo, acc_vip), got err=%v res=%+v", err, qExp3d)
+	}
+	qVIP, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Signal: cohort.SignalVIP})
+	if err != nil || qVIP.TotalCount != 1 || qVIP.Items[0].ExternalID != "acc_vip" {
+		t.Fatalf("signal=vip failed: err=%v res=%+v", err, qVIP)
+	}
+
+	// 4. LowRisk includes nearest_payment_minor and NearestExpiresAt.
+	qLow, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabLowRisk})
+	if err != nil || len(qLow.Items) != 1 || qLow.Items[0].NearestPaymentMinor == nil || *qLow.Items[0].NearestPaymentMinor != 100_000 || qLow.Items[0].NearestExpiresAt == nil {
+		t.Fatalf("low_risk NearestPaymentMinor/NearestExpiresAt missing: err=%v res=%+v", err, qLow)
+	}
+
+	// 5. Huge page number clamped safely to TotalPages without overflow.
+	qHugePage, err := svc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1_000_000_000, PageSize: 50})
+	if err != nil || qHugePage.Page != 1 || len(qHugePage.Items) != 3 {
+		t.Fatalf("huge page clamp failed: err=%v page=%d len=%d", err, qHugePage.Page, len(qHugePage.Items))
+	}
+
+	// 6. LoadSidebarSummary, ListQueueAllForExport, FindNextPendingAccountIDWithSort.
+	side, err := svc.LoadSidebarSummary(ctx, 0)
+	if err != nil || !side.HasRuns || side.WorkTotal != 3 || side.WorkPending != 3 || side.AccountsTotal != 4 {
+		t.Fatalf("LoadSidebarSummary unexpected: err=%v side=%+v", err, side)
+	}
+	expItems, err := svc.ListQueueAllForExport(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Sort: cohort.SortClientAsc})
+	if err != nil || len(expItems) != 3 {
+		t.Fatalf("ListQueueAllForExport unexpected: err=%v len=%d", err, len(expItems))
+	}
+	nextAsc, err := svc.FindNextPendingAccountIDWithSort(ctx, yoID, 0, cohort.SortLossAsc)
+	if err != nil || nextAsc == nil || *nextAsc != lookupAccountID(t, db, "acc_susp") {
+		t.Fatalf("FindNextPendingAccountIDWithSort(loss_asc) unexpected: err=%v next=%v", err, nextAsc)
+	}
+
+	// 7. EraseAccountWithExternalID returns original external_id and cleans account_cohorts.
+	gotExt, err := svc.EraseAccountWithExternalID(ctx, yoID)
+	if err != nil || gotExt != "acc_yo" {
+		t.Fatalf("EraseAccountWithExternalID = (%q, %v), want (\"acc_yo\", nil)", gotExt, err)
+	}
+	var acCnt int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM account_cohorts WHERE account_id = ?`, yoID).Scan(&acCnt); err != nil || acCnt != 0 {
+		t.Fatalf("expected account_cohorts deleted on erase, got %d (err=%v)", acCnt, err)
+	}
+}

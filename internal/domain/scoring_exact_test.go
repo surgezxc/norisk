@@ -321,3 +321,131 @@ func TestScoringV2_AutoProlongDiscount_Presets_AndAutoOffShare(t *testing.T) {
 		}
 	}
 }
+
+func TestScoringV2_PartialNullMonotonicity_LimitedSuspended_AndPresetStatus(t *testing.T) {
+	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, days := range []int{1, 3} {
+		svcNoAuto := ParsedService{
+			AccountExternalID: "acc_m",
+			ExternalID:        "srv_m",
+			PriceMinor:        100_000,
+			PaymentTerm:       PaymentTermMonth,
+			Status:            ServiceStatusActive,
+			ExpiresAt:         asOf.Add(time.Duration(days) * 24 * time.Hour),
+		}
+		ssLimited := ScoreService(svcNoAuto, nil, asOf)
+
+		autoOff := false
+		svcAutoOff := svcNoAuto
+		svcAutoOff.AutoProlong = &autoOff
+		ssNullBalAutoOff := ScoreService(svcAutoOff, nil, asOf)
+		if ssNullBalAutoOff.Score < ssLimited.Score || ssNullBalAutoOff.Score < HighRiskThreshold {
+			t.Fatalf("%dd balance=NULL,auto_prolong=false score=%d < limited=%d or <70", days, ssNullBalAutoOff.Score, ssLimited.Score)
+		}
+
+		balZero := int64(0)
+		ssZeroBalNullAuto := ScoreService(svcNoAuto, &balZero, asOf)
+		if ssZeroBalNullAuto.Score < ssLimited.Score || ssZeroBalNullAuto.Score < HighRiskThreshold {
+			t.Fatalf("%dd balance=0,auto_prolong=NULL score=%d < limited=%d or <70", days, ssZeroBalNullAuto.Score, ssLimited.Score)
+		}
+	}
+
+	// limitedMode suspended and stale must be strictly higher than active at 1 day.
+	svcActive1d := ParsedService{
+		AccountExternalID: "acc_lim",
+		ExternalID:        "srv_act",
+		PriceMinor:        100_000,
+		PaymentTerm:       PaymentTermMonth,
+		Status:            ServiceStatusActive,
+		ExpiresAt:         asOf.Add(24 * time.Hour),
+	}
+	svcSusp1d := svcActive1d
+	svcSusp1d.Status = ServiceStatusSuspended
+	svcStale := svcActive1d
+	svcStale.ExpiresAt = asOf.Add(-48 * time.Hour)
+
+	ssAct := ScoreService(svcActive1d, nil, asOf)
+	ssSusp := ScoreService(svcSusp1d, nil, asOf)
+	ssStale := ScoreService(svcStale, nil, asOf)
+	if ssSusp.Score <= ssAct.Score {
+		t.Fatalf("limitedMode suspended (%d) must be strictly > active (%d)", ssSusp.Score, ssAct.Score)
+	}
+	if ssStale.Score <= ssAct.Score {
+		t.Fatalf("limitedMode stale (%d) must be strictly > active (%d)", ssStale.Score, ssAct.Score)
+	}
+
+	// PresetStatus must score urgent active services without balance/auto_prolong >= 70.
+	accUrgent := ParsedAccount{ExternalID: "acc_st"}
+	resStatus := ScoreAccountWithPreset(accUrgent, []ParsedService{svcActive1d}, asOf, PresetStatus)
+	if resStatus.RiskScore == nil || *resStatus.RiskScore < HighRiskThreshold {
+		t.Fatalf("PresetStatus urgent active without balance/auto_prolong = %v, want >= 70", resStatus.RiskScore)
+	}
+	// PresetStatus weights sum to 1.00.
+	ws := WeightsForPreset(PresetStatus)
+	sum := ws.ExpiryPressure + ws.FundsGap + ws.StatusPressure + ws.AutorenewOff + ws.ServiceTenure + ws.AutoOffShare
+	if math.Abs(sum-1.0) > 1e-9 {
+		t.Fatalf("PresetStatus weights sum = %v, want 1.0", sum)
+	}
+}
+
+func TestDraft_PaidPriority_DueHorizonBalance_AndMultiService(t *testing.T) {
+	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	bal := int64(300_000) // 3 000 RUB: covers svc1 (2 000 RUB) alone, but NOT total due pool (7 000 RUB)
+	autoOn := true
+	autoOff := false
+	acc := ParsedAccount{
+		ExternalID:   "acc_multi_draft",
+		BalanceMinor: &bal,
+		Currency:     "RUB",
+	}
+
+	svcs := []ParsedService{
+		{
+			AccountExternalID: "acc_multi_draft",
+			ExternalID:        "srv_free",
+			PlanName:          "Free DNS",
+			PriceMinor:        0,
+			Status:            ServiceStatusSuspended,
+			ExpiresAt:         asOf.Add(-48 * time.Hour),
+			AutoProlong:       &autoOff,
+		},
+		{
+			AccountExternalID: "acc_multi_draft",
+			ExternalID:        "srv_paid_1",
+			PlanName:          "VPS Alpha",
+			PriceMinor:        200_000,
+			Status:            ServiceStatusActive,
+			ExpiresAt:         asOf.Add(24 * time.Hour),
+			AutoProlong:       &autoOn,
+		},
+		{
+			AccountExternalID: "acc_multi_draft",
+			ExternalID:        "srv_paid_2",
+			PlanName:          "VPS Beta",
+			PriceMinor:        500_000,
+			Status:            ServiceStatusActive,
+			ExpiresAt:         asOf.Add(48 * time.Hour),
+			AutoProlong:       &autoOn,
+		},
+	}
+
+	scored := ScoreAccount(acc, svcs, asOf)
+	primary, ok := SelectPrimaryService(scored)
+	if !ok || primary.Service.PriceMinor == 0 {
+		t.Fatalf("SelectPrimaryService must prefer paid service over free suspended one, got %+v (ok=%v)", primary.Service, ok)
+	}
+
+	variants := BuildDraftVariants(acc, scored)
+	if !strings.Contains(variants.Email, "недостаточно для списания") {
+		t.Fatalf("expected insufficient balance branch aligned with duePriceMinor/balance_coverage, got:\n%s", variants.Email)
+	}
+	if !strings.Contains(variants.Email, "Услуги в зоне внимания:") ||
+		!strings.Contains(variants.Email, "VPS Alpha") ||
+		!strings.Contains(variants.Email, "VPS Beta") {
+		t.Fatalf("expected >=2 at-risk paid services listed in Email draft, got:\n%s", variants.Email)
+	}
+	if !strings.Contains(variants.Short, "Всего в зоне внимания услуг: 2") {
+		t.Fatalf("expected Short draft to mention count of at-risk services, got:\n%s", variants.Short)
+	}
+}

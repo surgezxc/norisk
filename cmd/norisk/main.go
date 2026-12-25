@@ -50,11 +50,12 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs := flag.NewFlagSet("backtest", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	snapshotsRaw := fs.String("snapshots", "", "comma-separated list of <path>:<YYYY-MM-DD|RFC3339>")
+	snapshotsRaw := fs.String("snapshots", "", "comma-separated list of <path>:<YYYY-MM-DD|RFC3339> or <services.csv>+<clients.csv>:<date>")
 	asJSON := fs.Bool("json", false, "output result as JSON")
 	unitRaw := fs.String("unit", string(domain.PriceUnitRub), "price unit in CSV: rub or minor")
 	confirmDrop := fs.Bool("confirm-drop", false, "allow >20% active service disappearance between snapshots")
 	presetRaw := fs.String("preset", string(domain.PresetBalanced), "scoring preset: balanced, money, urgency, status, or all")
+	minLossRub := fs.Int64("min-loss", 0, "minimum expected loss in RUB to include accounts")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -65,6 +66,10 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional arguments (%d): separate snapshots with a comma inside --snapshots", fs.NArg())
 	}
+	if *minLossRub < 0 {
+		return fmt.Errorf("invalid --min-loss %d: must be >= 0", *minLossRub)
+	}
+	minLossMinor := *minLossRub * 100
 
 	specs, err := backtest.ParseSnapshotsFlag(*snapshotsRaw)
 	if err != nil {
@@ -91,6 +96,7 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 				PriceUnit:     unit,
 				ConfirmDrop:   *confirmDrop,
 				ScoringPreset: p,
+				MinLossMinor:  minLossMinor,
 			})
 			if err != nil {
 				return err
@@ -115,6 +121,7 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		PriceUnit:     unit,
 		ConfirmDrop:   *confirmDrop,
 		ScoringPreset: preset,
+		MinLossMinor:  minLossMinor,
 	})
 	if err != nil {
 		return err
@@ -127,16 +134,35 @@ func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) e
 }
 
 type statsReport struct {
-	Events     []eventCountStat    `json:"events"`
-	Referrers  []sourceCountStat   `json:"referrers"`
-	UTMSources []sourceCountStat   `json:"utm_sources"`
-	Feedback   []feedbackEntryStat `json:"feedback"`
+	WindowDays  int               `json:"window_days"`
+	Events      []eventCountStat  `json:"events"`
+	Referrers   []sourceCountStat `json:"referrers"`
+	UTMSources  []sourceCountStat `json:"utm_sources"`
+	Feedback    []feedbackEntryStat `json:"feedback"`
+	Operational operationalStats  `json:"operational"`
+}
+
+type operationalStats struct {
+	ScoreRunsTotal       int     `json:"score_runs_total"`
+	ScoreRunsCompleted   int     `json:"score_runs_completed"`
+	ScoreRunsInWindow    int     `json:"score_runs_in_window"`
+	LatestAsOf           string  `json:"latest_as_of,omitempty"`
+	ActiveAssignments    int     `json:"active_assignments"`
+	ActiveWork           int     `json:"active_work"`
+	ActiveControl        int     `json:"active_control"`
+	WorkHandled          int     `json:"work_handled"`
+	WorkHandledRate      float64 `json:"work_handled_rate"`
+	ActionLogsTotal      int     `json:"action_logs_total"`
+	ActionLogsInWindow   int     `json:"action_logs_in_window"`
+	ContactedLogsTotal   int     `json:"contacted_logs_total"`
+	ContactedLogsWindow  int     `json:"contacted_logs_in_window"`
 }
 
 type eventCountStat struct {
 	EventName string `json:"event_name"`
 	Total     int    `json:"total"`
 	Last7Days int    `json:"last_7_days"`
+	InWindow  int    `json:"in_window"`
 }
 
 type sourceCountStat struct {
@@ -162,6 +188,7 @@ func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	dbPath := fs.String("db", defaultDB, "path to SQLite database")
 	asJSON := fs.Bool("json", false, "output result as JSON")
+	days := fs.Int("days", 7, "lookback window in days")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -172,6 +199,9 @@ func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected positional arguments (%d)", fs.NArg())
 	}
+	if *days <= 0 {
+		return fmt.Errorf("invalid --days %d: must be >= 1", *days)
+	}
 
 	db, err := storage.Open(ctx, *dbPath)
 	if err != nil {
@@ -179,7 +209,8 @@ func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	defer func() { _ = db.Close() }()
 
-	rep, err := collectStats(ctx, db, time.Now().UTC().Add(-7*24*time.Hour))
+	since := time.Now().UTC().Add(-time.Duration(*days) * 24 * time.Hour)
+	rep, err := collectStats(ctx, db, since, *days)
 	if err != nil {
 		return err
 	}
@@ -192,19 +223,20 @@ func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	return formatStatsText(stdout, rep)
 }
 
-func collectStats(ctx context.Context, db *sql.DB, since7d time.Time) (statsReport, error) {
+func collectStats(ctx context.Context, db *sql.DB, since time.Time, windowDays int) (statsReport, error) {
 	rep := statsReport{
+		WindowDays: windowDays,
 		Events:     []eventCountStat{},
 		Referrers:  []sourceCountStat{},
 		UTMSources: []sourceCountStat{},
 		Feedback:   []feedbackEntryStat{},
 	}
 
-	cutoff := since7d.UTC().Format(time.RFC3339)
+	cutoff := since.UTC().Format(time.RFC3339)
 	eventRows, err := db.QueryContext(ctx, `
 		SELECT event_name,
 		       COUNT(1) AS total,
-		       COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS last_7_days
+		       COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS in_window
 		FROM product_events
 		GROUP BY event_name
 		ORDER BY total DESC, event_name ASC
@@ -215,9 +247,10 @@ func collectStats(ctx context.Context, db *sql.DB, since7d time.Time) (statsRepo
 	defer func() { _ = eventRows.Close() }()
 	for eventRows.Next() {
 		var row eventCountStat
-		if err := eventRows.Scan(&row.EventName, &row.Total, &row.Last7Days); err != nil {
+		if err := eventRows.Scan(&row.EventName, &row.Total, &row.InWindow); err != nil {
 			return rep, fmt.Errorf("scan product_events: %w", err)
 		}
+		row.Last7Days = row.InWindow
 		rep.Events = append(rep.Events, row)
 	}
 	if err := eventRows.Err(); err != nil {
@@ -290,6 +323,75 @@ func collectStats(ctx context.Context, db *sql.DB, since7d time.Time) (statsRepo
 		return rep, err
 	}
 
+	// Operational DB summary: score_runs, active work_assignments, action_logs contacts & handled share.
+	var latestAsOf sql.NullString
+	if err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0),
+			MAX(CASE WHEN status = 'completed' THEN as_of ELSE NULL END)
+		FROM score_runs
+	`, cutoff).Scan(
+		&rep.Operational.ScoreRunsTotal,
+		&rep.Operational.ScoreRunsCompleted,
+		&rep.Operational.ScoreRunsInWindow,
+		&latestAsOf,
+	); err != nil {
+		return rep, fmt.Errorf("query operational score_runs: %w", err)
+	}
+	if latestAsOf.Valid {
+		rep.Operational.LatestAsOf = latestAsOf.String
+	}
+
+	if err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') AND COALESCE(
+				(SELECT CASE al.status
+							WHEN 'contacted' THEN 'contacted'
+							WHEN 'skipped' THEN 'skipped'
+							ELSE 'none'
+						END
+				 FROM action_logs al
+				 WHERE al.assignment_id = wa.id
+				 ORDER BY al.created_at DESC, al.id DESC
+				 LIMIT 1),
+				'none'
+			) != 'none' THEN 1 ELSE 0 END), 0)
+		FROM work_assignments wa
+		JOIN accounts a ON a.id = wa.account_id
+		WHERE wa.is_active = 1 AND a.erased_at IS NULL
+	`).Scan(
+		&rep.Operational.ActiveAssignments,
+		&rep.Operational.ActiveWork,
+		&rep.Operational.ActiveControl,
+		&rep.Operational.WorkHandled,
+	); err != nil {
+		return rep, fmt.Errorf("query operational work_assignments: %w", err)
+	}
+	if rep.Operational.ActiveWork > 0 {
+		rep.Operational.WorkHandledRate = float64(rep.Operational.WorkHandled) / float64(rep.Operational.ActiveWork)
+	}
+
+	if err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(1),
+			COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'contacted' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN status = 'contacted' AND created_at >= ? THEN 1 ELSE 0 END), 0)
+		FROM action_logs
+	`, cutoff, cutoff).Scan(
+		&rep.Operational.ActionLogsTotal,
+		&rep.Operational.ActionLogsInWindow,
+		&rep.Operational.ContactedLogsTotal,
+		&rep.Operational.ContactedLogsWindow,
+	); err != nil {
+		return rep, fmt.Errorf("query operational action_logs: %w", err)
+	}
+
 	return rep, nil
 }
 
@@ -303,10 +405,31 @@ func formatStatsText(w io.Writer, rep statsReport) error {
 		}
 	} else {
 		for _, e := range rep.Events {
-			if _, err := fmt.Fprintf(w, "- %s: всего=%d, за 7 дней=%d\n", e.EventName, e.Total, e.Last7Days); err != nil {
+			if _, err := fmt.Fprintf(w, "- %s: всего=%d, за %d дней=%d\n", e.EventName, e.Total, rep.WindowDays, e.InWindow); err != nil {
 				return err
 			}
 		}
+	}
+
+	if _, err := fmt.Fprintln(w, "\n=== Операционная сводка (БД) ==="); err != nil {
+		return err
+	}
+	latest := rep.Operational.LatestAsOf
+	if latest == "" {
+		latest = "—"
+	}
+	if _, err := fmt.Fprintf(w, "- Прогоны (score_runs): всего=%d, завершённых=%d, за %d дней=%d, последний снимок=%s\n",
+		rep.Operational.ScoreRunsTotal, rep.Operational.ScoreRunsCompleted, rep.WindowDays, rep.Operational.ScoreRunsInWindow, latest); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "- Активные назначения (work_assignments): всего=%d (work=%d, control=%d)\n",
+		rep.Operational.ActiveAssignments, rep.Operational.ActiveWork, rep.Operational.ActiveControl); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "- Отработка очереди: %d/%d (%.1f%%) | контакты в action_logs: всего=%d, за %d дней=%d (записей всего=%d)\n",
+		rep.Operational.WorkHandled, rep.Operational.ActiveWork, rep.Operational.WorkHandledRate*100,
+		rep.Operational.ContactedLogsTotal, rep.WindowDays, rep.Operational.ContactedLogsWindow, rep.Operational.ActionLogsTotal); err != nil {
+		return err
 	}
 
 	if _, err := fmt.Fprintln(w, "\n=== Внешние источники (referrer_host) ==="); err != nil {
@@ -389,7 +512,7 @@ func run(logger *slog.Logger) error {
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
+		ReadTimeout:       120 * time.Second,
 		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

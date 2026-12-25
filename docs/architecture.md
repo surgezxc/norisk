@@ -48,9 +48,12 @@
 | **Шаг 2 (`FR-002`)** | Разделение `score >= 70` (выше порога `NORISK_MIN_LOSS_RUB`) на `work` и `control` (70/30 со стратификацией по сумме потерь) и заморозкой на окно наблюдения | `WorkAssignment` |
 | **Шаг 3 (`FR-003`)** | Отработка клиента из очереди `work`: фиксация статуса (`contacted` / `skipped` / `undone`), оператора, времени и `score` | `ActionLog` |
 | **Шаг 4 (`FR-004`, `FR-005`)** | Сравнение снимков с предохранителем (> 20 % пропавших услуг при `>= 5` активных), фиксация `renewed` / `churned` и отчёт `work` vs `control` (ITT) + разбивка `contacted` | `ServiceEvent`, `ScoreRun` |
-| **Pre-Pilot (`FR-006`, Фаза 4)** | Офлайн-прогон серии исторических снимков с явными `as_of` через те же `Scorer` и `Ingest/Diff` | `norisk backtest` (CLI, без новых таблиц) |
+| **Pre-Pilot (`FR-006`, Фаза 4)** | Офлайн-прогон серии исторических снимков с явными `as_of` через те же `Scorer` и `Ingest/Diff` | `norisk backtest` (CLI, in-memory SQLite) |
+| **Эксплуатация и 152-ФЗ (схема v3)** | Sticky-когорты, tombstones обезличенных `external_id`, соль ПДн, настройки режима и публичная воронка / отзывы | `AccountCohort`, `ErasedExternalID`, `AppMeta`, `AppSettings`, `ProductEvent`, `FeedbackEntry` |
 
-## Модель данных (ER-схема)
+## Модель данных (ER-схема, 12 таблиц, схема v3)
+
+> Точная DDL-схема и ограничения `CHECK`/`NULL` — в [`docs/schema.sql`](schema.sql) и `internal/storage/schema.sql` (`PRAGMA user_version = 3`).
 
 ```mermaid
 erDiagram
@@ -61,6 +64,7 @@ erDiagram
     Account ||--o{ Service : "owns"
     Account ||--o{ WorkAssignment : "assigned"
     Account ||--o{ ActionLog : "logged"
+    Account ||--o| AccountCohort : "sticky"
     WorkAssignment ||--o{ ActionLog : "tracks"
     WorkAssignment ||--o{ ServiceEvent : "attributes"
     Service ||--o{ ServiceEvent : "emits"
@@ -74,6 +78,7 @@ erDiagram
         int scored_count
         int no_score_count
         text note "tech note without PII"
+        int limited_data_mode "0 | 1"
         text created_at
     }
 
@@ -82,12 +87,15 @@ erDiagram
         text external_id UK
         text display_name "NULL if empty or erased"
         text email "NULL if empty or erased"
+        text phone "NULL if empty or erased"
         int balance_minor "NULL if unknown"
         text currency
         text score_status "scored | no_score"
         int risk_score "NULL if no_score"
-        int expected_loss_minor "NULL if no_score"
+        int expected_loss_minor "NULL if no_score (MRR)"
+        int nearest_payment_minor "NULL if no_score"
         text risk_reason
+        text top_factors_json
         int last_run_id FK
         text updated_at
         text erased_at "NULL or ISO-8601 UTC (152-FZ)"
@@ -99,11 +107,14 @@ erDiagram
         text external_id UK
         text plan_name
         int price_minor
-        text payment_term
+        text payment_term "hour | day | week | month | quarter | half_year | year | other"
         text status "active | suspended | cancelled | deleted"
         text created_at "NULL if unknown"
         text expires_at
         int auto_prolong "0 | 1 | NULL if unknown"
+        int service_score "0..100 | NULL"
+        int expected_loss_minor "MRR | NULL"
+        text factors_json
         int last_run_id FK
     }
 
@@ -128,6 +139,7 @@ erDiagram
         text status "contacted | skipped | undone"
         int score_at_action
         text note "NULL if empty or erased"
+        text reason_tag "anonymized reason | NULL"
         text created_at
     }
 
@@ -145,30 +157,70 @@ erDiagram
         text new_expires_at
         text detected_at
     }
+
+    AccountCohort {
+        int account_id PK
+        text cohort "work | control"
+        text assigned_at
+    }
+
+    ErasedExternalID {
+        text external_id_hash PK "salted SHA-256"
+        text erased_at
+    }
+
+    AppMeta {
+        text key PK "e.g. pii_hash_salt"
+        text value
+    }
+
+    AppSettings {
+        text key PK "e.g. control_percent"
+        text value
+    }
+
+    ProductEvent {
+        int id PK
+        text event_name
+        text path
+        text referrer_host
+        text utm_source
+        text created_at
+    }
+
+    FeedbackEntry {
+        int id PK
+        text role_or_contact
+        text message
+        text source_page
+        text created_at
+    }
 ```
 
-### Ключевые инварианты схемы
+### Ключевые инварианты схемы (v3)
 
-- **Деньги без `float`:** `balance_minor`, `price_minor`, `expected_loss_minor`, `amount_minor` хранятся в целых минорных единицах (копейки/центы) в одной валюте установки.
-- **Явное отсутствие оценки и пропусков:** при отсутствии у клиента услуг в статусе `active`/`suspended` выставляется `Account.score_status = 'no_score'` и `risk_score IS NULL`; битые обязательные поля отклоняют снимок целиком (`status = 'rejected'`); необязательные поля (`balance_minor`, `created_at`, `auto_prolong`) при пропуске хранятся как `NULL` и не превращаются в `0`/`false` (`FR-001`, `ADR-003`).
-- **Неизменность стратифицированной когорты в окне:** на активное окно (`window_start_at..window_end_at`, `is_active = 1`) у клиента существует не более одного `WorkAssignment` (для `score >= 70` и `expected_loss_minor >= NORISK_MIN_LOSS_RUB * 100`: детерминированный сплит по `NORISK_CONTROL_PERCENT` `0..50`, по умолч. 70/30 по корзине `loss_bucket`, либо `vip_work` при `NORISK_VIP_LOSS_RUB > 0` и `expected_loss_minor >= NORISK_VIP_LOSS_RUB * 100`), поэтому повторный снимок и смена настроек не переводят клиента из `control` в `work` (`FR-002`). Истёкшие окна (`window_end_at < as_of`) закрываются (`is_active = 0`) перед diff.
-- **Предохранитель diff, обезличивание (152-ФЗ) и агрегация по клиенту:** при пропаже > 20 % активных услуг в одном снимке (если ранее было `>= 5` активных/приостановленных услуг) автозапись `churned` блокируется (`status = 'awaiting_confirm'`) до подтверждения (`FR-004`). `ServiceEvent` фиксирует `cohort`, `contact_status` (с маппингом `undone → none`), `amount_minor` и `detected_at = score_runs.as_of`; отчёт (`FR-005`) агрегирует исходы на уровне уникального клиента (`renewed` / `churned` / `mixed`), исключает `unassigned` и сравнивает всю группу `work` с `control` (Intention-to-Treat), выводя `contacted` и просроченные `suspended` отдельно. Обезличивание клиента по 152-ФЗ (`POST /customers/{id}/erase`) очищает ПДн (`accounts.display_name/email = NULL`, `external_id = 'erased:' || <hex>`, `erased_at = <now>`, `action_logs.note = NULL`, `work_assignments.is_active = 0`) без искажения обезличенных агрегатов `service_events`.
+- **12 таблиц и индексы v3:** помимо 6 базовых таблиц (`score_runs`, `accounts`, `services`, `work_assignments`, `action_logs`, `service_events`), схема v3 включает `account_cohorts` (sticky-когорта клиента), `erased_external_ids` (необратимые salted SHA-256 хэши обезличенных `external_id`), `app_meta`, `app_settings`, `product_events` (обезличенная воронка) и `feedback_entries` (отзывы), а также индексы v3 `ix_action_logs_account_time`, `ix_work_assignments_window_cohort`, `idx_product_events_name_time`, `idx_feedback_entries_created` (и базовые индексы очереди/diff/отчёта).
+- **Деньги без `float`:** `balance_minor`, `price_minor`, `expected_loss_minor` (MRR), `nearest_payment_minor`, `amount_minor` хранятся в целых минорных единицах (копейки/центы) в одной валюте установки.
+- **Явное отсутствие оценки и пропусков:** при отсутствии у клиента услуг в статусе `active`/`suspended` выставляется `Account.score_status = 'no_score'` и `risk_score IS NULL`; при отсутствии `balance_minor` и `auto_prolong` выставляется `score_runs.limited_data_mode = 1`; битые обязательные поля отклоняют снимок целиком (`status = 'rejected'`); необязательные поля (`balance_minor`, `created_at`, `auto_prolong`) при пропуске хранятся как `NULL` и не превращаются в `0`/`false` (`FR-001`, `ADR-003`).
+- **Неизменность стратифицированной когорты в окне и sticky-привязка:** на активное окно (`window_start_at..window_end_at`, `is_active = 1`) у клиента существует не более одного `WorkAssignment` (для `score >= 70` и `expected_loss_minor >= NORISK_MIN_LOSS_RUB * 100`: детерминированный SHA-256 сплит по `NORISK_CONTROL_PERCENT` `0..50`, по умолч. 70/30 по корзине `loss_bucket`, либо `vip_work` при `NORISK_VIP_LOSS_RUB > 0` и `expected_loss_minor >= NORISK_VIP_LOSS_RUB * 100`), при этом `account_cohorts` сохраняет закреплённую когорту (`work`/`control`) между окнами 60/90 дней. Истёкшие окна (`window_end_at < as_of`) закрываются (`is_active = 0`) перед diff.
+- **Предохранитель diff, обезличивание (152-ФЗ) и агрегация по клиенту:** при пропаже > 20 % активных услуг в одном снимке (если ранее было `>= 5` активных/приостановленных услуг) автозапись `churned` блокируется (`status = 'awaiting_confirm'`) до подтверждения (`FR-004`). `ServiceEvent` фиксирует `cohort`, `contact_status` (с маппингом `undone → none`), `amount_minor` и `detected_at = score_runs.as_of`; отчёт (`FR-005`) агрегирует исходы на уровне уникального клиента (`renewed` / `churned` / `mixed`), исключает `unassigned`, сравнивает всю группу `work` с `control` (Intention-to-Treat), выводит `contacted`, `vip_work`, просроченные `suspended` и таблицу причин `reason_tag` с потерянным MRR отдельно. Обезличивание клиента по 152-ФЗ (`POST /customers/{id}/erase`) записывает salted SHA-256 tombstone в `erased_external_ids`, очищает ПДн (`accounts.display_name/email/phone = NULL`, `external_id = 'erased:' || <hex>`, `erased_at = <now>`, `services.external_id`/`plan_name`, `action_logs.note = NULL`, `work_assignments.is_active = 0`, удаляет `account_cohorts`, чистит RAM-буфер `PendingStore` и сбрасывает WAL) без искажения обезличенных агрегатов `service_events` и `reason_tag`.
 
 ## Схема компонентов
 
 ```mermaid
 flowchart LR
     Operator["Оператор (Браузер + HTMX)"] -->|"HTTP / HTML-фрагменты"| Web["Go HTTP Server (net/http + html/template)"]
-    Analyst["Аналитик (CLI, Фаза 4 Pre-Pilot)"] -->|"Исторические CSV + as_of"| Backtest["Backtest CLI (norisk backtest)"]
+    Analyst["Аналитик (CLI, Фаза 4 Pre-Pilot)"] -->|"Исторические CSV + as_of"| Backtest["CLI (norisk backtest / norisk stats)"]
     BillingCSV["CSV-выгрузка биллинга / Демо-набор"] -->|"Файл снимка"| Ingest["Ingest & Diff (транзакция + порог 20%)"]
 
     subgraph SingleBinary["Один бинарник NoRisk (Go)"]
         Web --> Ingest
         Web --> Cohort["Queue, Actions & 152-FZ Erase"]
         Web --> Report["Cohort Report (work vs control ITT + contacted)"]
-        Ingest --> Scorer["Rule Scorer v0 (score, loss, reason, draft)"]
+        Ingest --> Scorer["Rule Scorer v2 (MRR, payment_term, limited mode, history)"]
         Backtest --> Ingest
         Backtest --> Scorer
+        Backtest --> DB
         Ingest --> DB[("SQLite WAL (norisk.db)")]
         Cohort --> DB
         Report --> DB

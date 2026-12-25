@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,7 +17,7 @@ import (
 type sessionContextKey struct{}
 
 const (
-	maxMultipartMemoryBytes = 21 << 20 // 21 MiB: keeps <=20 MiB CSV uploads in memory without disk temp files (152-FZ).
+	maxMultipartMemoryBytes = 41 << 20 // 41 MiB: keeps two <=20 MiB dual-CSV uploads in memory without disk temp files (152-FZ).
 	maxFormBodyBytes        = 64 << 10 // 64 KiB cap for all non-multipart POST endpoints.
 )
 
@@ -43,6 +44,9 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Content-Security-Policy", csp)
 		h.Set("Cache-Control", "no-store")
+		if !s.cfg.PublicLanding {
+			h.Set("X-Robots-Tag", "noindex, nofollow")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -50,6 +54,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 // requireAuth verifies that the request carries a valid authenticated session cookie.
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 		sess, ok := s.sessionFromRequest(r)
 		if !ok || !sess.Authenticated {
 			if isUnauthenticatedAPIOrMutating(r) {
@@ -105,6 +110,12 @@ func (s *Server) requireCSRF(next http.Handler) http.Handler {
 		}
 
 		if allowMultipart && mediaType == "multipart/form-data" {
+			release, ok := s.tryAcquireImportSem(w, r, sess)
+			if !ok {
+				return
+			}
+			defer release()
+
 			r.Body = http.MaxBytesReader(w, r.Body, maxMultipartMemoryBytes)
 			defer func() {
 				if r.MultipartForm != nil {
@@ -166,6 +177,15 @@ func (s *Server) sessionFromRequest(r *http.Request) (Session, bool) {
 func (s *Server) isSecureRequest(r *http.Request) bool {
 	if s.cfg.CookieSecure || r.TLS != nil {
 		return true
+	}
+	remoteStr := clientIPFromRemoteAddr(r)
+	remoteAddr, err := netip.ParseAddr(remoteStr)
+	if err != nil {
+		return false
+	}
+	remoteAddr = remoteAddr.Unmap()
+	if len(s.cfg.TrustedProxies) == 0 || !isTrustedProxy(remoteAddr, s.cfg.TrustedProxies) {
+		return false
 	}
 	vals := r.Header.Values("X-Forwarded-Proto")
 	var proto string

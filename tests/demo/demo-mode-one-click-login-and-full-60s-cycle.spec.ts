@@ -44,7 +44,7 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
     expect(templateRes.headers()['content-type']).toContain('text/csv; charset=utf-8');
     const csvLines = (await templateRes.text()).trim().split(/\r?\n/);
     expect(csvLines[0]).toBe(
-      'account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong',
+      'account_id,service_id,display_name,email,phone,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong',
     );
     expect(csvLines.length).toBeGreaterThanOrEqual(2);
     expect(csvLines[1]).toContain('@example.');
@@ -133,8 +133,8 @@ test.describe('Интерактивный демо-режим (NORISK_DEMO_MODE=
 
     const reportBody = page.locator('#report-body');
     const mainTable = page.getByRole('region', { name: 'Сравнение рабочей и контрольной групп' });
-    await expect(mainTable.locator('tbody tr', { hasText: 'Рабочая группа' })).toContainText('205 410,00 ₽');
-    await expect(mainTable.locator('tbody tr', { hasText: 'Контрольная группа' })).toContainText('76 840,00 ₽');
+    await expect(mainTable.locator('tbody tr', { hasText: 'Рабочая группа' })).toContainText('252 930,00 ₽');
+    await expect(mainTable.locator('tbody tr', { hasText: 'Контрольная группа' })).toContainText('139 680,00 ₽');
     await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
 
     // 7. Вернуться на /import и нажать «Сбросить песочницу».

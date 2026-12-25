@@ -5,19 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"defaultSettleDelay":0,"attributesToSettle":["class","width","height"],"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},{"code":"400","swap":true},{"code":"409","swap":true},{"code":"422","swap":true},{"code":"429","swap":true},{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}'>
   <title>{{.Title}} — NoRisk</title>
+  {{if .NoIndex}}<meta name="robots" content="noindex, nofollow">{{else}}<meta name="robots" content="index, follow">{{end}}
+  {{if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}">{{end}}
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="icon" type="image/png" sizes="120x120" href="/static/favicon-120.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
   {{if .MetaDescription}}<meta name="description" content="{{.MetaDescription}}">{{end}}
   {{if .OGTitle}}
+  <meta property="og:site_name" content="NoRisk">
+  <meta property="og:locale" content="ru_RU">
   <meta property="og:type" content="website">
   <meta property="og:title" content="{{.OGTitle}}">
   {{if .OGDescription}}<meta property="og:description" content="{{.OGDescription}}">{{end}}
   {{if .OGURL}}<meta property="og:url" content="{{.OGURL}}">{{end}}
   {{if .OGImage}}
   <meta property="og:image" content="{{.OGImage}}">
+  <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
+  {{if .OGImageAlt}}<meta property="og:image:alt" content="{{.OGImageAlt}}">{{end}}
   {{end}}
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{.OGTitle}}">
+  {{if .OGDescription}}<meta name="twitter:description" content="{{.OGDescription}}">{{end}}
+  {{if .OGImage}}<meta name="twitter:image" content="{{.OGImage}}">{{end}}
   {{end}}
+  {{if .JSONLD}}<script type="application/ld+json">{{.JSONLD}}</script>{{end}}
   <link rel="stylesheet" href="{{assetURL "app.css"}}">
   <script src="{{assetURL "htmx.min.js"}}" defer></script>
   <script src="{{assetURL "app.js"}}" defer></script>
@@ -30,8 +43,17 @@
     {{if .DemoMode}}
     <div class="demo-banner" role="status">
       <div class="demo-banner-inner">
-        <div class="demo-banner-text">
-          <span>Включён демо-режим: используются тестовые данные, загрузка произвольных CSV отключена.</span>
+        <div class="demo-banner-main">
+          <div class="demo-banner-text">
+            <span>Включён демо-режим: используются тестовые данные, загрузка произвольных CSV отключена.</span>
+          </div>
+          <ol class="demo-banner-steps" aria-label="Сценарий демо за 60 секунд">
+            <li>1. Откройте клиента</li>
+            <li aria-hidden="true" class="demo-step-sep">→</li>
+            <li>2. Отметьте контакт</li>
+            <li aria-hidden="true" class="demo-step-sep">→</li>
+            <li>3. <a href="/report">Отчёт → Прокрутить 7 дней</a></li>
+          </ol>
         </div>
         {{if .PublicLanding}}
         <nav class="demo-banner-actions" aria-label="Ссылки проекта">
@@ -111,9 +133,7 @@
                   <path d="M4 14.5h8"/>
                 </svg>
                 <span class="ant-menu-label">Очередь</span>
-                {{if and .Sidebar.HasRuns (gt .Sidebar.WorkPending 0)}}
-                <span class="ant-menu-badge tabular" aria-hidden="true">{{.Sidebar.WorkPending}}</span>
-                {{end}}
+                {{template "sidebar_queue_badge" .}}
               </a>
               <a href="/report"{{if eq .ActiveNav "report"}} class="active" aria-current="page"{{end}}>
                 <svg class="icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -127,40 +147,7 @@
             </nav>
           </div>
 
-          <aside class="ant-sider-status" aria-label="Сводка текущего среза">
-            <div class="ant-sider-status-head">
-              <span class="ant-status-dot {{if .Sidebar.HasRuns}}ant-status-dot-success{{else}}ant-status-dot-default{{end}}">
-                {{if .Sidebar.HasRuns}}Текущий срез{{else}}Снимок не загружен{{end}}
-              </span>
-            </div>
-            {{if .Sidebar.HasRuns}}
-            <dl class="ant-sider-meta-list">
-              <div class="ant-sider-meta-row">
-                <dt>Дата</dt>
-                <dd class="tabular">{{formatDateRU .Sidebar.LatestAsOf}}</dd>
-              </div>
-              <div class="ant-sider-meta-row">
-                <dt>Клиентов</dt>
-                <dd class="tabular">{{.Sidebar.AccountsTotal}}</dd>
-              </div>
-              <div class="ant-sider-meta-row">
-                <dt>Режим</dt>
-                <dd class="tabular">{{if .Sidebar.NoControlMode}}100/0{{else}}{{sub 100 .Sidebar.ControlPercent}}/{{.Sidebar.ControlPercent}}{{end}}</dd>
-              </div>
-            </dl>
-            {{if gt .Sidebar.WorkTotal 0}}
-            <div class="ant-sider-progress">
-              <div class="ant-sider-progress-label">
-                <span>Отработано</span>
-                <strong class="tabular">{{.Sidebar.WorkHandled}} / {{.Sidebar.WorkTotal}}</strong>
-              </div>
-              <progress class="ant-progress-bar ant-progress-bar-wide progress-primary" value="{{.Sidebar.WorkHandled}}" max="{{.Sidebar.WorkTotal}}" aria-hidden="true"></progress>
-            </div>
-            {{end}}
-            {{else}}
-            <p class="ant-sider-status-empty">Загрузите снимок на странице «Импорт», чтобы рассчитать очередь рисков.</p>
-            {{end}}
-          </aside>
+          {{template "sidebar_status" .}}
         </div>
 
         <div class="ant-sider-footer">
@@ -247,7 +234,7 @@
 {{define "legal_topbar"}}
 <header class="landing-topbar">
   <div class="landing-container landing-topbar-inner">
-    <a class="landing-brand" href="{{if .PublicLanding}}/landing{{else}}/{{end}}">
+    <a class="landing-brand" href="{{if .Authenticated}}/landing{{else}}/{{end}}">
       <span class="brand-mark" aria-hidden="true">
         <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-opacity="0.2" stroke-width="0.9"/>
@@ -261,7 +248,7 @@
 
     <nav class="landing-nav" aria-label="Навигация по документам">
       {{if .PublicLanding}}
-      <a class="landing-nav-link" href="/landing">На главную</a>
+      <a class="landing-nav-link" href="{{if .Authenticated}}/landing{{else}}/{{end}}">На главную</a>
       {{end}}
       <a class="landing-nav-link" href="/privacy"{{if eq .ActiveNav "privacy"}} aria-current="page"{{end}}>Политика ПДн</a>
       <a class="landing-nav-link" href="/terms"{{if eq .ActiveNav "terms"}} aria-current="page"{{end}}>Соглашение</a>
@@ -270,10 +257,10 @@
         {{if .Authenticated}}
         <a href="/queue" class="btn btn-sm">В очередь</a>
         {{else}}
-        <a href="/login" class="btn btn-sm btn-text landing-login-link">Войти</a>
+        <a href="/login" rel="nofollow" class="btn btn-sm btn-text landing-login-link">Войти</a>
         {{end}}
         {{if .PublicLanding}}
-        <a href="/landing#feedback" class="btn btn-primary btn-sm">Обратная связь</a>
+        <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}" class="btn btn-primary btn-sm">Обратная связь</a>
         {{end}}
       </div>
     </nav>
@@ -288,4 +275,57 @@
     {{template "legal_links" .}}
   </div>
 </footer>
+{{end}}
+
+{{define "sidebar_queue_badge_inner"}}{{if and .Sidebar.HasRuns (gt .Sidebar.WorkPending 0)}}<span class="ant-menu-badge tabular" aria-hidden="true">{{.Sidebar.WorkPending}}</span>{{end}}{{end}}
+
+{{define "sidebar_queue_badge"}}<span id="sidebar-queue-badge" class="sidebar-badge-slot">{{template "sidebar_queue_badge_inner" .}}</span>{{end}}
+
+{{define "sidebar_queue_badge_oob"}}<span id="sidebar-queue-badge" class="sidebar-badge-slot" hx-swap-oob="outerHTML">{{template "sidebar_queue_badge_inner" .}}</span>{{end}}
+
+{{define "sidebar_status_inner"}}
+            <div class="ant-sider-status-head">
+              <span class="ant-status-dot {{if .Sidebar.HasRuns}}ant-status-dot-success{{else}}ant-status-dot-default{{end}}">
+                {{if .Sidebar.HasRuns}}Текущий срез{{else}}Снимок не загружен{{end}}
+              </span>
+            </div>
+            {{if .Sidebar.HasRuns}}
+            <dl class="ant-sider-meta-list">
+              <div class="ant-sider-meta-row">
+                <dt>Дата</dt>
+                <dd class="tabular">{{formatDateRU .Sidebar.LatestAsOf}}</dd>
+              </div>
+              <div class="ant-sider-meta-row">
+                <dt>Клиентов</dt>
+                <dd class="tabular">{{.Sidebar.AccountsTotal}}</dd>
+              </div>
+              <div class="ant-sider-meta-row">
+                <dt>Режим</dt>
+                <dd class="tabular">{{if .Sidebar.NoControlMode}}100/0{{else}}{{sub 100 .Sidebar.ControlPercent}}/{{.Sidebar.ControlPercent}}{{end}}</dd>
+              </div>
+            </dl>
+            {{if gt .Sidebar.WorkTotal 0}}
+            <div class="ant-sider-progress">
+              <div class="ant-sider-progress-label">
+                <span>Отработано</span>
+                <strong class="tabular">{{.Sidebar.WorkHandled}} / {{.Sidebar.WorkTotal}}</strong>
+              </div>
+              <progress class="ant-progress-bar ant-progress-bar-wide progress-primary" value="{{.Sidebar.WorkHandled}}" max="{{.Sidebar.WorkTotal}}" aria-hidden="true"></progress>
+            </div>
+            {{end}}
+            {{else}}
+            <p class="ant-sider-status-empty">Загрузите снимок на странице «Импорт», чтобы рассчитать очередь рисков.</p>
+            {{end}}
+{{end}}
+
+{{define "sidebar_status"}}
+          <aside id="sidebar-status" class="ant-sider-status" aria-label="Сводка текущего среза">
+            {{template "sidebar_status_inner" .}}
+          </aside>
+{{end}}
+
+{{define "sidebar_status_oob"}}
+          <aside id="sidebar-status" class="ant-sider-status" aria-label="Сводка текущего среза" hx-swap-oob="outerHTML">
+            {{template "sidebar_status_inner" .}}
+          </aside>
 {{end}}

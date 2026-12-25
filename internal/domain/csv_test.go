@@ -339,3 +339,155 @@ func TestParseSplitCSV_TwoFilesAndClientsPriority(t *testing.T) {
 		t.Fatalf("expected merged balance 150000, got %v", acc1.BalanceMinor)
 	}
 }
+
+func TestParseCSV_Wave1_BillmanagerCompat_Merge_Currency_AndDoS(t *testing.T) {
+	t.Run("ignored order status with empty price and expires_at does not fail", func(t *testing.T) {
+		csvData := strings.Join([]string{
+			"account_id;service_id;pricelist;servicestatus;price;expires_at",
+			"acc_1;srv_ord;VPS Order;заказана;;",
+			"acc_1;srv_pend;VPS Pend;pending;;",
+			"acc_1;srv_ok;VPS Active;active;1500;2026-12-10",
+		}, "\n")
+		snap, err := domain.ParseCSV(strings.NewReader(csvData), domain.CSVParseOptions{})
+		if err != nil {
+			t.Fatalf("ParseCSV failed on ignored orders with empty fields: %v", err)
+		}
+		if snap.SkippedOrderRows != 2 {
+			t.Fatalf("SkippedOrderRows = %d, want 2", snap.SkippedOrderRows)
+		}
+		if len(snap.Accounts) != 1 || len(snap.Accounts[0].Services) != 1 {
+			t.Fatalf("unexpected parsed accounts: %+v", snap.Accounts)
+		}
+		if snap.Accounts[0].Services[0].PlanName != "VPS Active" {
+			t.Fatalf("expected PlanName from Pricelist, got %q", snap.Accounts[0].Services[0].PlanName)
+		}
+	})
+
+	t.Run("extended payment_term normalization and negative prefixed currency", func(t *testing.T) {
+		csvData := strings.Join([]string{
+			"account_id;service_id;accountname;тарифный план;price;balance;status;expires_at;payment_term",
+			"acc_1;srv_1;ООО Вектор;Тариф 1;1000;-$100;active;2026-12-10;ежемесячно",
+			"acc_1;srv_2;ООО Вектор;Тариф 2;3000;-₽500;active;2026-12-11;3 месяца",
+			"acc_2;srv_3;;Тариф 3;6000;;active;2026-12-12;6 месяцев",
+			"acc_2;srv_4;;Тариф 4;12000;;active;2026-12-13;раз в год",
+			"acc_3;srv_5;;Тариф 5;700;;active;2026-12-14;1 неделя",
+			"acc_3;srv_6;;Тариф 6;100;;active;2026-12-15;ежедневно",
+			"acc_3;srv_7;;Тариф 7;10;;active;2026-12-16;почасовой",
+		}, "\n")
+		// Check negative prefixed currencies independently:
+		bal1, err := domain.ParseMinorUnits("-$100", domain.PriceUnitRub, true)
+		if err != nil || bal1 != -10_000 {
+			t.Fatalf("-$100 = (%d, %v), want (-10000, nil)", bal1, err)
+		}
+		bal2, err := domain.ParseMinorUnits("-₽500", domain.PriceUnitRub, true)
+		if err != nil || bal2 != -50_000 {
+			t.Fatalf("-₽500 = (%d, %v), want (-50000, nil)", bal2, err)
+		}
+
+		// Replace acc_1 second row balance with same value to test term parsing without conflict:
+		csvData = strings.Replace(csvData, "-₽500", "-$100", 1)
+		snap, err := domain.ParseCSV(strings.NewReader(csvData), domain.CSVParseOptions{})
+		if err != nil {
+			t.Fatalf("ParseCSV failed: %v", err)
+		}
+		terms := map[string]string{}
+		for _, a := range snap.Accounts {
+			for _, s := range a.Services {
+				terms[s.ExternalID] = s.PaymentTerm
+			}
+		}
+		wantTerms := map[string]string{
+			"srv_1": domain.PaymentTermMonth,
+			"srv_2": domain.PaymentTermQuarter,
+			"srv_3": domain.PaymentTermHalfYear,
+			"srv_4": domain.PaymentTermYear,
+			"srv_5": domain.PaymentTermWeek,
+			"srv_6": domain.PaymentTermDay,
+			"srv_7": domain.PaymentTermHour,
+		}
+		for sid, want := range wantTerms {
+			if terms[sid] != want {
+				t.Errorf("%s payment_term = %q, want %q", sid, terms[sid], want)
+			}
+		}
+	})
+
+	t.Run("multiline client optional fields merge without false conflict", func(t *testing.T) {
+		csvData := strings.Join([]string{
+			"account_id;service_id;display_name;email;phone;balance;price;status;expires_at",
+			"acc_1;srv_1;ООО Альфа;;+79990001122;;1000;active;2026-12-10",
+			"acc_1;srv_2;;a@alpha.test;;2500;2000;active;2026-12-11",
+		}, "\n")
+		snap, err := domain.ParseCSV(strings.NewReader(csvData), domain.CSVParseOptions{})
+		if err != nil {
+			t.Fatalf("ParseCSV merge failed: %v", err)
+		}
+		acc := snap.Accounts[0]
+		if acc.DisplayName == nil || *acc.DisplayName != "ООО Альфа" ||
+			acc.Email == nil || *acc.Email != "a@alpha.test" ||
+			acc.Phone == nil || *acc.Phone != "+79990001122" ||
+			acc.BalanceMinor == nil || *acc.BalanceMinor != 250_000 {
+			t.Fatalf("merged account fields mismatch: %+v", acc)
+		}
+	})
+
+	t.Run("clients.csv ignores service columns and propagates CP1251", func(t *testing.T) {
+		servicesCSV := "account_id,service_id,price,status,expires_at\nacc_1,srv_1,1000,active,2026-12-10\n"
+		clientsUTF8 := "id;название;тариф;status;balance\nacc_1;ООО Клиент;ЛишнийТариф;active;500\n"
+		clientsCP1251, err := charmap.Windows1251.NewEncoder().Bytes([]byte(clientsUTF8))
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := domain.ParseSplitCSV(strings.NewReader(servicesCSV), bytes.NewReader(clientsCP1251), domain.CSVParseOptions{})
+		if err != nil {
+			t.Fatalf("ParseSplitCSV failed: %v", err)
+		}
+		if !snap.DetectedCP1251 {
+			t.Fatal("expected DetectedCP1251=true when clients.csv is CP1251")
+		}
+		if snap.Accounts[0].DisplayName == nil || *snap.Accounts[0].DisplayName != "ООО Клиент" {
+			t.Fatalf("unexpected merged DisplayName: %v", snap.Accounts[0].DisplayName)
+		}
+	})
+
+	t.Run("missing_column reports canonical names without PII", func(t *testing.T) {
+		csvData := "account_id,СекретныйЗаголовокPII,price,status\na1,val,1000,active\n"
+		_, err := domain.ParseCSV(strings.NewReader(csvData), domain.CSVParseOptions{})
+		var valErr *domain.ValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("expected ValidationError, got %v", err)
+		}
+		msg := valErr.Error()
+		if !strings.Contains(msg, "account_id") || !strings.Contains(msg, "price") || !strings.Contains(msg, "status") {
+			t.Fatalf("expected recognized canonical column names in missing_column error, got: %s", msg)
+		}
+		if strings.Contains(msg, "СекретныйЗаголовокPII") {
+			t.Fatalf("raw header leaked into error: %s", msg)
+		}
+	})
+
+	t.Run("too_many_columns > 256", func(t *testing.T) {
+		cols := make([]string, 257)
+		for i := range cols {
+			cols[i] = "col"
+		}
+		_, err := domain.ParseCSV(strings.NewReader(strings.Join(cols, ",")+"\n"), domain.CSVParseOptions{})
+		var valErr *domain.ValidationError
+		if !errors.As(err, &valErr) || len(valErr.Errors) == 0 || valErr.Errors[0].Code != "too_many_columns" {
+			t.Fatalf("expected too_many_columns, got %v", err)
+		}
+	})
+
+	t.Run("too_many_rows > 150000 including empty rows", func(t *testing.T) {
+		var b strings.Builder
+		b.WriteString("account_id,service_id,price,status,expires_at\n")
+		for i := 0; i < 150001; i++ {
+			b.WriteString(",,,,\n")
+		}
+		_, err := domain.ParseCSV(strings.NewReader(b.String()), domain.CSVParseOptions{})
+		var valErr *domain.ValidationError
+		if !errors.As(err, &valErr) || len(valErr.Errors) == 0 || valErr.Errors[0].Code != "too_many_rows" {
+			t.Fatalf("expected too_many_rows for 150001 empty records, got %v", err)
+		}
+	})
+}

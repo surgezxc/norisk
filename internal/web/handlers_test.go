@@ -324,7 +324,7 @@ func TestDemoFullLifecycle(t *testing.T) {
 		"ООО «СеверЛогистик»",
 		"13 823,49 ₽",
 		"Dedicated Xeon E",
-		"Здравствуйте, ООО «СеверЛогистик»!",
+		"Здравствуйте! Пишем по аккаунту ООО «СеверЛогистик».",
 		`data-copy-target="draft-text"`,
 		fmt.Sprintf(`/customers/%d?min_loss=0`, acc002ID),
 		`name="confirm"`,
@@ -413,12 +413,12 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Errorf("GET /report must NOT show low-sample-warning on 170-account demo dataset (>=20 resolved in control)")
 	}
 	for _, want := range []string{
-		"205 410,00 ₽", // work renewed revenue
+		"252 930,00 ₽", // work renewed revenue
 		"37 000,00 ₽",  // contacted renewed revenue (demo_001)
 		"14 500,00 ₽",  // skipped renewed revenue (demo_002 mixed)
-		"64.6%",        // work renewed/resolved (31/48)
-		"61.9%",        // control renewed/resolved (13/21)
-		"+2.7 п.п.",    // delta work (64.6%) - control (61.9%)
+		"70.8%",        // work renewed/resolved (34/48)
+		"47.6%",        // control renewed/resolved (10/21)
+		"+23.2 п.п.",   // delta work (70.8%) - control (47.6%)
 	} {
 		if !strings.Contains(repHTML, want) {
 			t.Errorf("GET /report missing %q", want)

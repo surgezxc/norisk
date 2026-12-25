@@ -3,9 +3,12 @@ package web
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"norisk/internal/backtest"
 	"norisk/internal/cohort"
 	"norisk/internal/config"
 	"norisk/internal/domain"
@@ -133,8 +136,8 @@ func TestEmbeddedDemoDatasetProfiles(t *testing.T) {
 		if rep.LowSampleWarning {
 			t.Errorf("expected LowSampleWarning=false, got true (%q)", rep.LowSampleReason)
 		}
-		if rep.Work.RenewedOfResolvedRate <= rep.Control.RenewedOfResolvedRate {
-			t.Errorf("expected positive work lift: work=%.3f control=%.3f", rep.Work.RenewedOfResolvedRate, rep.Control.RenewedOfResolvedRate)
+		if rep.Work.RenewedOfResolvedRate-rep.Control.RenewedOfResolvedRate < 0.06 {
+			t.Errorf("expected work lift >= +6pp: work=%.3f control=%.3f", rep.Work.RenewedOfResolvedRate, rep.Control.RenewedOfResolvedRate)
 		}
 	})
 
@@ -293,6 +296,73 @@ func TestDemoSeedManagerActionsBreakdown(t *testing.T) {
 				t.Fatalf("expected Contacted rate (%.3f) > NoAction rate (%.3f)",
 					wb.Contacted.RenewedOfResolvedRate, wb.NoAction.RenewedOfResolvedRate)
 			}
+			if len(rep.ReasonBreakdown) < 3 {
+				t.Fatalf("expected >= 3 ReasonBreakdown rows in demo Day 8 report, got %d: %+v", len(rep.ReasonBreakdown), rep.ReasonBreakdown)
+			}
 		})
+	}
+}
+
+func TestDemoDatasetBacktestPassesSpecLift(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	raw1, err := webassets.FS.ReadFile("demo/snapshot_1.csv")
+	if err != nil {
+		t.Fatalf("read demo/snapshot_1.csv: %v", err)
+	}
+	raw2, err := webassets.FS.ReadFile("demo/snapshot_2.csv")
+	if err != nil {
+		t.Fatalf("read demo/snapshot_2.csv: %v", err)
+	}
+	p1 := filepath.Join(tmpDir, "snapshot_1.csv")
+	p2 := filepath.Join(tmpDir, "snapshot_2.csv")
+	if err := os.WriteFile(p1, raw1, 0o600); err != nil {
+		t.Fatalf("write p1: %v", err)
+	}
+	if err := os.WriteFile(p2, raw2, 0o600); err != nil {
+		t.Fatalf("write p2: %v", err)
+	}
+
+	specs := []backtest.SnapshotSpec{
+		{Path: p1, AsOf: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)},
+		{Path: p2, AsOf: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)},
+	}
+
+	balRes, err := backtest.Run(ctx, backtest.Options{
+		Snapshots:     specs,
+		PriceUnit:     domain.PriceUnitRub,
+		ScoringPreset: domain.PresetBalanced,
+	})
+	if err != nil {
+		t.Fatalf("backtest balanced: %v", err)
+	}
+	if balRes.All.Lift == nil || *balRes.All.Lift < 1.50 {
+		t.Fatalf("balanced All Lift = %v, want >= 1.50", balRes.All.Lift)
+	}
+	if balRes.ActiveOnly.Lift == nil || *balRes.ActiveOnly.Lift < 1.50 {
+		t.Fatalf("balanced Active Lift = %v, want >= 1.50", balRes.ActiveOnly.Lift)
+	}
+	bins := make(map[string]backtest.ScoreBin, len(balRes.ScoreBins))
+	for _, b := range balRes.ScoreBins {
+		bins[b.Label] = b
+	}
+	b0 := bins["0-39"].ActualChurnRate
+	b55 := bins["55-69"].ActualChurnRate
+	b70 := bins["70-84"].ActualChurnRate
+	b85 := bins["85-100"].ActualChurnRate
+	if !(b0 < b55 && b55 < b70 && b70 <= b85) {
+		t.Fatalf("non-monotonic calibration: 0-39=%.4f 55-69=%.4f 70-84=%.4f 85-100=%.4f", b0, b55, b70, b85)
+	}
+
+	stRes, err := backtest.Run(ctx, backtest.Options{
+		Snapshots:     specs,
+		PriceUnit:     domain.PriceUnitRub,
+		ScoringPreset: domain.PresetStatus,
+	})
+	if err != nil {
+		t.Fatalf("backtest status: %v", err)
+	}
+	if stRes.ActiveOnly.Lift == nil || *stRes.ActiveOnly.Lift <= 0 {
+		t.Fatalf("status Active Lift = %v, want non-nil > 0", stRes.ActiveOnly.Lift)
 	}
 }

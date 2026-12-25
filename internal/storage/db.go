@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	_ "embed"
 	"encoding/hex"
 	"errors"
@@ -20,12 +21,13 @@ import (
 )
 
 const (
-	currentSchemaVersion     = 2
+	currentSchemaVersion     = 3
 	MetaKeyPIIHashSalt       = "pii_hash_salt"
 	MetaKeySplitSalt         = "split_salt"
 	SettingKeyControlPercent = "control_percent"
 	piiSaltByteLen           = 32
 	CollationRuNocase        = "norisk_ru_nocase"
+	FuncRuFold               = "norisk_ru_fold"
 )
 
 var registerCollationsOnce sync.Once
@@ -38,6 +40,19 @@ func registerSQLiteCollations() {
 	registerCollationsOnce.Do(func() {
 		sqlite.MustRegisterCollationUtf8(CollationRuNocase, func(left, right string) int {
 			return strings.Compare(normalizeRuSortKey(left), normalizeRuSortKey(right))
+		})
+		_ = sqlite.RegisterDeterministicScalarFunction(FuncRuFold, 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			if len(args) == 0 || args[0] == nil {
+				return nil, nil
+			}
+			switch v := args[0].(type) {
+			case string:
+				return normalizeRuSortKey(v), nil
+			case []byte:
+				return normalizeRuSortKey(string(v)), nil
+			default:
+				return normalizeRuSortKey(fmt.Sprint(v)), nil
+			}
 		})
 	})
 }
@@ -223,6 +238,11 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 				return fmt.Errorf("migrate v1 to v2: %w", err)
 			}
 		}
+		if maxVersion < 3 {
+			if err := migrateV2ToV3Tx(ctx, tx, now); err != nil {
+				return fmt.Errorf("migrate v2 to v3: %w", err)
+			}
+		}
 	}
 
 	if _, err := GetPIIHashSaltTx(ctx, tx); err != nil {
@@ -279,7 +299,11 @@ func migrateV1ToV2Tx(ctx context.Context, tx *sql.Tx, now string) error {
 	}
 
 	// Backfill sticky cohorts from each account's earliest work/control assignment if table exists.
-	if waExists, waErr := tableExistsTx(ctx, tx, "work_assignments"); waErr == nil && waExists {
+	waExists, waErr := tableExistsTx(ctx, tx, "work_assignments")
+	if waErr != nil {
+		return fmt.Errorf("check table work_assignments: %w", waErr)
+	}
+	if waExists {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO account_cohorts (account_id, cohort, assigned_at)
 			SELECT wa.account_id, wa.cohort, wa.window_start_at
@@ -296,11 +320,73 @@ func migrateV1ToV2Tx(ctx context.Context, tx *sql.Tx, now string) error {
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)`, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, ?)`, now); err != nil {
 		return fmt.Errorf("record schema migration v2: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 2;`); err != nil {
 		return fmt.Errorf("set user_version=2: %w", err)
+	}
+	return nil
+}
+
+// migrateV2ToV3Tx upgrades an existing v2 SQLite database idempotently to schema v3.
+func migrateV2ToV3Tx(ctx context.Context, tx *sql.Tx, now string) error {
+	alterColumns := []struct {
+		table  string
+		column string
+		ddl    string
+	}{
+		{"services", "service_score", `ALTER TABLE services ADD COLUMN service_score INTEGER CHECK (service_score IS NULL OR (service_score >= 0 AND service_score <= 100))`},
+		{"services", "expected_loss_minor", `ALTER TABLE services ADD COLUMN expected_loss_minor INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0)`},
+		{"services", "factors_json", `ALTER TABLE services ADD COLUMN factors_json TEXT NOT NULL DEFAULT ''`},
+		{"accounts", "top_factors_json", `ALTER TABLE accounts ADD COLUMN top_factors_json TEXT NOT NULL DEFAULT ''`},
+	}
+
+	for _, col := range alterColumns {
+		tExists, tErr := tableExistsTx(ctx, tx, col.table)
+		if tErr != nil {
+			return fmt.Errorf("check table %s: %w", col.table, tErr)
+		}
+		if !tExists {
+			continue
+		}
+		exists, err := columnExistsTx(ctx, tx, col.table, col.column)
+		if err != nil {
+			return fmt.Errorf("check column %s.%s: %w", col.table, col.column, err)
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, col.ddl); err != nil {
+				return fmt.Errorf("add column %s.%s: %w", col.table, col.column, err)
+			}
+		}
+	}
+
+	indexes := []struct {
+		table string
+		ddl   string
+	}{
+		{"service_events", `CREATE INDEX IF NOT EXISTS ix_service_events_assignment_type ON service_events(assignment_id, event_type);`},
+		{"action_logs", `CREATE INDEX IF NOT EXISTS ix_action_logs_account_time ON action_logs(account_id, created_at DESC, id DESC);`},
+		{"work_assignments", `CREATE INDEX IF NOT EXISTS ix_work_assignments_window_cohort ON work_assignments(window_start_at, cohort, expected_loss_minor);`},
+	}
+	for _, idx := range indexes {
+		tExists, tErr := tableExistsTx(ctx, tx, idx.table)
+		if tErr != nil {
+			return fmt.Errorf("check table %s for index: %w", idx.table, tErr)
+		}
+		if !tExists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, idx.ddl); err != nil {
+			return fmt.Errorf("create index on %s: %w", idx.table, err)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?)`, now); err != nil {
+		return fmt.Errorf("record schema migration v3: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 3;`); err != nil {
+		return fmt.Errorf("set user_version=3: %w", err)
 	}
 	return nil
 }

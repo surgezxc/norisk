@@ -474,3 +474,109 @@ func TestRun_UniqueCustomerAggregation_AndLargeGapWarning(t *testing.T) {
 		t.Fatalf("unexpected ActiveOnly metrics: %+v", res.ActiveOnly)
 	}
 }
+
+func TestBacktest_Wave1_TwoFile_MinLoss_Metrics_FreeService_AndPriorPaymentTerm(t *testing.T) {
+	t.Run("ParseSnapshotsFlag two-file syntax", func(t *testing.T) {
+		specs, err := ParseSnapshotsFlag("s1.csv+c1.csv:2026-10-01,s2.csv+c2.csv:2026-11-01")
+		if err != nil {
+			t.Fatalf("ParseSnapshotsFlag split failed: %v", err)
+		}
+		if specs[0].Path != "s1.csv" || specs[0].ClientsPath != "c1.csv" {
+			t.Fatalf("unexpected spec[0]: %+v", specs[0])
+		}
+		for _, bad := range []string{
+			"s1.csv+:2026-10-01,s2.csv:2026-11-01",
+			"+c1.csv:2026-10-01,s2.csv:2026-11-01",
+			"a+b+c:2026-10-01,s2.csv:2026-11-01",
+		} {
+			if _, err := ParseSnapshotsFlag(bad); err == nil {
+				t.Fatalf("expected error for %q", bad)
+			}
+		}
+	})
+
+	dir := t.TempDir()
+	s1 := filepath.Join(dir, "s1.csv")
+	c1 := filepath.Join(dir, "c1.csv")
+	s2 := filepath.Join(dir, "s2.csv")
+	c2 := filepath.Join(dir, "c2.csv")
+
+	// acc_hi: monthly 5000 (high risk, churns in s2, payment_term illegally changes to year in s2 -> must still count 5000/mo churned MRR!).
+	//         Also has a FREE suspended service (price=0) -> must NOT mark acc_hi as non-active in ActiveOnly!
+	// acc_lo: monthly 1000 (low risk, churns in s2; excluded when MinLossMinor=100_000).
+	writeTestFile(t, s1, strings.Join([]string{
+		"account_id,service_id,price,payment_term,status,expires_at,auto_prolong",
+		"acc_hi,srv_hi,5000,month,active,2026-12-03,0",
+		"acc_hi,srv_free,0,month,suspended,2026-12-01,0",
+		"acc_lo,srv_lo,1000,month,active,2026-12-25,1",
+	}, "\n"))
+	writeTestFile(t, c1, strings.Join([]string{
+		"account_id,display_name,balance",
+		"acc_hi,ООО Хай,0",
+		"acc_lo,ИП Лоу,5000",
+	}, "\n"))
+	writeTestFile(t, s2, strings.Join([]string{
+		"account_id,service_id,price,payment_term,status,expires_at,auto_prolong",
+		"acc_hi,srv_hi,5000,year,cancelled,2026-12-03,0",
+		"acc_hi,srv_free,0,month,suspended,2026-12-01,0",
+		"acc_lo,srv_lo,1000,month,cancelled,2026-12-25,1",
+	}, "\n"))
+	writeTestFile(t, c2, strings.Join([]string{
+		"account_id,display_name,balance",
+		"acc_hi,ООО Хай,0",
+		"acc_lo,ИП Лоу,5000",
+	}, "\n"))
+
+	resAll, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: s1, ClientsPath: c1, AsOf: mustDate(t, "2026-12-01")},
+			{Path: s2, ClientsPath: c2, AsOf: mustDate(t, "2026-12-08")},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run two-file failed: %v", err)
+	}
+	if resAll.All.AccountsResolved != 2 || resAll.All.AccountsChurned != 2 {
+		t.Fatalf("expected 2 resolved/churned, got %+v", resAll.All)
+	}
+	if resAll.ActiveOnly.AccountsResolved != 2 {
+		t.Fatalf("free suspended service must NOT exclude acc_hi from ActiveOnly, got %+v", resAll.ActiveOnly)
+	}
+	// Churned MRR = 5000 + 1000 = 6000 RUB = 600_000 minor (NOT 5000/12 + 1000).
+	if resAll.TotalChurnedMRR != 600_000 || resAll.HighChurnedMRR != 500_000 {
+		t.Fatalf("expected TotalChurnedMRR=600000, HighChurnedMRR=500000 (using prior payment_term), got total=%d high=%d", resAll.TotalChurnedMRR, resAll.HighChurnedMRR)
+	}
+	assertApprox(t, resAll.All.QueueShare, 0.5, "queue_share")
+	assertApprox(t, resAll.All.ChurnRecall, 0.5, "churn_recall")
+
+	var textBuf bytes.Buffer
+	if err := FormatText(&textBuf, resAll); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(textBuf.String(), "queue_share: 50.0%") || !strings.Contains(textBuf.String(), "churn_recall: 50.0%") {
+		t.Fatalf("FormatText missing queue_share/churn_recall:\n%s", textBuf.String())
+	}
+
+	var cmpBuf bytes.Buffer
+	if err := FormatComparisonText(&cmpBuf, []Result{resAll}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cmpBuf.String(), "Queue%") || !strings.Contains(cmpBuf.String(), "Recall%") {
+		t.Fatalf("FormatComparisonText missing Queue%%/Recall%%:\n%s", cmpBuf.String())
+	}
+
+	// MinLossMinor filters out acc_lo (expected_loss < 100_000).
+	resMinLoss, err := Run(context.Background(), Options{
+		Snapshots: []SnapshotSpec{
+			{Path: s1, ClientsPath: c1, AsOf: mustDate(t, "2026-12-01")},
+			{Path: s2, ClientsPath: c2, AsOf: mustDate(t, "2026-12-08")},
+		},
+		MinLossMinor: 100_000,
+	})
+	if err != nil {
+		t.Fatalf("Run with MinLossMinor failed: %v", err)
+	}
+	if resMinLoss.All.AccountsResolved != 1 || resMinLoss.HighChurnedMRR != 500_000 {
+		t.Fatalf("MinLossMinor expected only 1 account (acc_hi), got %+v", resMinLoss.All)
+	}
+}

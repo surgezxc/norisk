@@ -1,4 +1,4 @@
--- NoRisk SQLite Schema (v2, PRAGMA user_version = 2)
+-- NoRisk SQLite Schema (v3, PRAGMA user_version = 3)
 -- Драйвер: modernc.org/sqlite (без CGO), режим WAL, foreign_keys = ON, busy_timeout = 5000.
 -- Контракт для всех пакетов (db, ingest, cohort, web) и команды ИИ-агентов.
 --
@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     expected_loss_minor   INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0),
     nearest_payment_minor INTEGER CHECK (nearest_payment_minor IS NULL OR nearest_payment_minor >= 0),
     risk_reason           TEXT    NOT NULL DEFAULT '',
+    top_factors_json      TEXT    NOT NULL DEFAULT '',
     last_run_id           INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT,
     updated_at            TEXT    NOT NULL,
     erased_at             TEXT, -- ISO-8601 UTC или NULL; заполняется при обезличивании ПДн по 152-ФЗ
@@ -64,18 +65,21 @@ CREATE TABLE IF NOT EXISTS accounts (
 
 -- 3. Услуги клиентов (обновляются UPSERT-ом по external_id)
 CREATE TABLE IF NOT EXISTS services (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-    external_id   TEXT    NOT NULL UNIQUE,
-    plan_name     TEXT    NOT NULL DEFAULT '',
-    price_minor   INTEGER NOT NULL CHECK (price_minor >= 0),
-    payment_term  TEXT    NOT NULL DEFAULT 'month'
-                          CHECK (payment_term IN ('hour', 'day', 'week', 'month', 'quarter', 'half_year', 'year', 'other')),
-    status        TEXT    NOT NULL CHECK (status IN ('active', 'suspended', 'cancelled', 'deleted')),
-    created_at    TEXT,   -- ISO-8601 UTC или NULL, если дата создания неизвестна
-    expires_at    TEXT    NOT NULL, -- ISO-8601 UTC
-    auto_prolong  INTEGER CHECK (auto_prolong IS NULL OR auto_prolong IN (0, 1)), -- NULL = неизвестно
-    last_run_id   INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id          INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    external_id         TEXT    NOT NULL UNIQUE,
+    plan_name           TEXT    NOT NULL DEFAULT '',
+    price_minor         INTEGER NOT NULL CHECK (price_minor >= 0),
+    payment_term        TEXT    NOT NULL DEFAULT 'month'
+                                CHECK (payment_term IN ('hour', 'day', 'week', 'month', 'quarter', 'half_year', 'year', 'other')),
+    status              TEXT    NOT NULL CHECK (status IN ('active', 'suspended', 'cancelled', 'deleted')),
+    created_at          TEXT,   -- ISO-8601 UTC или NULL, если дата создания неизвестна
+    expires_at          TEXT    NOT NULL, -- ISO-8601 UTC
+    auto_prolong        INTEGER CHECK (auto_prolong IS NULL OR auto_prolong IN (0, 1)), -- NULL = неизвестно
+    service_score       INTEGER CHECK (service_score IS NULL OR (service_score >= 0 AND service_score <= 100)),
+    expected_loss_minor INTEGER CHECK (expected_loss_minor IS NULL OR expected_loss_minor >= 0),
+    factors_json        TEXT    NOT NULL DEFAULT '',
+    last_run_id         INTEGER NOT NULL REFERENCES score_runs(id) ON DELETE RESTRICT
 );
 
 -- 4. Замороженное назначение в когорту work/control на окно наблюдения (FR-002)
@@ -145,6 +149,15 @@ CREATE INDEX IF NOT EXISTS ix_action_logs_assignment_time
 
 CREATE INDEX IF NOT EXISTS ix_service_events_window_cohort
     ON service_events(detected_at, cohort, account_id);
+
+CREATE INDEX IF NOT EXISTS ix_service_events_assignment_type
+    ON service_events(assignment_id, event_type);
+
+CREATE INDEX IF NOT EXISTS ix_action_logs_account_time
+    ON action_logs(account_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS ix_work_assignments_window_cohort
+    ON work_assignments(window_start_at, cohort, expected_loss_minor);
 
 -- 7. Системные метаданные приложения без ПДн (например, соль для хэширования 152-ФЗ)
 CREATE TABLE IF NOT EXISTS app_meta (

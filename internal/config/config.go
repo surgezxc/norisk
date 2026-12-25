@@ -21,6 +21,7 @@ const (
 	DefaultMinLossRub     = 0
 	DefaultVIPLossRub     = 0
 	DefaultWindowDays     = 30
+	DefaultTimezone       = "Europe/Moscow"
 	MaxLossRub            = math.MaxInt64 / 100
 )
 
@@ -35,6 +36,8 @@ type Config struct {
 	VIPLossRub     int64
 	WindowDays     int
 	ScoringPreset  domain.ScoringPreset
+	Timezone       string
+	Location       *time.Location
 	CookieSecure   bool
 	TrustedOrigins []string
 	TrustedProxies []netip.Prefix
@@ -59,6 +62,24 @@ func (c Config) VIPLossMinor() int64 {
 	return c.VIPLossRub * 100
 }
 
+// ResolvedLocation returns Location if set, or loads Timezone (defaulting to Europe/Moscow).
+func (c Config) ResolvedLocation() *time.Location {
+	if c.Location != nil {
+		return c.Location
+	}
+	tz := strings.TrimSpace(c.Timezone)
+	if tz == "" {
+		tz = DefaultTimezone
+	}
+	if strings.EqualFold(tz, "UTC") {
+		return time.UTC
+	}
+	if loc, err := time.LoadLocation(tz); err == nil {
+		return loc
+	}
+	return time.FixedZone("МСК", 3*3600)
+}
+
 // LoadFromEnv loads and validates configuration from process environment variables.
 func LoadFromEnv() (Config, error) {
 	return Load(os.LookupEnv)
@@ -74,6 +95,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		VIPLossRub:     DefaultVIPLossRub,
 		WindowDays:     DefaultWindowDays,
 		ScoringPreset:  domain.PresetBalanced,
+		Timezone:       DefaultTimezone,
 	}
 
 	if v, ok := lookup("NORISK_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -133,6 +155,20 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		cfg.ScoringPreset = preset
 	}
 
+	if v, ok := lookup("NORISK_TIMEZONE"); ok && strings.TrimSpace(v) != "" {
+		cfg.Timezone = strings.TrimSpace(v)
+	}
+	if strings.EqualFold(cfg.Timezone, "UTC") {
+		cfg.Timezone = "UTC"
+		cfg.Location = time.UTC
+	} else {
+		loc, err := time.LoadLocation(cfg.Timezone)
+		if err != nil {
+			return Config{}, fmt.Errorf("NORISK_TIMEZONE invalid %q: %w", cfg.Timezone, err)
+		}
+		cfg.Location = loc
+	}
+
 	if v, ok := lookup("NORISK_TRUSTED_ORIGINS"); ok && strings.TrimSpace(v) != "" {
 		origins, err := parseTrustedOrigins(v)
 		if err != nil {
@@ -182,10 +218,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 			if !strings.Contains(trimmed, "{account_id}") {
 				return Config{}, fmt.Errorf("NORISK_BILLING_ACCOUNT_URL must contain {account_id} placeholder: %q", trimmed)
 			}
-			testURL := strings.ReplaceAll(trimmed, "{account_id}", "123")
-			u, err := url.Parse(testURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return Config{}, fmt.Errorf("NORISK_BILLING_ACCOUNT_URL must be a valid http(s) URL: %q", trimmed)
+			u1, err1 := url.Parse(strings.ReplaceAll(trimmed, "{account_id}", "123"))
+			u2, err2 := url.Parse(strings.ReplaceAll(trimmed, "{account_id}", "456"))
+			if err1 != nil || err2 != nil || (u1.Scheme != "http" && u1.Scheme != "https") || u1.Host == "" ||
+				u1.User != nil || u2.User != nil || u1.Scheme != u2.Scheme || u1.Host != u2.Host {
+				return Config{}, fmt.Errorf("NORISK_BILLING_ACCOUNT_URL must be a valid http(s) URL without userinfo or authority placeholder: %q", trimmed)
 			}
 			cfg.BillingAccountURL = trimmed
 		}

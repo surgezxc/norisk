@@ -112,9 +112,9 @@ test.describe('Публичный лендинг, обратная связь и
 
     const reportBody = page.locator('#report-body');
     await expect(reportBody.getByTestId('low-sample-warning')).toHaveCount(0);
-    await expect(reportBody).toContainText('205 410,00 ₽');
-    await expect(reportBody).toContainText('76 840,00 ₽');
-    await expect(page.getByTestId('row-work-itt')).toContainText('205 410,00 ₽');
+    await expect(reportBody).toContainText('252 930,00 ₽');
+    await expect(reportBody).toContainText('139 680,00 ₽');
+    await expect(page.getByTestId('row-work-itt')).toContainText('252 930,00 ₽');
 
     // 6. Демо-баннер сохраняет точный текст и ссылки на /landing и /landing#feedback.
     const demoBanner = page.locator('.demo-banner');

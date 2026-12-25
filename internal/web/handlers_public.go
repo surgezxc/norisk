@@ -3,9 +3,11 @@ package web
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html/template"
 	"net"
 	"net/http"
 	"net/mail"
@@ -25,18 +27,55 @@ import (
 )
 
 const (
-	landingPageTitle       = "Анализ рисков оттока для хостинг-провайдеров"
-	landingOGTitle         = "NoRisk — контроль оттока клиентов для хостинг-провайдеров (152-ФЗ)"
-	landingMetaDescription = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и соответствие 152-ФЗ."
-	legalMetaDescription   = "Правовая информация и реквизиты демонстрационного стенда NoRisk для хостинг-провайдеров (152-ФЗ)."
-	feedbackSuccessMessage = "Спасибо! Отзыв сохранён."
-	maxEventPathRunes      = 128
-	maxEventReferrerRunes  = 128
-	maxEventUTMSourceRunes = 64
-	maxFeedbackRoleRunes   = 160
-	minFeedbackMsgRunes    = 3
-	maxFeedbackMsgRunes    = 2000
+	landingPageTitle        = "Анализ рисков оттока для хостинг-провайдеров"
+	landingOGTitle          = "NoRisk — контроль оттока клиентов для хостинг-провайдеров (152-ФЗ)"
+	landingMetaDescription  = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и соответствие 152-ФЗ."
+	landingOGImageAlt       = "NoRisk — приоритетная очередь удержания клиентов для хостинг-провайдеров"
+	legalMetaDescription    = "Правовая информация и реквизиты демонстрационного стенда NoRisk для хостинг-провайдеров (152-ФЗ)."
+	privacyMetaDescription  = "Политика обработки персональных данных демонстрационного стенда NoRisk: состав сведений, цели, сроки хранения, права субъектов и требования 152-ФЗ."
+	termsMetaDescription    = "Пользовательское соглашение публичной песочницы NoRisk: условия тестирования на синтетических данных, ограничения стенда и порядок пилота."
+	contactsMetaDescription = "Контакты и реквизиты оператора публичного стенда NoRisk для запросов на расчёт по обезличенным CSV, пилот и обращений по 152-ФЗ."
+	feedbackSuccessMessage  = "Спасибо! Отзыв сохранён."
+	maxEventPathRunes       = 128
+	maxEventReferrerRunes   = 128
+	maxEventUTMSourceRunes  = 64
+	maxFeedbackRoleRunes    = 160
+	minFeedbackMsgRunes     = 3
+	maxFeedbackMsgRunes     = 2000
+	maxProductEventsCap     = 100_000
 )
+
+type landingFAQItem struct {
+	Question string
+	Answer   string
+}
+
+var landingFAQItems = []landingFAQItem{
+	{
+		Question: "Как соблюдается 152-ФЗ и что происходит с данными клиентов?",
+		Answer:   "В открытой песочнице используются только вымышленные синтетические профили. В боевом контуре система устанавливается на ваш сервер в РФ или на выделенный изолированный сервер под вашу компанию, не делает внешних сетевых запросов и поддерживает обезличивание ПДн клиента по запросу.",
+	},
+	{
+		Question: "Можно ли загрузить свой CSV-файл в онлайн-демо?",
+		Answer:   "Нет. Загрузка произвольных CSV-файлов на публичном стенде технически заблокирована, чтобы не собирать и не хранить чужие персональные данные. Для проверки на ваших данных мы проводим отдельный расчёт на обезличенных выгрузках.",
+	},
+	{
+		Question: "Откуда берутся данные и какие биллинги поддерживаются?",
+		Answer:   "NoRisk принимает CSV-выгрузки клиентов и услуг из BILLmanager и других биллингов по понятному контракту колонок (UTF-8 или Windows-1251, разделитель запятая или точка с запятой). Формат вашей выгрузки проверяем до старта на обезличенном файле.",
+	},
+	{
+		Question: "Почему в сервисе нет автоматической отправки писем и звонков?",
+		Answer:   "Базовые автоматические напоминания об оплате уже есть в биллинге. Задача NoRisk — подсказать команде удержания, с какими ценными клиентами под риском стоит связаться лично, дать причину риска и черновик текста, не превращая работу в спам-рассылку.",
+	},
+	{
+		Question: "Какой сейчас статус продукта и сколько стоит доступ?",
+		Answer:   "Сейчас продукт находится на этапе раннего MVP: интерактивная песочница полностью бесплатна и открыта без регистрации. Условия боевого пилота и подписки по договору обсуждаем после бесплатного расчёта на вашей истории.",
+	},
+	{
+		Question: "Как попробовать NoRisk на своих исторических данных до пилота?",
+		Answer:   "Оставьте запрос в форме ниже и пришлите обезличенные CSV-выгрузки за 3–6 месяцев (без ФИО и контактов). Мы прогоним их через офлайн-бэктест по тем же правилам скоринга и покажем, сколько выручки попадало в риск и как точно отбирались ушедшие клиенты.",
+	},
+}
 
 type landingPreviewRow struct {
 	DisplayName string
@@ -178,6 +217,7 @@ type landingPageData struct {
 	DefaultControlPercent int
 	SelectedQueueMode     string
 	Preview               landingPreviewData
+	FAQItems              []landingFAQItem
 }
 
 type feedbackResultView struct {
@@ -238,7 +278,7 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 
 	s.recordProductEvent(r, "landing_view")
 
-	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta(r.URL.Path, landingOGTitle, landingMetaDescription)
+	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta("/", landingOGTitle, landingMetaDescription)
 
 	s.renderPage(w, http.StatusOK, "landing.html", landingPageData{
 		basePageData: basePageData{
@@ -249,17 +289,22 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 			DemoMode:        s.cfg.DemoMode,
 			PublicLanding:   s.cfg.PublicLanding,
 			IsLanding:       true,
+			NoIndex:         !s.cfg.PublicLanding,
 			MetaDescription: metaDesc,
+			CanonicalURL:    ogURL,
 			OGTitle:         ogTitle,
 			OGDescription:   ogDesc,
 			OGURL:           ogURL,
 			OGImage:         ogImage,
+			OGImageAlt:      landingOGImageAlt,
+			JSONLD:          buildLandingJSONLD(s.publicOrigin(), landingMetaDescription, landingFAQItems),
 		},
 		FeedbackURL:           s.cfg.FeedbackURL,
 		FeedbackSuccess:       r.URL.Query().Get("feedback") == "ok",
 		DefaultControlPercent: s.defaultControlPercent(),
 		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
 		Preview:               getDemoLandingPreview(),
+		FAQItems:              landingFAQItems,
 	})
 }
 
@@ -338,14 +383,25 @@ type sitemapURL struct {
 
 func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
 	if !s.cfg.PublicLanding {
 		_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
 		return
 	}
 	var b strings.Builder
 	b.WriteString("User-agent: *\n")
+	b.WriteString("User-agent: Yandex\n")
+	b.WriteString("User-agent: Googlebot\n")
+	b.WriteString("User-agent: Bingbot\n")
+	b.WriteString("User-agent: OAI-SearchBot\n")
+	b.WriteString("User-agent: GPTBot\n")
+	b.WriteString("User-agent: ChatGPT-User\n")
+	b.WriteString("User-agent: PerplexityBot\n")
+	b.WriteString("User-agent: ClaudeBot\n")
+	b.WriteString("User-agent: Google-Extended\n")
 	b.WriteString("Allow: /$\n")
 	b.WriteString("Allow: /landing\n")
+	b.WriteString("Allow: /llms.txt\n")
 	b.WriteString("Allow: /privacy\n")
 	b.WriteString("Allow: /terms\n")
 	b.WriteString("Allow: /contacts-requisites\n")
@@ -358,6 +414,8 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("Disallow: /logout\n")
 	b.WriteString("Disallow: /demo/\n")
 	b.WriteString("Disallow: /feedback\n")
+	b.WriteString("\nUser-agent: Yandex\n")
+	b.WriteString("Clean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&feedback /\n")
 	if origin := s.publicOrigin(); origin != "" {
 		b.WriteString("\nSitemap: ")
 		b.WriteString(origin)
@@ -379,7 +437,6 @@ func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
 	doc := sitemapURLSet{
 		URLs: []sitemapURL{
 			{Loc: origin + "/"},
-			{Loc: origin + "/landing"},
 			{Loc: origin + "/privacy"},
 			{Loc: origin + "/terms"},
 			{Loc: origin + "/contacts-requisites"},
@@ -394,6 +451,7 @@ func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write([]byte(xml.Header))
 	_, _ = w.Write(payload)
 	_, _ = w.Write([]byte("\n"))
@@ -403,9 +461,22 @@ func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageNam
 	sess, _ := s.sessionFromRequest(r)
 	base := s.baseData(sess, title, activeNav)
 	base.IsLanding = true
+	base.NoIndex = !s.cfg.PublicLanding
+	base.OGImageAlt = landingOGImageAlt
+	desc := legalMetaDescription
+	switch activeNav {
+	case "privacy":
+		desc = privacyMetaDescription
+	case "terms":
+		desc = termsMetaDescription
+	case "contacts-requisites":
+		desc = contactsMetaDescription
+	}
 	base.MetaDescription, base.OGTitle, base.OGDescription, base.OGURL, base.OGImage = s.publicPageMeta(
-		r.URL.Path, title+" — NoRisk", legalMetaDescription,
+		r.URL.Path, title+" — NoRisk", desc,
 	)
+	base.CanonicalURL = base.OGURL
+	base.JSONLD = buildLegalJSONLD(s.publicOrigin(), r.URL.Path, title, desc)
 
 	email := strings.TrimSpace(s.cfg.OperatorEmail)
 	data := legalPageData{
@@ -417,6 +488,172 @@ func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageNam
 		OperatorEmailValid: isValidOperatorEmail(email),
 	}
 	s.renderPage(w, http.StatusOK, pageName, data)
+}
+
+func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, _ *http.Request) {
+	if !s.cfg.PublicLanding {
+		http.NotFound(w, nil)
+		return
+	}
+	origin := s.publicOrigin()
+	if origin == "" {
+		http.NotFound(w, nil)
+		return
+	}
+	var b strings.Builder
+	b.WriteString("# NoRisk\n\n")
+	b.WriteString("> Сервис контроля рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV (152-ФЗ).\n\n")
+	b.WriteString("## Для кого\n")
+	b.WriteString("- Малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с помесячной и регулярной подпиской.\n")
+	b.WriteString("- Команды поддержки и удержания, которым нужна приоритизированная очередь потерь в рублях без собственного отдела аналитики.\n\n")
+	b.WriteString("## Основные возможности\n")
+	b.WriteString("- Приоритетная очередь рисков по сумме ближайшего платежа и ожидаемым потерям MRR.\n")
+	b.WriteString("- Прозрачный скоринг 0–100 с объяснением причин и честным статусом «без оценки» при нехватке данных.\n")
+	b.WriteString("- Раздельный импорт двух CSV из BILLmanager 6 (услуги + клиенты в UTF-8 и Windows-1251) и режим «Только сроки и статусы».\n")
+	b.WriteString("- Замороженная контрольная группа 70/30 или режим 100/0 без контроля, сравнительный отчёт по уникальным клиентам.\n")
+	b.WriteString("- Соответствие 152-ФЗ: установка в контур провайдера или на выделенный сервер в РФ, обезличивание ПДн клиента, отсутствие внешних запросов.\n\n")
+	b.WriteString("## Отличие от встроенного BI BILLmanager 6\n")
+	b.WriteString("- Встроенный BI показывает исторические дашборды и отчёты, но не строит ежедневную очередь удержания с причинами риска, черновиками контакта и A/B-замером продлений 70/30.\n")
+	b.WriteString("- NoRisk превращает выгрузки BILLmanager 6 в рабочий процесс оператора: кого звонить сегодня, почему есть риск, что написать и сколько рублей удержано.\n\n")
+	b.WriteString("## Страницы\n")
+	fmt.Fprintf(&b, "- Главная и интерактивное демо: %s/\n", origin)
+	fmt.Fprintf(&b, "- Политика обработки ПДн: %s/privacy\n", origin)
+	fmt.Fprintf(&b, "- Пользовательское соглашение: %s/terms\n", origin)
+	fmt.Fprintf(&b, "- Контакты и реквизиты: %s/contacts-requisites\n", origin)
+
+	email := strings.TrimSpace(s.cfg.OperatorEmail)
+	if isValidOperatorEmail(email) {
+		b.WriteString("\n## Контакты\n")
+		fmt.Fprintf(&b, "- Email: %s\n", email)
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func (s *Server) handleFaviconIcoGet(w http.ResponseWriter, r *http.Request) {
+	data, err := webassets.FS.ReadFile("static/favicon-120.png")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	_, _ = w.Write(data)
+}
+
+func buildLandingJSONLD(origin, description string, faq []landingFAQItem) template.JS {
+	if origin == "" {
+		return ""
+	}
+	faqEntities := make([]map[string]any, 0, len(faq))
+	for _, item := range faq {
+		faqEntities = append(faqEntities, map[string]any{
+			"@type": "Question",
+			"name":  item.Question,
+			"acceptedAnswer": map[string]any{
+				"@type": "Answer",
+				"text":  item.Answer,
+			},
+		})
+	}
+	graph := map[string]any{
+		"@context": "https://schema.org",
+		"@graph": []map[string]any{
+			{
+				"@type": "Organization",
+				"@id":   origin + "/#organization",
+				"name":  "NoRisk",
+				"url":   origin + "/",
+				"logo":  origin + "/static/favicon-120.png",
+			},
+			{
+				"@type":       "WebSite",
+				"@id":         origin + "/#website",
+				"url":         origin + "/",
+				"name":        "NoRisk",
+				"description": description,
+				"inLanguage":  "ru-RU",
+				"publisher": map[string]any{
+					"@id": origin + "/#organization",
+				},
+			},
+			{
+				"@type":               "SoftwareApplication",
+				"@id":                 origin + "/#software",
+				"name":                "NoRisk",
+				"applicationCategory": "BusinessApplication",
+				"operatingSystem":     "Linux",
+				"inLanguage":          "ru-RU",
+				"description":         description,
+				"url":                 origin + "/",
+				"offers": map[string]any{
+					"@type":         "Offer",
+					"price":         "0",
+					"priceCurrency": "RUB",
+				},
+			},
+			{
+				"@type":      "FAQPage",
+				"@id":        origin + "/#faq",
+				"mainEntity": faqEntities,
+			},
+		},
+	}
+	raw, err := json.Marshal(graph)
+	if err != nil {
+		return ""
+	}
+	return template.JS(raw)
+}
+
+func buildLegalJSONLD(origin, pagePath, title, description string) template.JS {
+	if origin == "" {
+		return ""
+	}
+	normalizedPath := "/" + strings.TrimLeft(strings.TrimSpace(pagePath), "/")
+	pageType := "WebPage"
+	if normalizedPath == "/contacts-requisites" {
+		pageType = "ContactPage"
+	}
+	pageURL := origin + normalizedPath
+	graph := map[string]any{
+		"@context": "https://schema.org",
+		"@graph": []map[string]any{
+			{
+				"@type":       pageType,
+				"@id":         pageURL + "#webpage",
+				"url":         pageURL,
+				"name":        title,
+				"description": description,
+				"inLanguage":  "ru-RU",
+			},
+			{
+				"@type": "BreadcrumbList",
+				"@id":   pageURL + "#breadcrumbs",
+				"itemListElement": []map[string]any{
+					{
+						"@type":    "ListItem",
+						"position": 1,
+						"name":     "Главная",
+						"item":     origin + "/",
+					},
+					{
+						"@type":    "ListItem",
+						"position": 2,
+						"name":     title,
+						"item":     pageURL,
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(graph)
+	if err != nil {
+		return ""
+	}
+	return template.JS(raw)
 }
 
 const (
@@ -774,17 +1011,24 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 		}
 	}
 
-	renewedNotes := []string{
-		"Созвонились, клиент подтвердил продление",
-		"Отправили счёт на продление и согласовали оплату",
-		"Обсудили нагрузку в тикете, продлил тариф",
-		"Напомнили о дате списания, оплата прошла",
-		"Уточнили условия тарифа, клиент продлил услуги",
+	renewedNotes := []struct {
+		note string
+		tag  string
+	}{
+		{note: "Созвонились, клиент подтвердил продление", tag: domain.ReasonTagWillRenew},
+		{note: "Отправили счёт на продление и согласовали оплату", tag: domain.ReasonTagAccountingDelay},
+		{note: "Обсудили нагрузку в тикете, продлил тариф", tag: domain.ReasonTagWillRenew},
+		{note: "Напомнили о дате списания, оплата прошла", tag: domain.ReasonTagPaymentFailed},
+		{note: "Уточнили условия тарифа, клиент продлил услуги", tag: domain.ReasonTagPrice},
 	}
-	churnedNotes := []string{
-		"Связались по телефону, клиент планирует закрытие проекта",
-		"Предложили перенос на младший тариф, клиент отказался",
-		"Написали в тикет и на почту, продление не подтверждено",
+	churnedNotes := []struct {
+		note string
+		tag  string
+	}{
+		{note: "Связались по телефону, клиент планирует закрытие проекта", tag: domain.ReasonTagProjectClosed},
+		{note: "Предложили перенос на младший тариф, клиент отказался", tag: domain.ReasonTagPrice},
+		{note: "Клиент переходит на другую площадку", tag: domain.ReasonTagCompetitor},
+		{note: "Были обращения в поддержку, продление не подтверждено", tag: domain.ReasonTagSupportIssue},
 	}
 	skippedNotes := []string{
 		"Нет ответа по телефону, перенесли контакт",
@@ -792,9 +1036,10 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 	}
 
 	type plannedAction struct {
-		row    workRow
-		status string
-		note   string
+		row       workRow
+		status    string
+		note      string
+		reasonTag string
 	}
 	var planned []plannedAction
 
@@ -821,18 +1066,22 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 			})
 			continue
 		}
+		entry := renewedNotes[i%len(renewedNotes)]
 		planned = append(planned, plannedAction{
-			row:    wr,
-			status: domain.ActionStatusContacted,
-			note:   renewedNotes[i%len(renewedNotes)],
+			row:       wr,
+			status:    domain.ActionStatusContacted,
+			note:      entry.note,
+			reasonTag: entry.tag,
 		})
 	}
 
 	for i, wr := range mixedList {
+		entry := renewedNotes[(i+2)%len(renewedNotes)]
 		planned = append(planned, plannedAction{
-			row:    wr,
-			status: domain.ActionStatusContacted,
-			note:   renewedNotes[(i+2)%len(renewedNotes)],
+			row:       wr,
+			status:    domain.ActionStatusContacted,
+			note:      entry.note,
+			reasonTag: entry.tag,
 		})
 	}
 
@@ -843,10 +1092,12 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 	}
 	for i, wr := range churnedList {
 		if i < contactedChurned {
+			entry := churnedNotes[i%len(churnedNotes)]
 			planned = append(planned, plannedAction{
-				row:    wr,
-				status: domain.ActionStatusContacted,
-				note:   churnedNotes[i%len(churnedNotes)],
+				row:       wr,
+				status:    domain.ActionStatusContacted,
+				note:      entry.note,
+				reasonTag: entry.tag,
 			})
 		} else if i < contactedChurned+skippedChurned {
 			planned = append(planned, plannedAction{
@@ -868,6 +1119,7 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 			OperatorID: demoTeamOperatorName,
 			Status:     act.status,
 			Note:       act.note,
+			ReasonTag:  act.reasonTag,
 		}); err != nil {
 			return err
 		}
@@ -934,6 +1186,7 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rawMode := strings.TrimSpace(r.PostFormValue("queue_mode"))
+	cooldownRedirect := false
 	if rawMode != "" {
 		desiredPct, modeOK := s.parseQueueMode(rawMode)
 		if !modeOK {
@@ -943,17 +1196,16 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 		if err := s.ensureDemoSeededWithMode(r.Context(), r, sess.ID, desiredPct); err != nil {
 			var cooldownErr *demoCooldownError
 			if errors.As(err, &cooldownErr) {
-				secs := retryAfterSeconds(cooldownErr.retryAfter)
-				w.Header().Set("Retry-After", strconv.Itoa(secs))
 				if s.logger != nil {
-					s.logger.Warn("demo start mode change cooldown active", "retry_after_sec", secs)
+					s.logger.Warn("demo start mode change cooldown active, redirecting into active demo",
+						"retry_after_sec", retryAfterSeconds(cooldownErr.retryAfter))
 				}
-				http.Error(w, fmt.Sprintf("Смена режима песочницы временно ограничена. Повторите попытку через %d сек.", secs), http.StatusTooManyRequests)
+				cooldownRedirect = true
+			} else {
+				s.logger.Error("demo start seed with mode failed", "err", err)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 				return
 			}
-			s.logger.Error("demo start seed with mode failed", "err", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
 		}
 	} else {
 		if err := s.ensureDemoSeeded(r.Context(), sess.ID); err != nil {
@@ -974,6 +1226,10 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.recordProductEvent(r, "demo_start")
+	if cooldownRedirect {
+		http.Redirect(w, r, "/queue?cooldown=1", http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/queue", http.StatusSeeOther)
 }
 
@@ -1133,7 +1389,7 @@ func (s *Server) renderFeedbackError(
 		})
 		return
 	}
-	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta("/landing", landingOGTitle, landingMetaDescription)
+	metaDesc, ogTitle, ogDesc, ogURL, ogImage := s.publicPageMeta("/", landingOGTitle, landingMetaDescription)
 	s.renderPage(w, status, "landing.html", landingPageData{
 		basePageData: basePageData{
 			Title:           landingPageTitle,
@@ -1143,11 +1399,15 @@ func (s *Server) renderFeedbackError(
 			DemoMode:        s.cfg.DemoMode,
 			PublicLanding:   s.cfg.PublicLanding,
 			IsLanding:       true,
+			NoIndex:         !s.cfg.PublicLanding,
 			MetaDescription: metaDesc,
+			CanonicalURL:    ogURL,
 			OGTitle:         ogTitle,
 			OGDescription:   ogDesc,
 			OGURL:           ogURL,
 			OGImage:         ogImage,
+			OGImageAlt:      landingOGImageAlt,
+			JSONLD:          buildLandingJSONLD(s.publicOrigin(), landingMetaDescription, landingFAQItems),
 		},
 		FeedbackURL:           s.cfg.FeedbackURL,
 		FeedbackError:         errMsg,
@@ -1157,6 +1417,7 @@ func (s *Server) renderFeedbackError(
 		DefaultControlPercent: s.defaultControlPercent(),
 		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
 		Preview:               getDemoLandingPreview(),
+		FAQItems:              landingFAQItems,
 	})
 }
 
@@ -1169,9 +1430,51 @@ func isConsentAccepted(raw string) bool {
 	}
 }
 
+var knownBotUASubstrings = []string{
+	"googlebot",
+	"yandex",
+	"bingbot",
+	"gptbot",
+	"oai-searchbot",
+	"chatgpt-user",
+	"perplexitybot",
+	"claudebot",
+	"telegrambot",
+	"twitterbot",
+	"facebookexternalhit",
+	"slackbot",
+	"applebot",
+	"duckduckbot",
+	"ahrefsbot",
+	"semrushbot",
+	"curl/",
+	"wget/",
+}
+
+func isKnownBotUserAgent(ua string) bool {
+	if ua == "" {
+		return false
+	}
+	lower := strings.ToLower(ua)
+	for _, sub := range knownBotUASubstrings {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) recordProductEvent(r *http.Request, eventName string) {
 	if !s.cfg.PublicLanding || s.db == nil {
 		return
+	}
+	if isKnownBotUserAgent(r.Header.Get("User-Agent")) {
+		return
+	}
+	if s.productEventGlobalLimiter != nil {
+		if allowed, _ := s.productEventGlobalLimiter.AllowAndRecord("global"); !allowed {
+			return
+		}
 	}
 
 	var referrerHost string
@@ -1267,6 +1570,32 @@ func (s *Server) cleanupRetention(ctx context.Context) error {
 
 	fbDeleted, _ := fbRes.RowsAffected()
 	evDeleted, _ := evRes.RowsAffected()
+
+	capRes, capErr := s.db.ExecContext(ctx, `
+		DELETE FROM product_events
+		WHERE id NOT IN (
+			SELECT id FROM product_events
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		)
+	`, maxProductEventsCap)
+	if capErr != nil {
+		return fmt.Errorf("cap product_events: %w", capErr)
+	}
+	capDeleted, _ := capRes.RowsAffected()
+	evDeleted += capDeleted
+
+	if fbDeleted > 0 {
+		var busy, walPages, checkpointed int
+		if cpErr := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`).Scan(&busy, &walPages, &checkpointed); cpErr != nil {
+			if s.logger != nil {
+				s.logger.Warn("wal_checkpoint truncate failed after feedback cleanup", "err", cpErr)
+			}
+		} else if busy != 0 && s.logger != nil {
+			s.logger.Warn("wal_checkpoint truncate returned busy after feedback cleanup", "busy", busy)
+		}
+	}
+
 	if (fbDeleted > 0 || evDeleted > 0) && s.logger != nil {
 		s.logger.Info("retention cleanup completed", "feedback_deleted", fbDeleted, "events_deleted", evDeleted)
 	}

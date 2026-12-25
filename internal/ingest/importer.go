@@ -3,9 +3,11 @@ package ingest
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"time"
 
 	"norisk/internal/domain"
@@ -25,12 +27,13 @@ const (
 
 // Options configures snapshot ingestion, cohort split, and observation window.
 type Options struct {
-	ControlPercent int
-	MinLossMinor   int64
-	VIPLossMinor   int64
-	WindowDays     int
-	Currency       string
-	ScoringPreset  domain.ScoringPreset
+	ControlPercent       int
+	MinLossMinor         int64
+	VIPLossMinor         int64
+	WindowDays           int
+	Currency             string
+	ScoringPreset        domain.ScoringPreset
+	SkipCohortAssignment bool
 }
 
 // ImportRequest describes an incoming CSV snapshot import.
@@ -390,23 +393,26 @@ func (imp *Importer) importSnapshot(
 	}
 
 	// 6. Diff existing active/suspended services against incoming snapshot BEFORE UPSERT.
-	// Build per-account max price of brand-new active services to avoid false churned on plan replacement/upgrade.
+	// Build per-account 1-to-1 pools of brand-new active service MRRs to avoid false churned on plan replacement/upgrade.
 	prevByExtID := make(map[string]existingServiceRow, len(prevServices))
 	for _, ps := range prevServices {
 		prevByExtID[ps.ExternalID] = ps
 	}
-	maxNewActivePriceByExtAcc := make(map[string]int64)
+	newActiveMRRsByExtAcc := make(map[string][]int64)
 	for _, acc := range filteredAccounts {
 		for _, svc := range acc.Services {
-			if !domain.IsScorableServiceStatus(svc.Status) {
+			if svc.Status != domain.ServiceStatusActive {
 				continue
 			}
 			if _, existed := prevByExtID[svc.ExternalID]; !existed {
-				if svc.PriceMinor > maxNewActivePriceByExtAcc[acc.ExternalID] {
-					maxNewActivePriceByExtAcc[acc.ExternalID] = svc.PriceMinor
-				}
+				mrr := domain.MonthlyPriceMinor(svc.PriceMinor, svc.PaymentTerm)
+				newActiveMRRsByExtAcc[acc.ExternalID] = append(newActiveMRRsByExtAcc[acc.ExternalID], mrr)
 			}
 		}
+	}
+	for extAcc, pool := range newActiveMRRsByExtAcc {
+		sort.Slice(pool, func(i, j int) bool { return pool[i] < pool[j] })
+		newActiveMRRsByExtAcc[extAcc] = pool
 	}
 	accExtIDByDBID := make(map[int64]string)
 	if len(prevServices) > 0 {
@@ -448,36 +454,38 @@ func (imp *Importer) importSnapshot(
 		var newExpiresAt sql.NullString
 
 		if !found {
-			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok {
-				if newMax, hasNew := maxNewActivePriceByExtAcc[extAcc]; hasNew && newMax >= prev.PriceMinor {
-					// Replaced/upgraded service ID in same snapshot: mark deleted in services but skip false churned event.
-					if _, err := tx.ExecContext(ctx, `
-						UPDATE services SET status = ?, last_run_id = ? WHERE id = ?
-					`, domain.ServiceStatusDeleted, runID, prev.ID); err != nil {
-						return ImportResult{}, fmt.Errorf("mark replaced service deleted: %w", err)
-					}
-					continue
+			prevMRR := domain.MonthlyPriceMinor(prev.PriceMinor, prev.PaymentTerm)
+			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok && consumeReplacementMRR(newActiveMRRsByExtAcc, extAcc, prevMRR) {
+				// Replaced/upgraded service ID in same snapshot (1-to-1): mark deleted in services but skip false churned event.
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE services
+					SET status = ?, service_score = NULL, expected_loss_minor = NULL, factors_json = '', last_run_id = ?
+					WHERE id = ?
+				`, domain.ServiceStatusDeleted, runID, prev.ID); err != nil {
+					return ImportResult{}, fmt.Errorf("mark replaced service deleted: %w", err)
 				}
+				continue
 			}
 			eventType = domain.EventTypeChurned
 			amountMinor = prev.PriceMinor
 			newExpiresAt = sql.NullString{Valid: false}
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE services SET status = ?, last_run_id = ? WHERE id = ?
+				UPDATE services
+				SET status = ?, service_score = NULL, expected_loss_minor = NULL, factors_json = '', last_run_id = ?
+				WHERE id = ?
 			`, domain.ServiceStatusDeleted, runID, prev.ID); err != nil {
 				return ImportResult{}, fmt.Errorf("mark missing service deleted: %w", err)
 			}
 			missingAccounts[prev.AccountID] = struct{}{}
 		} else if inc.Status == domain.ServiceStatusCancelled || inc.Status == domain.ServiceStatusDeleted {
-			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok {
-				if newMax, hasNew := maxNewActivePriceByExtAcc[extAcc]; hasNew && newMax >= prev.PriceMinor {
-					continue
-				}
+			prevMRR := domain.MonthlyPriceMinor(prev.PriceMinor, prev.PaymentTerm)
+			if extAcc, ok := accExtIDByDBID[prev.AccountID]; ok && consumeReplacementMRR(newActiveMRRsByExtAcc, extAcc, prevMRR) {
+				continue
 			}
 			eventType = domain.EventTypeChurned
 			amountMinor = prev.PriceMinor
 			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
-		} else if isValidRenewalShift(prev.ExpiresAt, inc.ExpiresAt, prev.PaymentTerm) {
+		} else if inc.Status == domain.ServiceStatusActive && isValidRenewalShift(prev.ExpiresAt, inc.ExpiresAt, prev.PaymentTerm) {
 			eventType = domain.EventTypeRenewed
 			amountMinor = inc.PriceMinor
 			newExpiresAt = sql.NullString{String: domain.FormatUTC(inc.ExpiresAt), Valid: true}
@@ -551,6 +559,67 @@ func (imp *Importer) importSnapshot(
 	candidates := make([]domain.SplitCandidate, 0, len(filteredAccounts))
 	incomingAccountDBIDs := make(map[int64]struct{}, len(filteredAccounts))
 
+	upsertAccStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO accounts (
+			external_id, display_name, email, phone, balance_minor, currency,
+			score_status, risk_score, expected_loss_minor, nearest_payment_minor, risk_reason, top_factors_json,
+			last_run_id, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(external_id) DO UPDATE SET
+			display_name          = excluded.display_name,
+			email                 = excluded.email,
+			phone                 = excluded.phone,
+			balance_minor         = excluded.balance_minor,
+			currency              = excluded.currency,
+			score_status          = excluded.score_status,
+			risk_score            = excluded.risk_score,
+			expected_loss_minor   = excluded.expected_loss_minor,
+			nearest_payment_minor = excluded.nearest_payment_minor,
+			risk_reason           = excluded.risk_reason,
+			top_factors_json      = excluded.top_factors_json,
+			last_run_id           = excluded.last_run_id,
+			updated_at            = excluded.updated_at
+		WHERE accounts.erased_at IS NULL
+		RETURNING id
+	`)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("prepare account upsert: %w", err)
+	}
+	defer func() {
+		if upsertAccStmt != nil {
+			_ = upsertAccStmt.Close()
+		}
+	}()
+
+	upsertSvcStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO services (
+			account_id, external_id, plan_name, price_minor, payment_term,
+			status, created_at, expires_at, auto_prolong,
+			service_score, expected_loss_minor, factors_json, last_run_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(external_id) DO UPDATE SET
+			account_id          = excluded.account_id,
+			plan_name           = excluded.plan_name,
+			price_minor         = excluded.price_minor,
+			payment_term        = excluded.payment_term,
+			status              = excluded.status,
+			created_at          = excluded.created_at,
+			expires_at          = excluded.expires_at,
+			auto_prolong        = excluded.auto_prolong,
+			service_score       = excluded.service_score,
+			expected_loss_minor = excluded.expected_loss_minor,
+			factors_json        = excluded.factors_json,
+			last_run_id         = excluded.last_run_id
+	`)
+	if err != nil {
+		return ImportResult{}, fmt.Errorf("prepare service upsert: %w", err)
+	}
+	defer func() {
+		if upsertSvcStmt != nil {
+			_ = upsertSvcStmt.Close()
+		}
+	}()
+
 	for _, acc := range filteredAccounts {
 		var hist *domain.AccountHistory
 		if existingID, ok := existingAccIDByExt[acc.ExternalID]; ok {
@@ -604,28 +673,13 @@ func (imp *Importer) importSnapshot(
 		if scored.NearestPaymentMinor != nil {
 			nearestPayment = sql.NullInt64{Int64: *scored.NearestPaymentMinor, Valid: true}
 		}
+		topFactorsJSON, jsonErr := marshalRiskFactorsJSON(scored.TopFactors)
+		if jsonErr != nil {
+			return ImportResult{}, fmt.Errorf("marshal account top_factors_json: %w", jsonErr)
+		}
 
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO accounts (
-				external_id, display_name, email, phone, balance_minor, currency,
-				score_status, risk_score, expected_loss_minor, nearest_payment_minor, risk_reason,
-				last_run_id, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(external_id) DO UPDATE SET
-				display_name          = excluded.display_name,
-				email                 = excluded.email,
-				phone                 = excluded.phone,
-				balance_minor         = excluded.balance_minor,
-				currency              = excluded.currency,
-				score_status          = excluded.score_status,
-				risk_score            = excluded.risk_score,
-				expected_loss_minor   = excluded.expected_loss_minor,
-				nearest_payment_minor = excluded.nearest_payment_minor,
-				risk_reason           = excluded.risk_reason,
-				last_run_id           = excluded.last_run_id,
-				updated_at            = excluded.updated_at
-			WHERE accounts.erased_at IS NULL
-		`,
+		var accountID int64
+		if err := upsertAccStmt.QueryRowContext(ctx,
 			acc.ExternalID,
 			displayName,
 			email,
@@ -637,19 +691,22 @@ func (imp *Importer) importSnapshot(
 			expectedLoss,
 			nearestPayment,
 			scored.RiskReason,
+			topFactorsJSON,
 			runID,
 			nowStr,
-		); err != nil {
+		).Scan(&accountID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				// Account is marked erased_at IS NOT NULL; skip without resurrecting PII.
+				continue
+			}
 			return ImportResult{}, fmt.Errorf("upsert account: %w", err)
 		}
-
-		var accountID int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT id FROM accounts WHERE external_id = ?
-		`, acc.ExternalID).Scan(&accountID); err != nil {
-			return ImportResult{}, fmt.Errorf("select upserted account: %w", err)
-		}
 		incomingAccountDBIDs[accountID] = struct{}{}
+
+		scoredByExt := make(map[string]domain.ServiceScore, len(scored.Services))
+		for _, ss := range scored.Services {
+			scoredByExt[ss.Service.ExternalID] = ss
+		}
 
 		for _, svc := range acc.Services {
 			var createdAt sql.NullString
@@ -665,22 +722,19 @@ func (imp *Importer) importSnapshot(
 				autoProlong = sql.NullInt64{Int64: v, Valid: true}
 			}
 
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO services (
-					account_id, external_id, plan_name, price_minor, payment_term,
-					status, created_at, expires_at, auto_prolong, last_run_id
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(external_id) DO UPDATE SET
-					account_id   = excluded.account_id,
-					plan_name    = excluded.plan_name,
-					price_minor  = excluded.price_minor,
-					payment_term = excluded.payment_term,
-					status       = excluded.status,
-					created_at   = excluded.created_at,
-					expires_at   = excluded.expires_at,
-					auto_prolong = excluded.auto_prolong,
-					last_run_id  = excluded.last_run_id
-			`,
+			var svcScore sql.NullInt64
+			var svcExpLoss sql.NullInt64
+			var factorsJSON string
+			if ss, ok := scoredByExt[svc.ExternalID]; ok && ss.Scorable {
+				svcScore = sql.NullInt64{Int64: int64(ss.Score), Valid: true}
+				svcExpLoss = sql.NullInt64{Int64: ss.ExpectedLossMinor, Valid: true}
+				factorsJSON, jsonErr = marshalRiskFactorsJSON(ss.Factors)
+				if jsonErr != nil {
+					return ImportResult{}, fmt.Errorf("marshal service factors_json: %w", jsonErr)
+				}
+			}
+
+			if _, err := upsertSvcStmt.ExecContext(ctx,
 				accountID,
 				svc.ExternalID,
 				svc.PlanName,
@@ -690,6 +744,9 @@ func (imp *Importer) importSnapshot(
 				createdAt,
 				domain.FormatUTC(svc.ExpiresAt),
 				autoProlong,
+				svcScore,
+				svcExpLoss,
+				factorsJSON,
 				runID,
 			); err != nil {
 				return ImportResult{}, fmt.Errorf("upsert service: %w", err)
@@ -708,6 +765,10 @@ func (imp *Importer) importSnapshot(
 			Erased:              false,
 		})
 	}
+	_ = upsertSvcStmt.Close()
+	upsertSvcStmt = nil
+	_ = upsertAccStmt.Close()
+	upsertAccStmt = nil
 
 	// Update accounts that disappeared completely from the snapshot and have no active/suspended services left.
 	for accID := range missingAccounts {
@@ -724,6 +785,7 @@ func (imp *Importer) importSnapshot(
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE accounts
 				SET score_status = ?, risk_score = NULL, expected_loss_minor = NULL,
+				    nearest_payment_minor = NULL, top_factors_json = '',
 				    risk_reason = ?, last_run_id = ?, updated_at = ?
 				WHERE id = ? AND erased_at IS NULL
 			`, domain.ScoreStatusNoScore, "Нет активных или приостановленных услуг", runID, nowStr, accID); err != nil {
@@ -733,72 +795,74 @@ func (imp *Importer) importSnapshot(
 	}
 
 	// 8. Deterministic stratified cohort assignment for eligible candidates without an active window.
-	controlPercent, err := storage.GetControlPercentTx(ctx, tx, imp.opts.ControlPercent)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	if len(activeAssignments) == 0 && controlPercentOverride != nil {
-		if *controlPercentOverride < 0 || *controlPercentOverride > 50 {
-			return ImportResult{}, fmt.Errorf("invalid control_percent %d: must be between 0 and 50", *controlPercentOverride)
-		}
-		controlPercent = *controlPercentOverride
-		if err := storage.SetControlPercentTx(ctx, tx, controlPercent); err != nil {
-			return ImportResult{}, err
-		}
-	}
-
-	existingBucketCounts, err := loadActiveBucketCountsTx(ctx, tx)
-	if err != nil {
-		return ImportResult{}, err
-	}
-
-	assignments := domain.AssignCohorts(candidates, existingBucketCounts, domain.SplitOptions{
-		ControlPercent: controlPercent,
-		MinLossMinor:   imp.opts.MinLossMinor,
-		VIPLossMinor:   imp.opts.VIPLossMinor,
-		SplitSalt:      domain.DefaultSplitSalt,
-	})
-
-	windowEndStr := domain.FormatUTC(asOfUTC.Add(time.Duration(imp.opts.WindowDays) * 24 * time.Hour))
 	assignedWork := 0
 	assignedControl := 0
 	assignedVIP := 0
 
-	for _, a := range assignments {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO work_assignments (
-				account_id, assigned_run_id, cohort, loss_bucket,
-				window_start_at, window_end_at, initial_score, expected_loss_minor, is_active
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-		`,
-			a.AccountID,
-			runID,
-			a.Cohort,
-			a.LossBucket,
-			asOfStr,
-			windowEndStr,
-			a.InitialScore,
-			a.ExpectedLossMinor,
-		); err != nil {
-			return ImportResult{}, fmt.Errorf("insert work_assignment: %w", err)
+	if !imp.opts.SkipCohortAssignment {
+		controlPercent, err := storage.GetControlPercentTx(ctx, tx, imp.opts.ControlPercent)
+		if err != nil {
+			return ImportResult{}, err
 		}
-
-		if a.Cohort == domain.CohortWork || a.Cohort == domain.CohortControl {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT OR IGNORE INTO account_cohorts (account_id, cohort, assigned_at)
-				VALUES (?, ?, ?)
-			`, a.AccountID, a.Cohort, asOfStr); err != nil {
-				return ImportResult{}, fmt.Errorf("insert account_cohort: %w", err)
+		if len(activeAssignments) == 0 && controlPercentOverride != nil {
+			if *controlPercentOverride < 0 || *controlPercentOverride > 50 {
+				return ImportResult{}, fmt.Errorf("invalid control_percent %d: must be between 0 and 50", *controlPercentOverride)
+			}
+			controlPercent = *controlPercentOverride
+			if err := storage.SetControlPercentTx(ctx, tx, controlPercent); err != nil {
+				return ImportResult{}, err
 			}
 		}
 
-		switch a.Cohort {
-		case domain.CohortWork:
-			assignedWork++
-		case domain.CohortControl:
-			assignedControl++
-		case domain.CohortVIPWork:
-			assignedVIP++
+		existingBucketCounts, err := loadActiveBucketCountsTx(ctx, tx)
+		if err != nil {
+			return ImportResult{}, err
+		}
+
+		assignments := domain.AssignCohorts(candidates, existingBucketCounts, domain.SplitOptions{
+			ControlPercent: controlPercent,
+			MinLossMinor:   imp.opts.MinLossMinor,
+			VIPLossMinor:   imp.opts.VIPLossMinor,
+			SplitSalt:      domain.DefaultSplitSalt,
+		})
+
+		windowEndStr := domain.FormatUTC(asOfUTC.Add(time.Duration(imp.opts.WindowDays) * 24 * time.Hour))
+		for _, a := range assignments {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO work_assignments (
+					account_id, assigned_run_id, cohort, loss_bucket,
+					window_start_at, window_end_at, initial_score, expected_loss_minor, is_active
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+			`,
+				a.AccountID,
+				runID,
+				a.Cohort,
+				a.LossBucket,
+				asOfStr,
+				windowEndStr,
+				a.InitialScore,
+				a.ExpectedLossMinor,
+			); err != nil {
+				return ImportResult{}, fmt.Errorf("insert work_assignment: %w", err)
+			}
+
+			if a.Cohort == domain.CohortWork || a.Cohort == domain.CohortControl {
+				if _, err := tx.ExecContext(ctx, `
+					INSERT OR IGNORE INTO account_cohorts (account_id, cohort, assigned_at)
+					VALUES (?, ?, ?)
+				`, a.AccountID, a.Cohort, asOfStr); err != nil {
+					return ImportResult{}, fmt.Errorf("insert account_cohort: %w", err)
+				}
+			}
+
+			switch a.Cohort {
+			case domain.CohortWork:
+				assignedWork++
+			case domain.CohortControl:
+				assignedControl++
+			case domain.CohortVIPWork:
+				assignedVIP++
+			}
 		}
 	}
 
@@ -1087,4 +1151,26 @@ func cloneIntPtr(p *int) *int {
 	}
 	v := *p
 	return &v
+}
+
+func consumeReplacementMRR(poolByAcc map[string][]int64, extAcc string, prevMRR int64) bool {
+	pool := poolByAcc[extAcc]
+	for i, newMRR := range pool {
+		if newMRR >= prevMRR {
+			poolByAcc[extAcc] = append(pool[:i], pool[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func marshalRiskFactorsJSON(factors []domain.RiskFactor) (string, error) {
+	if len(factors) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(factors)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }

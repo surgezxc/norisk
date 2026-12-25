@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -327,11 +328,11 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 		}
 	})
 
-	t.Run("POST /import > 21 MiB in normal mode returns 422 (not 403)", func(t *testing.T) {
+	t.Run("POST /import > 41 MiB in normal mode returns 422 (not 403)", func(t *testing.T) {
 		srv := newTestServer(t, defaultTestConfig())
 		cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
 
-		buildOversizedMultipart := func(includeCSRFCookiedField bool) (*bytes.Buffer, string) {
+		buildOversizedMultipart := func(includeCSRFCookiedField bool, megabytes int) (*bytes.Buffer, string) {
 			var buf bytes.Buffer
 			mw := multipart.NewWriter(&buf)
 			if includeCSRFCookiedField {
@@ -344,7 +345,7 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 				t.Fatalf("CreateFormFile: %v", err)
 			}
 			chunk := bytes.Repeat([]byte("a"), 1<<20) // 1 MiB chunk
-			for i := 0; i < 22; i++ {
+			for i := 0; i < megabytes; i++ {
 				if _, err := fw.Write(chunk); err != nil {
 					t.Fatalf("Write chunk %d: %v", i, err)
 				}
@@ -355,8 +356,25 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 			return &buf, mw.FormDataContentType()
 		}
 
-		// Sub-case A: X-CSRF-Token header (triggers MaxBytesError in handleImportPost).
-		bodyA, ctA := buildOversizedMultipart(false)
+		// Sub-case A: 22 MiB single CSV hits parser 20 MiB limit -> 422.
+		body22, ct22 := buildOversizedMultipart(false, 22)
+		req22 := httptest.NewRequest(http.MethodPost, "http://example.local/import", body22)
+		req22.Header.Set("Content-Type", ct22)
+		req22.Header.Set("X-CSRF-Token", csrf)
+		req22.Header.Set("HX-Request", "true")
+		req22.Header.Set("Origin", "http://example.local")
+		req22.AddCookie(cookie)
+		rec22 := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec22, req22)
+		if rec22.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST /import 22MiB single CSV status = %d, want 422; body=%s", rec22.Code, rec22.Body.String())
+		}
+		if !strings.Contains(rec22.Body.String(), "превышает лимит 20 МБ") {
+			t.Errorf("422 response missing 20MB limit message: %s", rec22.Body.String())
+		}
+
+		// Sub-case B: X-CSRF-Token header > 41 MiB (triggers MaxBytesError in handleImportPost).
+		bodyA, ctA := buildOversizedMultipart(false, 42)
 		reqA := httptest.NewRequest(http.MethodPost, "http://example.local/import", bodyA)
 		reqA.Header.Set("Content-Type", ctA)
 		reqA.Header.Set("X-CSRF-Token", csrf)
@@ -366,14 +384,14 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 		recA := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(recA, reqA)
 		if recA.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("POST /import >21MiB (header CSRF) status = %d, want 422; body=%s", recA.Code, recA.Body.String())
+			t.Fatalf("POST /import >41MiB (header CSRF) status = %d, want 422; body=%s", recA.Code, recA.Body.String())
 		}
 		if !strings.Contains(recA.Body.String(), "превышает максимально допустимый размер") {
 			t.Errorf("422 response missing file_too_large message: %s", recA.Body.String())
 		}
 
-		// Sub-case B: _csrf inside multipart body (triggers MaxBytesError inside extractCSRFToken).
-		bodyB, ctB := buildOversizedMultipart(true)
+		// Sub-case C: _csrf inside multipart body > 41 MiB (triggers MaxBytesError inside extractCSRFToken).
+		bodyB, ctB := buildOversizedMultipart(true, 42)
 		reqB := httptest.NewRequest(http.MethodPost, "http://example.local/import", bodyB)
 		reqB.Header.Set("Content-Type", ctB)
 		reqB.Header.Set("Origin", "http://example.local")
@@ -381,7 +399,7 @@ func TestMultipartGuards_415OnNonImport_403DemoNoRead_And422Over21MiB(t *testing
 		recB := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(recB, reqB)
 		if recB.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("POST /import >21MiB (form CSRF) status = %d, want 422 (not 403); body=%s", recB.Code, recB.Body.String())
+			t.Fatalf("POST /import >41MiB (form CSRF) status = %d, want 422 (not 403); body=%s", recB.Code, recB.Body.String())
 		}
 		if !strings.Contains(recB.Body.String(), "превышает максимально допустимый размер") {
 			t.Errorf("422 response (form CSRF) missing file_too_large message: %s", recB.Body.String())
@@ -499,7 +517,9 @@ func TestActionPanelPreservedOn400_ProgressiveEnhancement_AndErased409(t *testin
 }
 
 func TestXForwardedProtoUsesLastValueAndCacheControlHeaders(t *testing.T) {
-	srv := newTestServer(t, defaultTestConfig())
+	cfg := defaultTestConfig()
+	cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	srv := newTestServer(t, cfg)
 
 	cases := []struct {
 		name  string
@@ -515,6 +535,7 @@ func TestXForwardedProtoUsesLastValueAndCacheControlHeaders(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+			req.RemoteAddr = "127.0.0.1:4321"
 			if tc.proto != "" {
 				req.Header.Set("X-Forwarded-Proto", tc.proto)
 			}
@@ -534,6 +555,21 @@ func TestXForwardedProtoUsesLastValueAndCacheControlHeaders(t *testing.T) {
 		})
 	}
 
+	t.Run("untrusted remote ignores X-Forwarded-Proto https", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+		req.RemoteAddr = "198.51.100.77:4321"
+		req.Header.Set("X-Forwarded-Proto", "https")
+		if srv.isSecureRequest(req) {
+			t.Fatal("expected isSecureRequest=false for untrusted RemoteAddr")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		cookie := extractCookie(t, rec.Result(), SessionCookieName)
+		if cookie.Secure {
+			t.Fatal("expected Set-Cookie Secure=false for untrusted RemoteAddr")
+		}
+	})
+
 	multiHeaderCases := []struct {
 		name    string
 		headers []string
@@ -547,6 +583,7 @@ func TestXForwardedProtoUsesLastValueAndCacheControlHeaders(t *testing.T) {
 	for _, tc := range multiHeaderCases {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+			req.RemoteAddr = "127.0.0.1:4321"
 			for _, h := range tc.headers {
 				req.Header.Add("X-Forwarded-Proto", h)
 			}

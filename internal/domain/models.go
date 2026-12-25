@@ -16,6 +16,8 @@ const (
 
 	MaxCSVSizeBytes     = 20 * 1024 * 1024
 	MaxCSVRows          = 100_000
+	MaxTotalCSVRecords  = 150_000
+	MaxCSVColumns       = 256
 	MaxValidationErrors = 100
 )
 

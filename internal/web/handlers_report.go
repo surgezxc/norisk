@@ -62,8 +62,14 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	isReportHTMX := isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "report-body"
+	base := s.baseData(sess, "Отчёт", "report")
+	if !isReportHTMX {
+		base = s.baseDataWithSidebar(r.Context(), sess, "Отчёт", "report")
+	}
+
 	data := reportPageData{
-		basePageData:  s.baseDataWithSidebar(r.Context(), sess, "Отчёт", "report"),
+		basePageData:  base,
 		WindowDays:    rep.WindowDays,
 		MinLossRub:    minLossRub,
 		NoControlMode: noControlMode,
@@ -79,7 +85,7 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 		data.DeltaAssignedPP = (rep.Work.RenewedOfAssignedRate - rep.Control.RenewedOfAssignedRate) * 100.0
 	}
 
-	if isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "report-body" {
+	if isReportHTMX {
 		s.renderBlock(w, http.StatusOK, "report.html", "report_body", data)
 		return
 	}

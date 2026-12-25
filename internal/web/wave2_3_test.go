@@ -1,0 +1,707 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"norisk/internal/config"
+	"norisk/internal/domain"
+	"norisk/internal/ingest"
+	"norisk/internal/storage"
+)
+
+type spyReader struct {
+	called bool
+}
+
+func (s *spyReader) Read([]byte) (int, error) {
+	s.called = true
+	return 0, io.EOF
+}
+
+func TestLoginGetAndDemoLoginRateLimits(t *testing.T) {
+	t.Run("GET /login without valid session cookie limits at 60 per 5m and avoids session creation", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		srv := newTestServer(t, cfg)
+
+		for i := 0; i < loginGetIPLimit; i++ {
+			req := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+			req.RemoteAddr = "198.51.100.10:1234"
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /login #%d = %d, want 200", i+1, rec.Code)
+			}
+			if i == 0 {
+				cookie := extractCookie(t, rec.Result(), SessionCookieName)
+				// Request WITH valid pre-auth cookie must bypass loginGetIPLimiter.
+				reqWithCookie := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+				reqWithCookie.RemoteAddr = "198.51.100.10:1234"
+				reqWithCookie.AddCookie(cookie)
+				recWithCookie := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(recWithCookie, reqWithCookie)
+				if recWithCookie.Code != http.StatusOK {
+					t.Fatalf("GET /login with valid cookie = %d, want 200", recWithCookie.Code)
+				}
+			}
+		}
+
+		// 61st cookie-less GET /login from same IP -> 429 + Retry-After, no cookie issued.
+		reqOver := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+		reqOver.RemoteAddr = "198.51.100.10:9999"
+		recOver := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(recOver, reqOver)
+		if recOver.Code != http.StatusTooManyRequests {
+			t.Fatalf("61st GET /login = %d, want 429", recOver.Code)
+		}
+		if recOver.Header().Get("Retry-After") == "" {
+			t.Fatal("expected Retry-After header on 429 GET /login")
+		}
+		if len(recOver.Result().Cookies()) != 0 {
+			t.Fatalf("expected no session cookie on 429 GET /login, got %v", recOver.Result().Cookies())
+		}
+	})
+
+	t.Run("POST /login in DemoMode limits at 20 per 5m before RotateToAuthenticated", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.DemoMode = true
+		cfg.AdminPassword = ""
+		srv := newTestServer(t, cfg)
+
+		for i := 0; i < demoLoginIPLimit; i++ {
+			getReq := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+			getReq.RemoteAddr = "198.51.100.20:1000"
+			getRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(getRec, getReq)
+			preCookie := extractCookie(t, getRec.Result(), SessionCookieName)
+			csrf := extractCSRFFromHTML(t, getRec.Body.String())
+
+			postReq := httptest.NewRequest(http.MethodPost, "http://example.local/login", strings.NewReader(url.Values{
+				"_csrf":         {csrf},
+				"operator_name": {"Демо-оператор"},
+			}.Encode()))
+			postReq.RemoteAddr = "198.51.100.20:1001"
+			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			postReq.Header.Set("Origin", "http://example.local")
+			postReq.AddCookie(preCookie)
+			postRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(postRec, postReq)
+			if postRec.Code != http.StatusSeeOther {
+				t.Fatalf("demo POST /login #%d = %d, want 303", i+1, postRec.Code)
+			}
+		}
+
+		// 21st POST /login in demo mode -> 429 + Retry-After, session remains unauthenticated.
+		getReq := httptest.NewRequest(http.MethodGet, "http://example.local/login", nil)
+		getReq.RemoteAddr = "198.51.100.20:1000"
+		getRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(getRec, getReq)
+		preCookie := extractCookie(t, getRec.Result(), SessionCookieName)
+		csrf := extractCSRFFromHTML(t, getRec.Body.String())
+
+		overReq := httptest.NewRequest(http.MethodPost, "http://example.local/login", strings.NewReader(url.Values{
+			"_csrf":         {csrf},
+			"operator_name": {"Демо-оператор"},
+		}.Encode()))
+		overReq.RemoteAddr = "198.51.100.20:1002"
+		overReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		overReq.Header.Set("Origin", "http://example.local")
+		overReq.AddCookie(preCookie)
+		overRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(overRec, overReq)
+		if overRec.Code != http.StatusTooManyRequests || overRec.Header().Get("Retry-After") == "" {
+			t.Fatalf("21st demo POST /login = %d Retry-After=%q, want 429 + Retry-After", overRec.Code, overRec.Header().Get("Retry-After"))
+		}
+		if sess, ok := srv.sessions.Get(preCookie.Value); !ok || sess.Authenticated {
+			t.Fatalf("pre-auth session must NOT rotate on 429 demo login: ok=%v auth=%v", ok, sess.Authenticated)
+		}
+	})
+}
+
+func TestDemoPublicActionRateLimits(t *testing.T) {
+	cfg := defaultTestConfig()
+	cfg.DemoMode = true
+	cfg.PublicLanding = true
+	cfg.DemoAutoSeed = true
+	cfg.AdminPassword = ""
+	srv := newTestServer(t, cfg)
+
+	cookie, csrf, _ := loginViaHTTP(t, srv, "", "")
+	accID := lookupAccountID(t, srv.db, "demo_001")
+
+	for i := 0; i < demoActionIPLimit; i++ {
+		rec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", accID), url.Values{
+			"status": {"contacted"},
+		}, true, "action-panel")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("demo action #%d = %d, want 200; body=%s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 61st action -> 429 + Retry-After + HTML error fragment.
+	overRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", accID), url.Values{
+		"status": {"contacted"},
+	}, true, "action-panel")
+	if overRec.Code != http.StatusTooManyRequests || overRec.Header().Get("Retry-After") == "" {
+		t.Fatalf("61st demo action = %d Retry-After=%q, want 429 + Retry-After", overRec.Code, overRec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(overRec.Body.String(), `data-testid="action-error"`) {
+		t.Errorf("429 demo action response missing HTML action-error fragment: %s", overRec.Body.String())
+	}
+}
+
+func TestProductEventsBotFilterBurstCapAndWALCheckpoint(t *testing.T) {
+	dbPath := t.TempDir() + "/events-wal.db"
+	ctx := context.Background()
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	cfg := defaultTestConfig()
+	cfg.DemoMode = true
+	cfg.PublicLanding = true
+	cfg.DemoAutoSeed = false
+	cfg.AdminPassword = ""
+	srv, err := NewServer(cfg, db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Bots/crawlers are skipped without changing HTML.
+	for _, ua := range []string{
+		"Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+		"Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)",
+		"GPTBot/1.0",
+		"curl/8.4.0",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://example.local/", nil)
+		req.Header.Set("User-Agent", ua)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "NoRisk") {
+			t.Fatalf("GET / with UA=%q = %d", ua, rec.Code)
+		}
+	}
+	var evCount int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&evCount); err != nil {
+		t.Fatalf("count product_events: %v", err)
+	}
+	if evCount != 0 {
+		t.Fatalf("expected 0 product_events for bot User-Agents, got %d", evCount)
+	}
+
+	// 2. Global burst limiter caps product_events at 1000/1h.
+	for i := 0; i < productEventGlobalLimit+5; i++ {
+		req := httptest.NewRequest(http.MethodGet, "http://example.local/", nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		srv.recordProductEvent(req, "landing_view")
+	}
+	if err := db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&evCount); err != nil {
+		t.Fatalf("count product_events after burst: %v", err)
+	}
+	if evCount != productEventGlobalLimit {
+		t.Fatalf("product_events after burst = %d, want %d", evCount, productEventGlobalLimit)
+	}
+
+	// 3. cleanupRetention caps product_events at maxProductEventsCap (100,000) and checkpoints WAL when fbDeleted > 0.
+	tx, err := storage.BeginImmediate(ctx, db)
+	if err != nil {
+		t.Fatalf("BeginImmediate: %v", err)
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO product_events (event_name, path, created_at) VALUES ('landing_view', '/', '2026-12-20T00:00:00Z')`)
+	if err != nil {
+		t.Fatalf("PrepareContext: %v", err)
+	}
+	for i := 0; i < maxProductEventsCap-productEventGlobalLimit+15; i++ {
+		if _, err := stmt.ExecContext(ctx); err != nil {
+			t.Fatalf("insert product_event #%d: %v", i, err)
+		}
+	}
+	_ = stmt.Close()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO feedback_entries (role_or_contact, message, source_page, created_at) VALUES ('old', 'expired message', 'landing', '2020-01-01T00:00:00Z')`); err != nil {
+		t.Fatalf("insert old feedback: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	if err := srv.cleanupRetention(ctx); err != nil {
+		t.Fatalf("cleanupRetention: %v", err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&evCount); err != nil {
+		t.Fatalf("count product_events after cap: %v", err)
+	}
+	if evCount != maxProductEventsCap {
+		t.Fatalf("product_events after retention cap = %d, want %d", evCount, maxProductEventsCap)
+	}
+	var fbCount int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM feedback_entries`).Scan(&fbCount); err != nil {
+		t.Fatalf("count feedback_entries: %v", err)
+	}
+	if fbCount != 0 {
+		t.Fatalf("expected expired feedback deleted, got %d", fbCount)
+	}
+}
+
+func TestImportSemaphoreAndPendingStorePurgeOnErase(t *testing.T) {
+	srv := newTestServer(t, defaultTestConfig())
+	cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
+
+	// Fill importSem (cap=2) -> 3rd concurrent POST /import returns 429 + Retry-After.
+	srv.importSem <- struct{}{}
+	srv.importSem <- struct{}{}
+	snap1 := readFixtureBytes(t, "snapshot_1.csv")
+	rec429 := postMultipartCSV(t, srv, cookie, csrf, "s1.csv", snap1, map[string]string{"as_of": "2026-12-01"}, true)
+	if rec429.Code != http.StatusTooManyRequests || rec429.Header().Get("Retry-After") != "5" {
+		<-srv.importSem
+		<-srv.importSem
+		t.Fatalf("concurrent POST /import beyond semaphore = %d Retry-After=%q, want 429 + Retry-After=5", rec429.Code, rec429.Header().Get("Retry-After"))
+	}
+
+	// Verify 429 happens in requireCSRF BEFORE reading/parsing multipart body (e.g. 41 MiB buffer avoidance).
+	spy := &spyReader{}
+	reqEarly429 := httptest.NewRequest(http.MethodPost, "http://example.local/import", spy)
+	reqEarly429.Header.Set("Content-Type", "multipart/form-data; boundary=testboundary")
+	reqEarly429.Header.Set("Origin", "http://example.local")
+	reqEarly429.Header.Set("HX-Request", "true")
+	reqEarly429.AddCookie(cookie)
+	recEarly429 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recEarly429, reqEarly429)
+	<-srv.importSem
+	<-srv.importSem
+	if recEarly429.Code != http.StatusTooManyRequests || recEarly429.Header().Get("Retry-After") != "5" {
+		t.Fatalf("early multipart 429 = %d Retry-After=%q, want 429 + Retry-After=5", recEarly429.Code, recEarly429.Header().Get("Retry-After"))
+	}
+	if spy.called {
+		t.Fatal("multipart body was read despite importSem being full; expected 429 before ParseMultipartForm")
+	}
+
+	// Import snapshot 1, store pending snapshot containing acc_101, erase acc_101, verify PendingStore purged.
+	if rec := postMultipartCSV(t, srv, cookie, csrf, "s1.csv", snap1, map[string]string{"as_of": "2026-12-01"}, true); rec.Code != http.StatusOK {
+		t.Fatalf("import snap1 = %d", rec.Code)
+	}
+	acc101ID := lookupAccountID(t, srv.db, "acc_101")
+	tok, err := srv.pendingStore.Put("sess-x", ingest.PendingImport{
+		SessionID: "sess-x",
+		AsOf:      time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC),
+		Snapshot: &domain.ParsedSnapshot{
+			Accounts: []domain.ParsedAccount{{ExternalID: "acc_101"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PendingStore.Put: %v", err)
+	}
+	eraseRec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", acc101ID), url.Values{
+		"confirm": {"УДАЛИТЬ"},
+	}, true, "erase-result")
+	if eraseRec.Code != http.StatusOK {
+		t.Fatalf("erase acc_101 = %d; body=%s", eraseRec.Code, eraseRec.Body.String())
+	}
+	if _, confirmErr := srv.importer.ConfirmPending(context.Background(), ingest.ConfirmRequest{
+		PendingToken: tok,
+		SessionID:    "sess-x",
+	}); confirmErr != ingest.ErrPendingNotFound {
+		t.Fatalf("ConfirmPending after erase = %v, want ErrPendingNotFound", confirmErr)
+	}
+}
+
+func TestBillingAccountURLEscaping(t *testing.T) {
+	srvPath := newTestServer(t, config.Config{
+		Addr:              ":8080",
+		DBPath:            ":memory:",
+		DemoMode:          true,
+		BillingAccountURL: "https://bill.example.ru/clients/{account_id}/card?ref={account_id}",
+	})
+	if got := srvPath.buildBillingAccountURL(".."); got != "https://bill.example.ru/clients/%2E%2E/card?ref=.." {
+		t.Errorf("buildBillingAccountURL('..') = %q", got)
+	}
+	if got := srvPath.buildBillingAccountURL("."); got != "https://bill.example.ru/clients/%2E/card?ref=." {
+		t.Errorf("buildBillingAccountURL('.') = %q", got)
+	}
+	if got := srvPath.buildBillingAccountURL("a/b&c=1"); got != "https://bill.example.ru/clients/a%2Fb&c=1/card?ref=a%2Fb%26c%3D1" {
+		t.Errorf("buildBillingAccountURL('a/b&c=1') = %q", got)
+	}
+}
+
+func TestTimezoneFormattingMSKAndUTC(t *testing.T) {
+	ts := time.Date(2026, 12, 1, 10, 15, 0, 0, time.UTC)
+
+	cfgMSK, err := config.Load(func(k string) (string, bool) {
+		if k == "NORISK_ADMIN_PASSWORD" {
+			return "secret", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatalf("config.Load MSK: %v", err)
+	}
+	fnMSK := templateFuncs(cfgMSK.ResolvedLocation())["formatDateTimeRU"].(func(time.Time) string)
+	if got := fnMSK(ts); got != "01.12.2026 13:15 МСК" {
+		t.Fatalf("formatDateTimeRU MSK = %q, want 01.12.2026 13:15 МСК", got)
+	}
+
+	cfgUTC, err := config.Load(func(k string) (string, bool) {
+		switch k {
+		case "NORISK_ADMIN_PASSWORD":
+			return "secret", true
+		case "NORISK_TIMEZONE":
+			return "UTC", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatalf("config.Load UTC: %v", err)
+	}
+	fnUTC := templateFuncs(cfgUTC.ResolvedLocation())["formatDateTimeRU"].(func(time.Time) string)
+	if got := fnUTC(ts); got != "01.12.2026 10:15 UTC" {
+		t.Fatalf("formatDateTimeRU UTC = %q, want 01.12.2026 10:15 UTC", got)
+	}
+}
+
+func TestQueueExportCSV_BOMFiltersAndFormulaInjection(t *testing.T) {
+	// Unit check of sanitizeCSVFormulaCell.
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"=CMD|'/C calc'!A0", "'=CMD|'/C calc'!A0"},
+		{"+SUM(1,2)", "'+SUM(1,2)"},
+		{"-2+3", "'-2+3"},
+		{"@evil_macro", "'@evil_macro"},
+		{"\t=1", "'\t=1"},
+		{"\r=1", "'\r=1"},
+		{"  =1", "'  =1"},
+		{"ООО «Безопасный»", "ООО «Безопасный»"},
+	} {
+		if got := sanitizeCSVFormulaCell(tc.in); got != tc.want {
+			t.Errorf("sanitizeCSVFormulaCell(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	cfg := defaultTestConfig()
+	cfg.ControlPercent = 0
+	srv := newTestServer(t, cfg)
+	cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
+
+	// Unauthenticated GET /queue/export.csv redirects to /login.
+	unauthRec := getPage(t, srv, nil, "/queue/export.csv", false, "")
+	if unauthRec.Code != http.StatusSeeOther || unauthRec.Header().Get("Location") != "/login" {
+		t.Fatalf("unauthenticated /queue/export.csv = %d loc=%q, want 303 /login", unauthRec.Code, unauthRec.Header().Get("Location"))
+	}
+
+	csvBody := strings.Join([]string{
+		"account_id,service_id,display_name,email,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong",
+		`acc_inj1,s1,"=CMD|'/C calc'!A0",inj1@example.test,0,VPS,5000.00,month,active,2026-01-01,2026-12-02,0`,
+		`acc_inj2,s2,"@evil_macro",inj2@example.test,0,VPS,4500.00,month,active,2026-01-01,2026-12-03,0`,
+		`acc_norm,s3,"ООО «Безопасный»",norm@example.test,0,VPS,4000.00,month,active,2026-01-01,2026-12-03,0`,
+	}, "\n")
+	if rec := postMultipartCSV(t, srv, cookie, csrf, "inj.csv", []byte(csvBody), map[string]string{"as_of": "2026-12-01"}, true); rec.Code != http.StatusOK {
+		t.Fatalf("import inj.csv = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	normID := lookupAccountID(t, srv.db, "acc_norm")
+	if er := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", normID), url.Values{"confirm": {"УДАЛИТЬ"}}, true, "erase-result"); er.Code != http.StatusOK {
+		t.Fatalf("erase acc_norm = %d", er.Code)
+	}
+
+	expRec := getPage(t, srv, cookie, "/queue/export.csv?tab=work", false, "")
+	if expRec.Code != http.StatusOK {
+		t.Fatalf("GET /queue/export.csv = %d, want 200", expRec.Code)
+	}
+	if ct := expRec.Header().Get("Content-Type"); ct != "text/csv; charset=utf-8" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	if cd := expRec.Header().Get("Content-Disposition"); !strings.Contains(cd, `norisk-queue.csv`) {
+		t.Errorf("Content-Disposition = %q", cd)
+	}
+	if cc := expRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	raw := expRec.Body.Bytes()
+	if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("export CSV missing UTF-8 BOM")
+	}
+	rows, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+	if err != nil {
+		t.Fatalf("parse exported CSV: %v", err)
+	}
+	if len(rows) != 3 { // header + 2 non-erased rows
+		t.Fatalf("exported CSV rows = %d, want 3 (erased acc_norm excluded): %v", len(rows), rows)
+	}
+	if rows[1][1] != "'=CMD|'/C calc'!A0" || rows[2][1] != "'@evil_macro" {
+		t.Errorf("formula injection cells not escaped: %v", rows)
+	}
+
+	// Filtered export ?q=evil_macro returns only acc_inj2.
+	filtRec := getPage(t, srv, cookie, "/queue/export.csv?tab=work&q=evil_macro", false, "")
+	filtRows, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(filtRec.Body.Bytes(), []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+	if err != nil || len(filtRows) != 2 || filtRows[1][0] != "acc_inj2" {
+		t.Fatalf("filtered export mismatch: err=%v rows=%v", err, filtRows)
+	}
+}
+
+func TestQueueSearchSignalsOOBAndCustomerNextPipeline(t *testing.T) {
+	cfg := defaultTestConfig()
+	cfg.ControlPercent = 0
+	cfg.VIPLossRub = 2000
+	srv := newTestServer(t, cfg)
+	cookie, csrf, _ := loginViaHTTP(t, srv, "Оператор", "top-secret-pass")
+
+	csvBody := strings.Join([]string{
+		"account_id,service_id,display_name,email,phone,balance,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong",
+		`acc_vip,s1,"ООО «Артём-Хост»",artem@example.test,+7 911 555-01-01,0,Dedicated,10000.00,month,active,2026-01-01,2026-12-03,0`,
+		`acc_susp,s2,"ЗАО Облако",oblako@example.test,+7 933 888-03-03,0,VPS,2000.00,month,suspended,2026-01-01,2026-12-12,0`,
+	}, "\n")
+	if rec := postMultipartCSV(t, srv, cookie, csrf, "q.csv", []byte(csvBody), map[string]string{"as_of": "2026-12-01"}, true); rec.Code != http.StatusOK {
+		t.Fatalf("import q.csv = %d", rec.Code)
+	}
+
+	// Search Cyrillic ё/е.
+	recYo := getPage(t, srv, cookie, "/queue?tab=work&q=%D0%B0%D1%80%D1%82%D0%B5%D0%BC", true, "queue-table")
+	if !strings.Contains(recYo.Body.String(), "ООО «Артём-Хост»") || strings.Contains(recYo.Body.String(), "ЗАО Облако") {
+		t.Errorf("Cyrillic ё/е search failed: %s", recYo.Body.String())
+	}
+
+	// Signal filters.
+	recSusp := getPage(t, srv, cookie, "/queue?tab=work&signal=suspended", true, "queue-table")
+	if !strings.Contains(recSusp.Body.String(), "ЗАО Облако") || strings.Contains(recSusp.Body.String(), "ООО «Артём-Хост»") {
+		t.Errorf("signal=suspended failed")
+	}
+	recExp := getPage(t, srv, cookie, "/queue?tab=work&signal=expiring_3d", true, "queue-table")
+	if !strings.Contains(recExp.Body.String(), "ООО «Артём-Хост»") || strings.Contains(recExp.Body.String(), "ЗАО Облако") {
+		t.Errorf("signal=expiring_3d failed")
+	}
+	recVIP := getPage(t, srv, cookie, "/queue?tab=work&signal=vip", true, "queue-table")
+	if !strings.Contains(recVIP.Body.String(), "ООО «Артём-Хост»") || strings.Contains(recVIP.Body.String(), "ЗАО Облако") {
+		t.Errorf("signal=vip failed")
+	}
+
+	// Quick skip in status=pending returns OOB #queue-header-cta, #queue-kpi-strip, #sidebar-status, #sidebar-queue-badge and omits row.
+	vipID := lookupAccountID(t, srv.db, "acc_vip")
+	suspID := lookupAccountID(t, srv.db, "acc_susp")
+	skip1 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", vipID), url.Values{
+		"status":        {"skipped"},
+		"source":        {"queue"},
+		"tab":           {"work"},
+		"filter_status": {"pending"},
+	}, true, fmt.Sprintf("queue-row-%d", vipID))
+	if skip1.Code != http.StatusOK {
+		t.Fatalf("quick skip1 = %d", skip1.Code)
+	}
+	b1 := skip1.Body.String()
+	if strings.Contains(b1, fmt.Sprintf(`id="queue-row-%d"`, vipID)) {
+		t.Errorf("pending quick skip must omit skipped row")
+	}
+	for _, want := range []string{`id="queue-header-cta"`, `id="queue-kpi-strip"`, `id="sidebar-status"`, `id="sidebar-queue-badge"`, `hx-swap-oob="outerHTML"`} {
+		if !strings.Contains(b1, want) {
+			t.Errorf("quick skip OOB missing %q", want)
+		}
+	}
+
+	// Undo vipID, then test next=1 pipeline from customer card -> HX-Redirect to suspID, then to return_to.
+	_ = postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", vipID), url.Values{"status": {"undone"}}, true, "action-panel")
+	// Open customer card with open-redirect return_to check.
+	cardBadRet := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d?min_loss=0&return_to=//evil.example/phish", vipID), false, "")
+	if strings.Contains(cardBadRet.Body.String(), "evil.example") {
+		t.Fatal("open redirect leaked into customer card ReturnURL")
+	}
+	next1 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions?next=1", vipID), url.Values{
+		"status":    {"contacted"},
+		"return_to": {"/queue?tab=work&status=pending"},
+	}, true, "action-panel")
+	if next1.Code != http.StatusOK || !strings.HasPrefix(next1.Header().Get("HX-Redirect"), fmt.Sprintf("/customers/%d?", suspID)) {
+		t.Fatalf("next=1 first action = %d HX-Redirect=%q, want /customers/%d?...", next1.Code, next1.Header().Get("HX-Redirect"), suspID)
+	}
+	next2 := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions?next=1", suspID), url.Values{
+		"status":    {"contacted"},
+		"return_to": {"/queue?tab=work&status=pending"},
+	}, true, "action-panel")
+	if next2.Code != http.StatusOK || next2.Header().Get("HX-Redirect") != "/queue?tab=work&status=pending" {
+		t.Fatalf("next=1 last action = %d HX-Redirect=%q, want /queue?tab=work&status=pending", next2.Code, next2.Header().Get("HX-Redirect"))
+	}
+}
+
+func TestSEOGEOEndpointsJSONLDAndRobotsHeaders(t *testing.T) {
+	t.Run("public landing with TrustedOrigins renders canonical, JSON-LD, llms.txt, favicon.ico, clean robots & sitemap, noindex on login", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.AdminPassword = ""
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		cfg.OperatorEmail = "support@noriskapp.ru"
+		srv := newTestServer(t, cfg)
+
+		for _, path := range []string{"/", "/landing"} {
+			rec := getPage(t, srv, nil, path, false, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", path, rec.Code)
+			}
+			body := rec.Body.String()
+			for _, want := range []string{
+				`<meta name="robots" content="index, follow">`,
+				`<link rel="canonical" href="https://noriskapp.ru/">`,
+				`<meta property="og:site_name" content="NoRisk">`,
+				`<meta property="og:locale" content="ru_RU">`,
+				`<meta property="og:image:alt" content="`,
+				`<meta name="twitter:card" content="summary_large_image">`,
+				`<link rel="icon" type="image/png" sizes="120x120" href="/static/favicon-120.png">`,
+				`<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("GET %s missing %q", path, want)
+				}
+			}
+
+			re := regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
+			m := re.FindStringSubmatch(body)
+			if len(m) < 2 {
+				t.Fatalf("GET %s missing JSON-LD script", path)
+			}
+			var parsed struct {
+				Graph []struct {
+					Type string `json:"@type"`
+				} `json:"@graph"`
+			}
+			if err := json.Unmarshal([]byte(m[1]), &parsed); err != nil {
+				t.Fatalf("GET %s invalid JSON-LD: %v", path, err)
+			}
+			types := map[string]bool{}
+			for _, item := range parsed.Graph {
+				types[item.Type] = true
+			}
+			for _, need := range []string{"Organization", "WebSite", "SoftwareApplication", "FAQPage"} {
+				if !types[need] {
+					t.Errorf("GET %s JSON-LD missing @type %q", path, need)
+				}
+			}
+		}
+
+		// Unique legal meta descriptions without forbidden buzzwords + JSON-LD.
+		descs := map[string]bool{}
+		for _, p := range []string{"/privacy", "/terms", "/contacts-requisites"} {
+			rec := getPage(t, srv, nil, p, false, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", p, rec.Code)
+			}
+			b := rec.Body.String()
+			for _, forbid := range []string{"B2B", "b2b", "умный", "революционный", "экосистема", " ИИ "} {
+				if strings.Contains(b, forbid) {
+					t.Errorf("legal page %s contains forbidden word %q", p, forbid)
+				}
+			}
+			mDesc := regexp.MustCompile(`<meta name="description" content="([^"]+)"`).FindStringSubmatch(b)
+			if len(mDesc) < 2 || descs[mDesc[1]] {
+				t.Errorf("legal page %s missing unique meta description: %v", p, mDesc)
+			} else {
+				descs[mDesc[1]] = true
+			}
+			if !strings.Contains(b, `"BreadcrumbList"`) {
+				t.Errorf("legal page %s missing BreadcrumbList JSON-LD", p)
+			}
+		}
+
+		// GET /llms.txt
+		llmsRec := getPage(t, srv, nil, "/llms.txt", false, "")
+		if llmsRec.Code != http.StatusOK {
+			t.Fatalf("GET /llms.txt = %d, want 200", llmsRec.Code)
+		}
+		if ct := llmsRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain; charset=utf-8") {
+			t.Errorf("/llms.txt Content-Type = %q", ct)
+		}
+		if cc := llmsRec.Header().Get("Cache-Control"); cc != "public, max-age=3600" {
+			t.Errorf("/llms.txt Cache-Control = %q", cc)
+		}
+		llmsBody := llmsRec.Body.String()
+		if !strings.Contains(llmsBody, "BILLmanager 6") || !strings.Contains(llmsBody, "support@noriskapp.ru") {
+			t.Errorf("/llms.txt missing expected sections: %s", llmsBody)
+		}
+		if strings.Contains(strings.ToLower(llmsBody), "github") {
+			t.Errorf("/llms.txt must not link to github")
+		}
+
+		// GET /favicon.ico
+		favRec := getPage(t, srv, nil, "/favicon.ico", false, "")
+		if favRec.Code != http.StatusOK || favRec.Header().Get("Content-Type") != "image/png" || favRec.Header().Get("Cache-Control") != "public, max-age=86400" {
+			t.Fatalf("GET /favicon.ico = %d ct=%q cc=%q", favRec.Code, favRec.Header().Get("Content-Type"), favRec.Header().Get("Cache-Control"))
+		}
+
+		// GET /robots.txt
+		robRec := getPage(t, srv, nil, "/robots.txt", false, "")
+		robBody := robRec.Body.String()
+		for _, want := range []string{"User-agent: GPTBot", "Allow: /llms.txt", "Disallow: /login", "Clean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&feedback /"} {
+			if !strings.Contains(robBody, want) {
+				t.Errorf("/robots.txt missing %q", want)
+			}
+		}
+		if robRec.Header().Get("Cache-Control") != "public, max-age=3600" {
+			t.Errorf("/robots.txt Cache-Control = %q", robRec.Header().Get("Cache-Control"))
+		}
+
+		// GET /login has X-Robots-Tag: noindex, nofollow
+		loginRec := getPage(t, srv, nil, "/login", false, "")
+		if loginRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" || !strings.Contains(loginRec.Body.String(), `<meta name="robots" content="noindex, nofollow">`) {
+			t.Errorf("GET /login missing noindex header/meta: hdr=%q", loginRec.Header().Get("X-Robots-Tag"))
+		}
+
+		// Protected pages have X-Robots-Tag: noindex, nofollow
+		cookie, _, _ := loginViaHTTP(t, srv, "", "")
+		qRec := getPage(t, srv, cookie, "/queue", false, "")
+		if qRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+			t.Errorf("GET /queue missing X-Robots-Tag: noindex, nofollow; got %q", qRec.Header().Get("X-Robots-Tag"))
+		}
+	})
+
+	t.Run("private mode sets X-Robots-Tag noindex and returns 404 for /llms.txt", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = false
+		srv := newTestServer(t, cfg)
+
+		llmsRec := getPage(t, srv, nil, "/llms.txt", false, "")
+		if llmsRec.Code != http.StatusNotFound {
+			t.Fatalf("private /llms.txt = %d, want 404", llmsRec.Code)
+		}
+		loginRec := getPage(t, srv, nil, "/login", false, "")
+		if loginRec.Header().Get("X-Robots-Tag") != "noindex, nofollow" {
+			t.Fatalf("private /login X-Robots-Tag = %q, want noindex, nofollow", loginRec.Header().Get("X-Robots-Tag"))
+		}
+	})
+}
+
+func TestConfigValidationForBillingURLAndTimezone(t *testing.T) {
+	if _, err := config.Load(func(k string) (string, bool) {
+		if k == "NORISK_ADMIN_PASSWORD" {
+			return "secret", true
+		}
+		if k == "NORISK_BILLING_ACCOUNT_URL" {
+			return "https://user:pass@bill.example.ru/{account_id}", true
+		}
+		return "", false
+	}); err == nil {
+		t.Fatal("expected error for userinfo in NORISK_BILLING_ACCOUNT_URL")
+	}
+
+	if _, err := config.Load(func(k string) (string, bool) {
+		if k == "NORISK_ADMIN_PASSWORD" {
+			return "secret", true
+		}
+		if k == "NORISK_TIMEZONE" {
+			return "Bad/Zone", true
+		}
+		return "", false
+	}); err == nil {
+		t.Fatal("expected error for invalid NORISK_TIMEZONE")
+	}
+}

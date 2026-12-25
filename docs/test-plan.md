@@ -2,10 +2,10 @@
 
 ## 1. Главный сценарий (P1 из spec.md) по шагам
 1. Оператор входит в систему (пароль `NORISK_ADMIN_PASSWORD` + `operator_name`) и загружает валидную CSV-выгрузку клиентов и услуг из биллинга (UTF-8 или Windows-1251).
-2. Система в одной транзакции рассчитывает оценку риска услуг (`0..100`, с полом `70` для `suspended`), риск клиента `min(100, max + 4 * max(0, at_risk_count - 1))`, ожидаемые потери с `mitigation = clamp((balance/price)*0.5, 0.0, 0.5)`, текстовую причину риска и черновик обращения; детерминированно распределяет клиентов высокого риска (`>= 70`, выше единого порога `NORISK_MIN_LOSS_RUB`) по корзинам `loss_bucket` (`external_id ASC`) в `work` и `control` (70/30) и выводит VIP (`>= NORISK_VIP_LOSS_RUB`) в `vip_work` вне A/B.
-3. Оператор открывает рабочую очередь (`work` + `vip_work`, сортировка по убыванию потерь), при необходимости пропускает клиента прямо из очереди (`skipped`), открывает карточку клиента, копирует черновик (с fallback на HTTP) и в один клик фиксирует статус `contacted` (с возможностью отмены `undone`) и переходит к «Следующему в очереди».
-4. Через период оператор загружает следующую CSV-выгрузку — система в одной транзакции проверяет предохранитель (> 20 % пропавших активных услуг при `>= 5` активных в базе → `409` + in-memory `pending_token`), закрывает истёкшие окна (`window_end_at < as_of` → `is_active = 0`), сравнивает снимки и фиксирует исходы `renewed` / `churned` (`detected_at = as_of`, маппинг `undone → none`).
-5. Оператор открывает отчёт за период (`window=30|60|90`, единый фильтр `min_loss`) и видит раздельно по всей рабочей группе (`work` ITT) и контрольной группе (`control`): `renewed / resolved`, `renewed / assigned_total`, сумму продлений, категорию `mixed`, отдельно просроченные `suspended`, разбивку внутри `work` (`contacted`/`skipped`/`none`), строку «VIP вне A/B» (без `unassigned`) и предупреждение при `< 20` клиентов с исходами в группе.
+2. Система в одной транзакции рассчитывает оценку риска услуг (скоринг v2: `0..100`, с полом `70` для `suspended` и `stale`), риск клиента `min(100, max + 4 * max(0, at_risk_count - 1))`, ожидаемые потери MRR с сигмоидой вероятности, текстовую причину риска и черновики обращения; детерминированно распределяет клиентов высокого риска (`>= 70`, выше единого порога `NORISK_MIN_LOSS_RUB`) по корзинам `loss_bucket` в хэш-порядке **`SHA256(split_salt + ":" + external_id) ASC`** (с учётом sticky-когорт `account_cohorts`) в `work` и `control` (70/30) и выводит VIP (`>= NORISK_VIP_LOSS_RUB`) в `vip_work` (секция «VIP-клиенты»).
+3. Оператор открывает рабочую очередь (`work` + `vip_work`, сортировка по убыванию ожидаемых потерь), при необходимости использует поиск `q`, фильтры `signal` и быстрый пропуск клиента прямо из очереди (`skipped` с OOB-обновлением), открывает карточку клиента, копирует черновик (с fallback на HTTP), при желании выбирает тег причины `reason_tag` и заметку, в один клик фиксирует статус `contacted` (либо «Отметить и к следующему →», с возможностью отмены `undone`) и переходит к «Следующему в очереди».
+4. Через период оператор загружает следующую CSV-выгрузку — система в одной транзакции проверяет предохранитель (> 20 % пропавших активных услуг при `>= 5` активных в базе → `409` + in-memory `pending_token`), закрывает истёкшие окна (`window_end_at < as_of` → `is_active = 0`), сравнивает снимки (1-к-1 детектор замены/апгрейда MRR, `renewed` строго для `active`) и фиксирует исходы `renewed` / `churned` (`detected_at = as_of`, маппинг `undone → none`).
+5. Оператор открывает отчёт за период (`window=30|60|90`, единый фильтр `min_loss`) и видит раздельно по всей рабочей группе (`work` ITT) и контрольной группе (`control`): `renewed / resolved`, `renewed / assigned_total`, сумму продлений, категорию `mixed`, отдельно просроченные `suspended`, разбивку внутри `work` (`contacted`/`skipped`/`none`), секцию «VIP-клиенты», таблицу «Причины обращений и потерь» (с фактическим потерянным MRR) и предупреждение при `< 20` клиентов с исходами в группе.
 
 Готово, когда: по двум загруженным CSV-снимкам клиент А (`acc_101`, `work`, `contacted`, дата окончания сдвинулась вперёд) получил исход `renewed`, клиент Б (`acc_102`, `control`, услуга удалена) получил исход `churned`, клиент В (`acc_105`, `work`, `skipped`, 1 услуга продлена + 1 отменена) получил `mixed`, все цифры совпали с `docs/fixtures/expected.json`, и выведено предупреждение о малой выборке (`< 20` в группе).
 
@@ -20,20 +20,22 @@
 ## 3. Тесты по уровням
 
 ### E2E (обязательно Playwright)
-- **Playwright E2E (полный конвейер `playwright-test-planner` → `playwright-test-generator` → `playwright-test-healer`)** против живого Go-сервера / Docker-контейнера:
-  - вход через `/login` с паролем и `operator_name` (и сценарий демо-режима);
-  - загрузка Снимка 1 (`snapshot_1.csv` / «Демо-снимок 1») → проверка сводки, очереди `work`, вкладки `control` (без кнопок действий) и `no_score`;
-  - быстрый `skipped` в очереди, переход в карточку клиента, копирование черновика + фиксация `contacted`, отмена `undone` и повторная фиксация, переход по «Следующий в очереди»;
-  - загрузка Снимка 2 (`snapshot_2.csv` / «Демо-снимок 2») → проверка `/report` (`work` vs `control`, `renewed/resolved`, `renewed/assigned_total`, `mixed`, жёлтый баннер `< 20`);
-  - проверка `409`-баннера предохранителя > 20 % (свап HTMX через `<meta name="htmx-config">`, подтверждение через `pending_token`) и `422`-ошибок валидации без ПДн;
-  - обезличивание клиента через `/customers/{id}/erase` (`confirm=DELETE`) и проверка, что клиент исчез из очереди, а агрегаты отчёта сохранились.
+- **Playwright E2E (`specs/norisk-mvp.plan.md` + расширение v2 `specs/norisk-v2-audit-improvements.plan.md`)** против живого Go-сервера / Docker-контейнера:
+  - вход через `/login` с паролем и `operator_name`, неавторизованный редирект, выход (`tests/auth/*`);
+  - загрузка Снимка 1 (`snapshot_1.csv` / демо-режим) → проверка сводки, очереди `work` (и режима 100/0 без контроля), вкладки `control` (read-only) и `no_score` (`tests/p1-core/*`, `tests/demo/*`);
+  - быстрый `skipped` в очереди с OOB-обновлением, поиск `q` и быстрые фильтры `signal`, безопасный экспорт `GET /queue/export.csv` (UTF-8 BOM + защита от CSV Formula Injection), переход в карточку клиента, копирование черновика + фиксация `contacted`, отмена `undone`, «Отметить и к следующему →»;
+  - загрузка Снимка 2 (`snapshot_2.csv` / `POST /demo/advance` в демо) → проверка `/report` (`work` vs `control`, `renewed/resolved`, `renewed/assigned_total`, `mixed`, жёлтый баннер `< 20`, таблица «Причины обращений и потерь»);
+  - проверка `409`-баннера предохранителя > 20 % (свап HTMX через `<meta name="htmx-config">`, подтверждение через `pending_token`), `409` out-of-order и `422`-ошибок валидации без ПДн (`tests/guardrails/*`);
+  - обезличивание клиента через `/customers/{id}/erase` (`confirm=УДАЛИТЬ`) и проверка, что клиент исчез из очереди и `phone` стёрт, а агрегаты отчёта сохранились;
+  - XSS-регрессия в браузере (`tests/guardrails/xss-injection-escaped-in-browser.spec.ts`), CSP/гигиена консоли (`0` ошибок, `0` внешних запросов), сортировка/скролл и адаптивная вёрстка `390px`/`1440px` (`tests/quality/*`);
+  - план v2-сценариев (`specs/norisk-v2-audit-improvements.plan.md`): раздельный импорт BILLmanager 6 (`services.csv + clients.csv` с промежуточными статусами и годовым MRR), режим «Только сроки и статусы», поиск с «ё», OOB-пропуск, экспорт CSV, `DraftShort`/`DraftEmail` и `reason_tag`, лояльность `-10`, SEO/GEO (`/llms.txt`, `/sitemap.xml`, `canonical`, JSON-LD без нарушений CSP).
 
 ### Security-тесты (`internal/web`, гейты G0 и G2)
 1. **Доступ без сессии (`401` / редирект):** `POST /import`, `POST /customers/{id}/actions`, `POST /customers/{id}/erase` и `HX-Request: true` без cookie сессии возвращают `401 Unauthorized`; браузерный `GET /queue` редиректит `303 → /login`.
 2. **CSRF-защита (`403`):** любой `POST` с валидной сессией, но без `_csrf` / `X-CSRF-Token`, с неверным токеном или с чужим `Origin` возвращает `403 Forbidden`.
 3. **Изоляция `control` (`409`):** `POST /customers/{id}/actions` для клиента в `control` (или без активного `WorkAssignment`, или уже обезличенного) возвращает `409 Conflict` и не пишет в `action_logs`.
 4. **Защита от утечки ПДн (152-ФЗ):** при загрузке `docs/fixtures/snapshot_invalid.csv` ни тело ответа `422`, ни захваченный буфер серверных логов не содержат `secret-pii@example.test` и `other-pii@example.test`.
-5. **Обезличивание `/erase` (152-ФЗ):** `POST /customers/{id}/erase` с `confirm=DELETE` заменяет `external_id` на `erased:<hex>`, обнуляет `display_name = NULL`, `email = NULL`, `action_logs.note = NULL`, выставляет `erased_at` и `work_assignments.is_active = 0`, скрывает клиента из `/queue` и `/customers/{id}` (`404`), но сохраняет его обезличенные события `service_events` в `/report`.
+5. **Обезличивание `/erase` (152-ФЗ):** `POST /customers/{id}/erase` с `confirm=УДАЛИТЬ` заменяет `external_id` на `erased:<hex>`, обнуляет `display_name = NULL`, `email = NULL`, `phone = NULL`, `action_logs.note = NULL`, удаляет `account_cohorts`, выставляет `erased_at` и `work_assignments.is_active = 0`, пишет salted SHA-256 tombstone в `erased_external_ids`, очищает `PendingStore.PurgeExternalID` в RAM, скрывает клиента из `/queue` и `/customers/{id}` (`404`), но сохраняет его обезличенные события `service_events` в `/report`.
 6. **Защита демо-режима (`NORISK_DEMO_MODE=true`):** `POST /import` с произвольным CSV возвращает `403 Forbidden` (защита от заливки реальных ПДн на публичный стенд); при `NORISK_DEMO_MODE=false` маршруты `POST /demo/load` и `POST /demo/reset` возвращают `403 Forbidden`.
 
 ### Интеграционные тесты (`internal/ingest`, `internal/cohort`, `internal/report`, `go test -race ./...`)
@@ -61,7 +63,7 @@
    - **отрицательный баланс (`balance_minor < 0`):** `balance_coverage` даёт `+20`, а `mitigation = clamp((balance/price)*0.5, 0.0, 0.5) = 0.0` (потери не превышают `price_minor * P(service_score)`);
    - генератор черновика: подстановка `display_name`/`plan_name` и fallback на `account.external_id`/`service.external_id` при их отсутствии.
 3. **Детерминированный сплит и VIP-граница:**
-   - обход `external_id ASC`, формула `work_count * (100 - split_pct) <= control_count * split_pct` для `70/30`, `50/50`, `100/0` (`NORISK_CONTROL_PERCENT = 0`);
+   - обход в хэш-порядке `SHA256(split_salt + ":" + external_id) ASC`, формула `work_count * (100 - split_pct) <= control_count * split_pct` для `70/30`, `50/50`, `100/0` (`NORISK_CONTROL_PERCENT = 0`), сохранение sticky-когорт (`account_cohorts`);
    - граница VIP строго `>=` (`expected_loss_minor == NORISK_VIP_LOSS_RUB * 100` → `vip_work`, на 1 копейку меньше → `work`/`control`).
 
 ## 4. Откуда берутся ожидаемые значения

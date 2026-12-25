@@ -492,3 +492,78 @@ func TestReport_StickyCohort60d_AndReasonBreakdown(t *testing.T) {
 		t.Fatalf("expected 1 ReasonBreakdown row, got %+v", rep60.ReasonBreakdown)
 	}
 }
+
+func TestReport_ReasonBreakdown_UndoneExcludedAndActualLostMRR(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+	cohortSvc := cohort.NewService(db)
+	reportSvc := report.NewService(db)
+
+	// acc_a: yearly 12 000 RUB (1 000 RUB/mo MRR = 100 000 minor), contacted with ReasonTagPrice, then churns -> LostMRRMinor = 100 000 (not expected_loss_minor!).
+	// acc_b: contacted with ReasonTagCompetitor, then UNDONE (no reason_tag), then churns -> must NOT appear in ReasonBreakdown!
+	snap1 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_a,srv_a,0,12000,year,active,2026-12-03,0",
+		"acc_b,srv_b,0,3000,month,active,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap1),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("snap1: %v", err)
+	}
+
+	var accAID, accBID int64
+	_ = db.QueryRow(`SELECT id FROM accounts WHERE external_id = 'acc_a'`).Scan(&accAID)
+	_ = db.QueryRow(`SELECT id FROM accounts WHERE external_id = 'acc_b'`).Scan(&accBID)
+
+	if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  accAID,
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusContacted,
+		ReasonTag:  domain.ReasonTagPrice,
+	}); err != nil {
+		t.Fatalf("RecordAction acc_a: %v", err)
+	}
+	if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  accBID,
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusContacted,
+		ReasonTag:  domain.ReasonTagCompetitor,
+	}); err != nil {
+		t.Fatalf("RecordAction acc_b contacted: %v", err)
+	}
+	if _, err := cohortSvc.RecordAction(ctx, cohort.ActionRequest{
+		AccountID:  accBID,
+		OperatorID: "Оператор",
+		Status:     domain.ActionStatusUndone,
+	}); err != nil {
+		t.Fatalf("RecordAction acc_b undone: %v", err)
+	}
+
+	snap2 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_a,srv_a,0,12000,year,cancelled,2026-12-03,0",
+		"acc_b,srv_b,0,3000,month,cancelled,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap2),
+		AsOf:   time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("snap2: %v", err)
+	}
+
+	rep, err := reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30})
+	if err != nil {
+		t.Fatalf("BuildReport: %v", err)
+	}
+	if len(rep.ReasonBreakdown) != 1 {
+		t.Fatalf("expected only 1 reason stat (undone acc_b excluded), got %+v", rep.ReasonBreakdown)
+	}
+	rs := rep.ReasonBreakdown[0]
+	if rs.Tag != domain.ReasonTagPrice || rs.CustomersCount != 1 || rs.ChurnedCount != 1 || rs.LostMRRMinor != 100_000 {
+		t.Fatalf("unexpected ReasonStat (expected actual churned MRR 100000): %+v", rs)
+	}
+}

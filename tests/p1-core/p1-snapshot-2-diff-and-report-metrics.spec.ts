@@ -147,7 +147,7 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Рабочая группа' }).locator('td'),
-    ).toHaveText(['1', '1', '1', '0', '0', '100.0%', '100.0%', '5 000,00 ₽', '0 (0 усл.)']);
+    ).toHaveText(['2', '1', '1', '0', '0', '100.0%', '50.0%', '5 000,00 ₽', '0 (0 усл.)']);
 
     await expect(
       mainTable.locator('tbody tr', { hasText: 'Контрольная группа' }).locator('td'),

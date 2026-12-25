@@ -55,8 +55,11 @@ test.describe('Главный сквозной сценарий P1 (обычны
 
     const draftText = page.locator('#draft-text');
     await expect(draftText).toBeVisible();
-    await expect(draftText).toHaveAttribute('readonly', '');
-    await expect(draftText).toHaveValue(/Здравствуйте, ООО Альфа!/);
+    await expect(draftText).toBeEditable();
+    await expect(draftText).not.toHaveAttribute('readonly', '');
+    await expect(page.getByTestId('draft-tab-short')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByTestId('draft-tab-email')).toHaveAttribute('aria-pressed', 'true');
+    await expect(draftText).toHaveValue(/Здравствуйте! Пишем по аккаунту ООО Альфа\./);
     await expect(draftText).toHaveValue(/VPS Pro/);
     await expect(draftText).toHaveValue(/04\.12\.2026/);
     await expect(draftText).toHaveValue(/5 000,00 ₽/);

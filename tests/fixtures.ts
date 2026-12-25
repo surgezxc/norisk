@@ -26,6 +26,8 @@ export interface RuntimeMonitor {
 
 interface NoriskFixtures {
   noriskMode: NoriskMode;
+  noriskEnv: Record<string, string>;
+  noriskTrustServerOrigin: boolean;
   serverUrl: string;
   runtimeMonitor: RuntimeMonitor;
   _autoRuntimeGuards: void;
@@ -193,8 +195,10 @@ function createRuntimeMonitor(): RuntimeMonitor {
 
 export const test = base.extend<NoriskFixtures>({
   noriskMode: ['standard', { option: true }],
+  noriskEnv: [{}, { option: true }],
+  noriskTrustServerOrigin: [false, { option: true }],
 
-  serverUrl: async ({ noriskMode }, use) => {
+  serverUrl: async ({ noriskMode, noriskEnv, noriskTrustServerOrigin }, use) => {
     const binPath = process.env.NORISK_E2E_BIN;
     if (!binPath || !fs.existsSync(binPath)) {
       throw new Error(
@@ -229,6 +233,13 @@ export const test = base.extend<NoriskFixtures>({
     } else {
       env.NORISK_DEMO_MODE = 'false';
       env.NORISK_ADMIN_PASSWORD = DEFAULT_ADMIN_PASSWORD;
+    }
+
+    for (const [key, value] of Object.entries(noriskEnv)) {
+      env[key] = value;
+    }
+    if (noriskTrustServerOrigin && !env.NORISK_TRUSTED_ORIGINS) {
+      env.NORISK_TRUSTED_ORIGINS = serverUrl;
     }
 
     const logs: string[] = [];

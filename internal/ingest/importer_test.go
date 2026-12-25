@@ -1235,3 +1235,121 @@ func TestImportDiff_PromisedPaymentAndUpgradeReplacement(t *testing.T) {
 		t.Fatalf("expected 0 renewed / 0 churned for +2d shift and upgrade replacement, got renewed=%d churned=%d", res2.RenewedEvents, res2.ChurnedEvents)
 	}
 }
+
+func TestImportDiff_Wave1_SmartDiff_OneToOne_MRR_SuspendedAndPersistence(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0, WindowDays: 30}, nil)
+	t.Cleanup(imp.Close)
+
+	// Snap 1:
+	// - acc_1to1: 3 active services (1000, 2000, 3000) -> in snap2 only 1 new active (2500) => covers at most 1 (1000 or 2000), other 2 churn!
+	// - acc_susp_new: 1 active service (2000) -> replaced by 1 new SUSPENDED service (5000) => must churn!
+	// - acc_mrr: 1 monthly service (3000/mo) -> replaced by 1 yearly service (12000/yr = 1000/mo MRR < 3000) => must churn!
+	// - acc_susp_shift: 1 suspended service -> date shifts +30d while still suspended => must NOT write renewed!
+	// - acc_disappear: 1 active service -> disappears completely in snap2 => nearest_payment_minor=NULL, top_factors_json=''!
+	snap1 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_1to1,s1_a,0,1000,month,active,2026-12-03,0",
+		"acc_1to1,s1_b,0,2000,month,active,2026-12-03,0",
+		"acc_1to1,s1_c,0,3000,month,active,2026-12-03,0",
+		"acc_susp_new,s2_old,0,2000,month,active,2026-12-03,0",
+		"acc_mrr,s3_old,0,3000,month,active,2026-12-03,0",
+		"acc_susp_shift,s4_s,0,2000,month,suspended,2026-12-03,0",
+		"acc_disappear,s5_d,0,2000,month,active,2026-12-03,0",
+	}, "\n")
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(snap1),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("import snap1: %v", err)
+	}
+
+	// Verify persisted service_score, expected_loss_minor, factors_json, top_factors_json.
+	var svcScore, svcLoss sql.NullInt64
+	var factorsJSON, topFactorsJSON string
+	if err := db.QueryRow(`SELECT service_score, expected_loss_minor, factors_json FROM services WHERE external_id = 's1_a'`).Scan(&svcScore, &svcLoss, &factorsJSON); err != nil {
+		t.Fatalf("query persisted service scoring: %v", err)
+	}
+	if !svcScore.Valid || svcScore.Int64 <= 0 || !svcLoss.Valid || svcLoss.Int64 <= 0 || factorsJSON == "" {
+		t.Fatalf("expected persisted service_score/loss/factors_json, got score=%+v loss=%+v json=%q", svcScore, svcLoss, factorsJSON)
+	}
+	if err := db.QueryRow(`SELECT top_factors_json FROM accounts WHERE external_id = 'acc_1to1'`).Scan(&topFactorsJSON); err != nil {
+		t.Fatalf("query persisted account top_factors_json: %v", err)
+	}
+	if topFactorsJSON == "" {
+		t.Fatal("expected non-empty accounts.top_factors_json")
+	}
+
+	snap2 := strings.Join([]string{
+		"account_id,service_id,balance,price,payment_term,status,expires_at,auto_prolong",
+		"acc_1to1,s1_new,0,2500,month,active,2027-01-03,0",
+		"acc_susp_new,s2_new,0,5000,month,suspended,2027-01-03,0",
+		"acc_mrr,s3_new,0,12000,year,active,2027-12-03,0",
+		"acc_susp_shift,s4_s,0,2000,month,suspended,2027-01-03,0",
+	}, "\n")
+	res2, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader:      strings.NewReader(snap2),
+		AsOf:        time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC),
+		ConfirmDrop: true,
+	})
+	if err != nil {
+		t.Fatalf("import snap2: %v", err)
+	}
+	// Renewed: 0 (acc_susp_shift stays suspended -> no renewed!).
+	// Churned: acc_1to1 (2 of 3 churn), acc_susp_new (1), acc_mrr (1), acc_disappear (1) = 5 total.
+	if res2.RenewedEvents != 0 || res2.ChurnedEvents != 5 {
+		t.Fatalf("expected renewed=0, churned=5, got renewed=%d churned=%d", res2.RenewedEvents, res2.ChurnedEvents)
+	}
+
+	// Verify disappeared account wiped nearest_payment_minor and top_factors_json.
+	var np sql.NullInt64
+	var tf string
+	if err := db.QueryRow(`SELECT nearest_payment_minor, top_factors_json FROM accounts WHERE external_id = 'acc_disappear'`).Scan(&np, &tf); err != nil {
+		t.Fatalf("query disappeared account: %v", err)
+	}
+	if np.Valid || tf != "" {
+		t.Fatalf("expected disappeared account nearest_payment_minor=NULL and top_factors_json='', got np=%+v tf=%q", np, tf)
+	}
+
+	// Verify both replaced and missing deleted services wiped stale service_score, expected_loss_minor, factors_json.
+	for _, extID := range []string{"s1_a", "s1_b", "s1_c", "s5_d"} {
+		var st string
+		var sc, sl sql.NullInt64
+		var fj string
+		if err := db.QueryRow(`SELECT status, service_score, expected_loss_minor, factors_json FROM services WHERE external_id = ?`, extID).
+			Scan(&st, &sc, &sl, &fj); err != nil {
+			t.Fatalf("query deleted service %s: %v", extID, err)
+		}
+		if st != domain.ServiceStatusDeleted || sc.Valid || sl.Valid || fj != "" {
+			t.Fatalf("service %s after deletion = status=%q score=%+v loss=%+v factors=%q, want deleted + NULL/NULL/''", extID, st, sc, sl, fj)
+		}
+	}
+}
+
+func TestImporter_SkipCohortAssignment(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	imp := ingest.NewImporter(db, ingest.Options{
+		ControlPercent:       30,
+		WindowDays:           30,
+		SkipCohortAssignment: true,
+	}, nil)
+	t.Cleanup(imp.Close)
+
+	csvData := "account_id,service_id,balance,price,status,expires_at,auto_prolong\nacc_1,srv_1,0,5000,active,2026-12-03,0\n"
+	res, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader(csvData),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	if res.AssignedWork != 0 || res.AssignedControl != 0 || res.AssignedVIP != 0 {
+		t.Fatalf("expected 0 cohort assignments when SkipCohortAssignment=true, got %+v", res)
+	}
+	var cnt int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM work_assignments`).Scan(&cnt); err != nil || cnt != 0 {
+		t.Fatalf("expected 0 work_assignments in DB, got %d (err=%v)", cnt, err)
+	}
+}

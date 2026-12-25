@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -105,6 +104,23 @@ func (s *Server) handleImportGet(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, http.StatusOK, "import.html", data)
 }
 
+func (s *Server) tryAcquireImportSem(w http.ResponseWriter, r *http.Request, sess Session) (func(), bool) {
+	if s.importSem == nil {
+		return func() {}, true
+	}
+	select {
+	case s.importSem <- struct{}{}:
+		return func() { <-s.importSem }, true
+	default:
+		w.Header().Set("Retry-After", "5")
+		s.renderImportOutcome(w, r, sess, http.StatusTooManyRequests, importResultView{
+			Kind:    "error",
+			Message: "Сервер уже обрабатывает несколько импортов. Повторите попытку через несколько секунд.",
+		})
+		return nil, false
+	}
+}
+
 func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 	sess, _ := SessionFromContext(r.Context())
 
@@ -116,7 +132,7 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	mediaType := requestMediaType(r)
 	if mediaType == "multipart/form-data" {
 		defer func() {
 			if r.MultipartForm != nil {
@@ -152,6 +168,12 @@ func (s *Server) handleImportPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else {
+		release, ok := s.tryAcquireImportSem(w, r, sess)
+		if !ok {
+			return
+		}
+		defer release()
+
 		r.Body = http.MaxBytesReader(w, r.Body, maxFormBodyBytes)
 		if err := r.ParseForm(); err != nil {
 			var maxErr *http.MaxBytesError

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +29,11 @@ const (
 	StatusFilterContacted = "contacted"
 	StatusFilterSkipped   = "skipped"
 
+	SignalAll        = "all"
+	SignalSuspended  = "suspended"
+	SignalExpiring3D = "expiring_3d"
+	SignalVIP        = "vip"
+
 	SortDefault    = ""
 	SortLossDesc   = "loss_desc"
 	SortLossAsc    = "loss_asc"
@@ -40,6 +46,7 @@ const (
 
 	DefaultPageSize    = 50
 	MaxPageSize        = 200
+	MaxExportRows      = 10_000
 	MaxNoteRunes       = 1000
 	maxActionLogsLimit = 200
 )
@@ -60,9 +67,25 @@ type QueueFilter struct {
 	Tab          string
 	MinLossMinor int64
 	Status       string
+	Signal       string
+	Search       string
 	Sort         string
 	Page         int
 	PageSize     int
+}
+
+// NormalizeQueueSignal validates raw against the queue signal whitelist and returns SignalAll for unknown/empty values.
+func NormalizeQueueSignal(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case SignalSuspended:
+		return SignalSuspended
+	case SignalExpiring3D:
+		return SignalExpiring3D
+	case SignalVIP:
+		return SignalVIP
+	default:
+		return SignalAll
+	}
 }
 
 // NormalizeQueueSort validates raw against the queue sort whitelist and returns "" for unknown/empty values.
@@ -138,6 +161,17 @@ type QueueSummary struct {
 	FirstPendingAccountID *int64
 }
 
+// SidebarSummary holds lightweight counts for the persistent navigation sidebar.
+type SidebarSummary struct {
+	HasRuns       bool
+	LatestAsOf    time.Time
+	AccountsTotal int
+	WorkTotal     int
+	WorkPending   int
+	WorkHandled   int
+	ControlCount  int
+}
+
 // QueueItem represents one row in the work/control/no_score queue.
 type QueueItem struct {
 	AccountID           int64
@@ -155,6 +189,8 @@ type QueueItem struct {
 	RiskReason          string
 	ActionStatus        string // none | contacted | skipped
 	ResolvedRenewed     bool   // true when renewed inside active window and current risk_score < 70
+	NearestExpiresAt    *time.Time
+	HasSuspended        bool
 	WindowEndAt         *time.Time
 	UpdatedAt           time.Time
 }
@@ -292,14 +328,10 @@ func (s *Service) WithClock(now func() time.Time) *Service {
 
 // ListQueue queries paginated queue items for tabs work (work+vip_work), control, low_risk, or no_score.
 func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResult, error) {
-	tab := filter.Tab
-	if tab != TabWork && tab != TabControl && tab != TabLowRisk && tab != TabNoScore {
-		tab = TabWork
-	}
-	status := filter.Status
-	if status != StatusFilterAll && status != StatusFilterPending && status != StatusFilterContacted && status != StatusFilterSkipped {
-		status = StatusFilterAll
-	}
+	tab := normalizeQueueTab(filter.Tab)
+	status := normalizeQueueStatus(filter.Status)
+	signal := NormalizeQueueSignal(filter.Signal)
+	search := strings.TrimSpace(filter.Search)
 	minLoss := filter.MinLossMinor
 	if minLoss < 0 {
 		minLoss = 0
@@ -322,7 +354,12 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	tabCounts, err := countTabsTx(ctx, tx, minLoss)
+	expiringCutoffStr, err := loadExpiring3DCutoffTx(ctx, tx, signal)
+	if err != nil {
+		return QueueResult{}, err
+	}
+
+	tabCounts, err := countTabsTx(ctx, tx, minLoss, search, signal, expiringCutoffStr)
 	if err != nil {
 		return QueueResult{}, err
 	}
@@ -333,32 +370,43 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	}
 
 	var totalCount int
-	var items []QueueItem
-	effectiveSort := EffectiveQueueSort(tab, filter.Sort)
-
 	switch tab {
 	case TabNoScore:
 		totalCount = tabCounts.NoScore
-		items, err = queryNoScoreQueueTx(ctx, tx, effectiveSort, page, pageSize)
 	case TabLowRisk:
 		totalCount = tabCounts.LowRisk
-		items, err = queryLowRiskQueueTx(ctx, tx, effectiveSort, page, pageSize)
 	case TabControl:
 		totalCount = tabCounts.Control
-		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, effectiveSort, page, pageSize)
 	default:
-		totalCount, err = countWorkQueueTx(ctx, tx, minLoss, status)
-		if err == nil {
-			items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, effectiveSort, page, pageSize)
+		totalCount, err = countWorkQueueTx(ctx, tx, minLoss, status, search, signal, expiringCutoffStr)
+		if err != nil {
+			return QueueResult{}, err
 		}
-	}
-	if err != nil {
-		return QueueResult{}, err
 	}
 
 	totalPages := 1
 	if totalCount > 0 {
 		totalPages = (totalCount + pageSize - 1) / pageSize
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+
+	var items []QueueItem
+	effectiveSort := EffectiveQueueSort(tab, filter.Sort)
+
+	switch tab {
+	case TabNoScore:
+		items, err = queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+	case TabLowRisk:
+		items, err = queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+	case TabControl:
+		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+	default:
+		items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+	}
+	if err != nil {
+		return QueueResult{}, err
 	}
 
 	return QueueResult{
@@ -373,14 +421,140 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	}, nil
 }
 
-// FindNextPendingAccountID returns the next unprocessed account in work/vip_work matching minLossMinor,
-// excluding customers who already renewed inside the active window and dropped below high risk.
-func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID int64, minLossMinor int64) (*int64, error) {
+// ListQueueAllForExport returns up to MaxExportRows (10,000) filtered queue items without pagination.
+func (s *Service) ListQueueAllForExport(ctx context.Context, filter QueueFilter) ([]QueueItem, error) {
+	tab := normalizeQueueTab(filter.Tab)
+	status := normalizeQueueStatus(filter.Status)
+	signal := NormalizeQueueSignal(filter.Signal)
+	search := strings.TrimSpace(filter.Search)
+	minLoss := filter.MinLossMinor
+	if minLoss < 0 {
+		minLoss = 0
+	}
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin export read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	expiringCutoffStr, err := loadExpiring3DCutoffTx(ctx, tx, signal)
+	if err != nil {
+		return nil, err
+	}
+
+	effectiveSort := EffectiveQueueSort(tab, filter.Sort)
+	switch tab {
+	case TabNoScore:
+		return queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+	case TabLowRisk:
+		return queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+	case TabControl:
+		return queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+	default:
+		return queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+	}
+}
+
+// LoadSidebarSummary fetches sidebar progress counts in one lightweight SQL query.
+func (s *Service) LoadSidebarSummary(ctx context.Context, minLossMinor int64) (SidebarSummary, error) {
 	if minLossMinor < 0 {
 		minLossMinor = 0
 	}
-	var nextID int64
+	var (
+		sum      SidebarSummary
+		asOfStr  string
+	)
 	err := s.db.QueryRowContext(ctx, `
+		WITH latest_run AS (
+			SELECT as_of, accounts_total
+			FROM score_runs
+			WHERE status = 'completed'
+			ORDER BY id DESC
+			LIMIT 1
+		),
+		wa_stats AS (
+			SELECT
+				COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0) AS work_total,
+				COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0) AS control_count,
+				COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') AND (
+					COALESCE(
+						(SELECT CASE al.status
+									WHEN 'contacted' THEN 'contacted'
+									WHEN 'skipped' THEN 'skipped'
+									ELSE 'none'
+								END
+						 FROM action_logs al
+						 WHERE al.assignment_id = wa.id
+						 ORDER BY al.created_at DESC, al.id DESC
+						 LIMIT 1),
+						'none'
+					) != 'none'
+					OR (a.risk_score < 70 AND EXISTS (
+						SELECT 1 FROM service_events se
+						WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+					))
+				) THEN 1 ELSE 0 END), 0) AS work_handled
+			FROM accounts a
+			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+			WHERE a.erased_at IS NULL
+			  AND a.score_status = 'scored'
+			  AND wa.expected_loss_minor >= ?
+		)
+		SELECT lr.as_of, lr.accounts_total, ws.work_total, ws.work_handled, ws.control_count
+		FROM latest_run lr
+		CROSS JOIN wa_stats ws
+	`, minLossMinor).Scan(&asOfStr, &sum.AccountsTotal, &sum.WorkTotal, &sum.WorkHandled, &sum.ControlCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SidebarSummary{}, nil
+	}
+	if err != nil {
+		return SidebarSummary{}, fmt.Errorf("query sidebar summary: %w", err)
+	}
+	sum.HasRuns = true
+	sum.WorkPending = sum.WorkTotal - sum.WorkHandled
+	if t, pErr := domain.ParseUTC(asOfStr); pErr == nil {
+		sum.LatestAsOf = t
+	}
+	return sum, nil
+}
+
+// FindNextPendingAccountID returns the next unprocessed account in work/vip_work matching minLossMinor,
+// excluding customers who already renewed inside the active window and dropped below high risk.
+func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID int64, minLossMinor int64) (*int64, error) {
+	return s.FindNextPendingAccountIDWithSort(ctx, excludeAccountID, minLossMinor, SortDefault)
+}
+
+// FindNextPendingAccountIDWithSort returns the next unprocessed account in work/vip_work respecting sortKey.
+func (s *Service) FindNextPendingAccountIDWithSort(ctx context.Context, excludeAccountID int64, minLossMinor int64, sortKey string) (*int64, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin next pending read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return findNextPendingAccountIDTx(ctx, tx, excludeAccountID, minLossMinor, sortKey)
+}
+
+func findNextPendingAccountIDTx(ctx context.Context, tx *sql.Tx, excludeAccountID int64, minLossMinor int64, sortKey string) (*int64, error) {
+	if minLossMinor < 0 {
+		minLossMinor = 0
+	}
+	orderBy := `a.expected_loss_minor DESC, a.risk_score DESC, a.external_id ASC`
+	switch NormalizeQueueSort(sortKey) {
+	case SortLossAsc:
+		orderBy = `a.expected_loss_minor ASC, a.risk_score ASC, a.external_id ASC`
+	case SortRiskDesc:
+		orderBy = `a.risk_score DESC, a.expected_loss_minor DESC, a.external_id ASC`
+	case SortRiskAsc:
+		orderBy = `a.risk_score ASC, a.expected_loss_minor DESC, a.external_id ASC`
+	case SortClientAsc:
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, a.external_id ASC`
+	case SortClientDesc:
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
+	}
+
+	var nextID int64
+	err := tx.QueryRowContext(ctx, `
 		SELECT a.id
 		FROM accounts a
 		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -407,9 +581,7 @@ func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID
 		          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
 		      )
 		  )
-		ORDER BY a.expected_loss_minor DESC,
-		         a.risk_score DESC,
-		         a.external_id ASC
+		ORDER BY `+orderBy+`
 		LIMIT 1
 	`, excludeAccountID, minLossMinor).Scan(&nextID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -423,34 +595,41 @@ func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID
 
 // GetCustomerDetail loads the customer card, scored services, top risk factors, draft, and action history.
 func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLossMinor int64) (*CustomerDetail, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin customer detail read tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var (
-		extID       string
-		displayName sql.NullString
-		email       sql.NullString
-		phone       sql.NullString
-		balance     sql.NullInt64
-		currency    string
-		scoreStatus string
-		riskScore   sql.NullInt64
-		expLoss     sql.NullInt64
-		nearestPay  sql.NullInt64
-		riskReason  string
-		lastRunID   int64
-		updatedStr  string
-		erasedAt    sql.NullString
-		asOfStr     string
+		extID          string
+		displayName    sql.NullString
+		email          sql.NullString
+		phone          sql.NullString
+		balance        sql.NullInt64
+		currency       string
+		scoreStatus    string
+		riskScore      sql.NullInt64
+		expLoss        sql.NullInt64
+		nearestPay     sql.NullInt64
+		riskReason     string
+		topFactorsJSON string
+		lastRunID      int64
+		updatedStr     string
+		erasedAt       sql.NullString
+		asOfStr        string
 	)
-	err := s.db.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 		SELECT a.external_id, a.display_name, a.email, a.phone, a.balance_minor, a.currency,
-		       a.score_status, a.risk_score, a.expected_loss_minor, a.nearest_payment_minor, a.risk_reason,
-		       a.last_run_id, a.updated_at, a.erased_at, sr.as_of
+		       a.score_status, a.risk_score, a.expected_loss_minor, a.nearest_payment_minor,
+		       a.risk_reason, a.top_factors_json, a.last_run_id, a.updated_at, a.erased_at, sr.as_of
 		FROM accounts a
 		JOIN score_runs sr ON sr.id = a.last_run_id
 		WHERE a.id = ?
 	`, accountID).Scan(
 		&extID, &displayName, &email, &phone, &balance, &currency,
-		&scoreStatus, &riskScore, &expLoss, &nearestPay, &riskReason,
-		&lastRunID, &updatedStr, &erasedAt, &asOfStr,
+		&scoreStatus, &riskScore, &expLoss, &nearestPay,
+		&riskReason, &topFactorsJSON, &lastRunID, &updatedStr, &erasedAt, &asOfStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) || erasedAt.Valid {
 		return nil, ErrAccountNotFound
@@ -496,7 +675,7 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		waInitialScore int
 		waExpLoss      int64
 	)
-	asgnErr := s.db.QueryRowContext(ctx, `
+	asgnErr := tx.QueryRowContext(ctx, `
 		SELECT id, cohort, loss_bucket, window_start_at, window_end_at, initial_score, expected_loss_minor
 		FROM work_assignments
 		WHERE account_id = ? AND is_active = 1
@@ -528,9 +707,11 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		}
 	}
 
-	// Load services and compute factor breakdown at as_of.
-	svcRows, err := s.db.QueryContext(ctx, `
-		SELECT id, external_id, plan_name, price_minor, payment_term, status, created_at, expires_at, auto_prolong
+	// Load services and persisted score breakdown; close svcRows explicitly before subsequent tx queries.
+	svcRows, err := tx.QueryContext(ctx, `
+		SELECT id, external_id, plan_name, price_minor, payment_term, status,
+		       created_at, expires_at, auto_prolong,
+		       service_score, expected_loss_minor, factors_json
 		FROM services
 		WHERE account_id = ?
 		ORDER BY external_id ASC
@@ -538,10 +719,19 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 	if err != nil {
 		return nil, fmt.Errorf("query customer services: %w", err)
 	}
-	defer svcRows.Close()
 
+	type rawServiceRow struct {
+		sid         int64
+		parsed      domain.ParsedService
+		score       sql.NullInt64
+		expLoss     sql.NullInt64
+		factorsJSON string
+	}
+	rawServices := make([]rawServiceRow, 0)
 	parsedServices := make([]domain.ParsedService, 0)
 	serviceIDByExt := make(map[string]int64)
+	missingPersistedScorable := false
+
 	for svcRows.Next() {
 		var (
 			sid         int64
@@ -553,18 +743,28 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 			createdStr  sql.NullString
 			expiresStr  string
 			autoProlong sql.NullInt64
+			svcScore    sql.NullInt64
+			svcExpLoss  sql.NullInt64
+			factorsJSON string
 		)
-		if err := svcRows.Scan(&sid, &sExtID, &planName, &priceMinor, &paymentTerm, &status, &createdStr, &expiresStr, &autoProlong); err != nil {
+		if err := svcRows.Scan(
+			&sid, &sExtID, &planName, &priceMinor, &paymentTerm, &status,
+			&createdStr, &expiresStr, &autoProlong,
+			&svcScore, &svcExpLoss, &factorsJSON,
+		); err != nil {
+			_ = svcRows.Close()
 			return nil, fmt.Errorf("scan customer service: %w", err)
 		}
 		expTime, err := domain.ParseUTC(expiresStr)
 		if err != nil {
+			_ = svcRows.Close()
 			return nil, err
 		}
 		var createdPtr *time.Time
 		if createdStr.Valid {
 			ct, err := domain.ParseUTC(createdStr.String)
 			if err != nil {
+				_ = svcRows.Close()
 				return nil, err
 			}
 			createdPtr = &ct
@@ -574,8 +774,7 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 			b := autoProlong.Int64 == 1
 			autoPtr = &b
 		}
-		serviceIDByExt[sExtID] = sid
-		parsedServices = append(parsedServices, domain.ParsedService{
+		ps := domain.ParsedService{
 			AccountExternalID: extID,
 			ExternalID:        sExtID,
 			PlanName:          planName,
@@ -585,9 +784,25 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 			CreatedAt:         createdPtr,
 			ExpiresAt:         expTime,
 			AutoProlong:       autoPtr,
+		}
+		if domain.IsScorableServiceStatus(status) && !svcScore.Valid {
+			missingPersistedScorable = true
+		}
+		serviceIDByExt[sExtID] = sid
+		parsedServices = append(parsedServices, ps)
+		rawServices = append(rawServices, rawServiceRow{
+			sid:         sid,
+			parsed:      ps,
+			score:       svcScore,
+			expLoss:     svcExpLoss,
+			factorsJSON: factorsJSON,
 		})
 	}
 	if err := svcRows.Err(); err != nil {
+		_ = svcRows.Close()
+		return nil, err
+	}
+	if err := svcRows.Close(); err != nil {
 		return nil, err
 	}
 
@@ -595,11 +810,69 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		ExternalID:   extID,
 		DisplayName:  detail.DisplayName,
 		Email:        detail.Email,
+		Phone:        detail.Phone,
 		BalanceMinor: detail.BalanceMinor,
 		Currency:     currency,
 		Services:     parsedServices,
 	}
-	scored := domain.ScoreAccountWithPreset(parsedAcc, parsedServices, asOf, s.scoringPreset)
+
+	var scored domain.AccountScore
+	if missingPersistedScorable {
+		scored = domain.ScoreAccountWithPreset(parsedAcc, parsedServices, asOf, s.scoringPreset)
+	} else {
+		topFactors, parseErr := unmarshalRiskFactorsJSON(topFactorsJSON)
+		if parseErr != nil {
+			s.logger.Warn("invalid persisted top_factors_json, falling back to recompute", "account_id", accountID, "err", parseErr)
+			scored = domain.ScoreAccountWithPreset(parsedAcc, parsedServices, asOf, s.scoringPreset)
+		} else {
+			hydratedServices := make([]domain.ServiceScore, 0, len(rawServices))
+			fallbackRecompute := false
+			for _, rs := range rawServices {
+				scorable := domain.IsScorableServiceStatus(rs.parsed.Status)
+				var factors []domain.RiskFactor
+				if rs.factorsJSON != "" {
+					var fErr error
+					factors, fErr = unmarshalRiskFactorsJSON(rs.factorsJSON)
+					if fErr != nil {
+						s.logger.Warn("invalid persisted factors_json, falling back to recompute", "service_id", rs.sid, "err", fErr)
+						fallbackRecompute = true
+						break
+					}
+				}
+				var expLossVal int64
+				if rs.expLoss.Valid {
+					expLossVal = rs.expLoss.Int64
+				}
+				var scoreVal int
+				if rs.score.Valid {
+					scoreVal = int(rs.score.Int64)
+				}
+				hydratedServices = append(hydratedServices, domain.ServiceScore{
+					Service:           rs.parsed,
+					Scorable:          scorable,
+					Score:             scoreVal,
+					MonthlyPriceMinor: domain.MonthlyPriceMinor(rs.parsed.PriceMinor, rs.parsed.PaymentTerm),
+					ExpectedLossMinor: expLossVal,
+					Factors:           factors,
+				})
+			}
+			if fallbackRecompute {
+				scored = domain.ScoreAccountWithPreset(parsedAcc, parsedServices, asOf, s.scoringPreset)
+			} else {
+				scored = domain.AccountScore{
+					AccountExternalID:   extID,
+					ScoreStatus:         scoreStatus,
+					RiskScore:           detail.RiskScore,
+					ExpectedLossMinor:   detail.ExpectedLossMinor,
+					NearestPaymentMinor: detail.NearestPaymentMinor,
+					RiskReason:          riskReason,
+					TopFactors:          topFactors,
+					Services:            hydratedServices,
+				}
+			}
+		}
+	}
+
 	detail.TopFactors = scored.TopFactors
 
 	serviceDetails := make([]ServiceDetail, 0, len(scored.Services))
@@ -639,8 +912,8 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		detail.DraftText = domain.BuildDraft(parsedAcc, scored)
 	}
 
-	// Load action history (most recent first).
-	logs, err := s.loadActionLogs(ctx, accountID)
+	// Load action history (most recent first) inside the same ReadOnly transaction.
+	logs, err := loadActionLogsTx(ctx, tx, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -663,7 +936,7 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		}
 	}
 
-	nextID, err := s.FindNextPendingAccountID(ctx, accountID, minLossMinor)
+	nextID, err := findNextPendingAccountIDTx(ctx, tx, accountID, minLossMinor, SortDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -790,14 +1063,21 @@ func (s *Service) RecordAction(ctx context.Context, req ActionRequest) (*ActionL
 // on future CSV imports, removes the account from active queues, and preserves anonymized
 // service_events aggregates for A/B reports.
 func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
+	_, err := s.EraseAccountWithExternalID(ctx, accountID)
+	return err
+}
+
+// EraseAccountWithExternalID anonymizes an account under 152-FZ and returns its original external_id
+// so callers can also purge any in-memory pending snapshots containing that customer.
+func (s *Service) EraseAccountWithExternalID(ctx context.Context, accountID int64) (string, error) {
 	erasedExternalID, err := randomErasedExternalID()
 	if err != nil {
-		return fmt.Errorf("generate erased external_id: %w", err)
+		return "", fmt.Errorf("generate erased external_id: %w", err)
 	}
 
 	tx, err := storage.BeginImmediate(ctx, s.db)
 	if err != nil {
-		return fmt.Errorf("begin erase tx: %w", err)
+		return "", fmt.Errorf("begin erase tx: %w", err)
 	}
 	defer func() {
 		if tx != nil {
@@ -809,15 +1089,15 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 	var erasedAt sql.NullString
 	err = tx.QueryRowContext(ctx, `SELECT external_id, erased_at FROM accounts WHERE id = ?`, accountID).Scan(&origExternalID, &erasedAt)
 	if errors.Is(err, sql.ErrNoRows) || erasedAt.Valid {
-		return ErrAccountNotFound
+		return "", ErrAccountNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("query account for erase: %w", err)
+		return "", fmt.Errorf("query account for erase: %w", err)
 	}
 
 	salt, err := storage.GetPIIHashSaltTx(ctx, tx)
 	if err != nil {
-		return fmt.Errorf("load pii hash salt: %w", err)
+		return "", fmt.Errorf("load pii hash salt: %w", err)
 	}
 	extHash := storage.HashExternalID(salt, origExternalID)
 	nowStr := domain.FormatUTC(s.now())
@@ -826,7 +1106,7 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 		INSERT OR REPLACE INTO erased_external_ids (external_id_hash, erased_at)
 		VALUES (?, ?)
 	`, extHash, nowStr); err != nil {
-		return fmt.Errorf("insert erased_external_id tombstone: %w", err)
+		return "", fmt.Errorf("insert erased_external_id tombstone: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -834,42 +1114,42 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 		SET external_id = ?, display_name = NULL, email = NULL, phone = NULL, erased_at = ?, updated_at = ?
 		WHERE id = ?
 	`, erasedExternalID, nowStr, nowStr, accountID); err != nil {
-		return fmt.Errorf("anonymize account: %w", err)
+		return "", fmt.Errorf("anonymize account: %w", err)
 	}
 
 	// Collect service IDs first before running UPDATEs on single-connection SQLite.
 	svcRows, err := tx.QueryContext(ctx, `SELECT id FROM services WHERE account_id = ? ORDER BY id ASC`, accountID)
 	if err != nil {
-		return fmt.Errorf("query services for erase: %w", err)
+		return "", fmt.Errorf("query services for erase: %w", err)
 	}
 	var serviceIDs []int64
 	for svcRows.Next() {
 		var sid int64
 		if err := svcRows.Scan(&sid); err != nil {
 			_ = svcRows.Close()
-			return fmt.Errorf("scan service id for erase: %w", err)
+			return "", fmt.Errorf("scan service id for erase: %w", err)
 		}
 		serviceIDs = append(serviceIDs, sid)
 	}
 	if err := svcRows.Err(); err != nil {
 		_ = svcRows.Close()
-		return fmt.Errorf("iterate services for erase: %w", err)
+		return "", fmt.Errorf("iterate services for erase: %w", err)
 	}
 	if err := svcRows.Close(); err != nil {
-		return fmt.Errorf("close services rows for erase: %w", err)
+		return "", fmt.Errorf("close services rows for erase: %w", err)
 	}
 
 	for _, sid := range serviceIDs {
 		erasedSvcExtID, genErr := randomErasedExternalID()
 		if genErr != nil {
-			return fmt.Errorf("generate erased service external_id: %w", genErr)
+			return "", fmt.Errorf("generate erased service external_id: %w", genErr)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE services
 			SET external_id = ?, plan_name = ''
 			WHERE id = ?
 		`, erasedSvcExtID, sid); err != nil {
-			return fmt.Errorf("anonymize service %d: %w", sid, err)
+			return "", fmt.Errorf("anonymize service %d: %w", sid, err)
 		}
 	}
 
@@ -878,7 +1158,7 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 		SET note = NULL
 		WHERE account_id = ?
 	`, accountID); err != nil {
-		return fmt.Errorf("clear action_logs notes: %w", err)
+		return "", fmt.Errorf("clear action_logs notes: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -886,11 +1166,18 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 		SET is_active = 0
 		WHERE account_id = ?
 	`, accountID); err != nil {
-		return fmt.Errorf("deactivate work_assignments: %w", err)
+		return "", fmt.Errorf("deactivate work_assignments: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM account_cohorts
+		WHERE account_id = ?
+	`, accountID); err != nil {
+		return "", fmt.Errorf("delete account_cohorts: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit erase tx: %w", err)
+		return "", fmt.Errorf("commit erase tx: %w", err)
 	}
 	tx = nil
 
@@ -902,7 +1189,7 @@ func (s *Service) EraseAccount(ctx context.Context, accountID int64) error {
 		s.logger.Warn("wal_checkpoint(TRUNCATE) busy after erase", "account_id", accountID, "busy", busy)
 	}
 
-	return nil
+	return origExternalID, nil
 }
 
 func randomErasedExternalID() (string, error) {
@@ -913,9 +1200,108 @@ func randomErasedExternalID() (string, error) {
 	return "erased:" + hex.EncodeToString(randBytes), nil
 }
 
-func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueTabCounts, error) {
+func normalizeQueueTab(raw string) string {
+	switch raw {
+	case TabWork, TabControl, TabLowRisk, TabNoScore:
+		return raw
+	default:
+		return TabWork
+	}
+}
+
+func normalizeQueueStatus(raw string) string {
+	switch raw {
+	case StatusFilterAll, StatusFilterPending, StatusFilterContacted, StatusFilterSkipped:
+		return raw
+	default:
+		return StatusFilterAll
+	}
+}
+
+func loadExpiring3DCutoffTx(ctx context.Context, tx *sql.Tx, signal string) (string, error) {
+	if signal != SignalExpiring3D {
+		return "", nil
+	}
+	var asOfStr sql.NullString
+	err := tx.QueryRowContext(ctx, `
+		SELECT as_of
+		FROM score_runs
+		WHERE status = 'completed'
+		ORDER BY id DESC
+		LIMIT 1
+	`).Scan(&asOfStr)
+	if errors.Is(err, sql.ErrNoRows) || !asOfStr.Valid || asOfStr.String == "" {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query latest as_of for expiring_3d filter: %w", err)
+	}
+	asOf, err := domain.ParseUTC(asOfStr.String)
+	if err != nil {
+		return "", err
+	}
+	return domain.FormatUTC(asOf.Add(3 * 24 * time.Hour)), nil
+}
+
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func appendSearchAndSignalFilters(
+	whereSQL *strings.Builder,
+	args *[]any,
+	search, signal, expiringCutoffStr string,
+	hasWorkAssignment bool,
+) {
+	if search != "" {
+		folded := strings.ReplaceAll(strings.ToLower(search), "ё", "е")
+		pat := "%" + escapeLikePattern(folded) + "%"
+		whereSQL.WriteString(`
+		  AND (
+		      ` + storage.FuncRuFold + `(COALESCE(a.display_name, '')) LIKE ? ESCAPE '\'
+		      OR ` + storage.FuncRuFold + `(a.external_id) LIKE ? ESCAPE '\'
+		      OR ` + storage.FuncRuFold + `(COALESCE(a.email, '')) LIKE ? ESCAPE '\'
+		      OR ` + storage.FuncRuFold + `(COALESCE(a.phone, '')) LIKE ? ESCAPE '\'
+		  )`)
+		*args = append(*args, pat, pat, pat, pat)
+	}
+
+	switch signal {
+	case SignalSuspended:
+		whereSQL.WriteString(`
+		  AND EXISTS (
+		      SELECT 1 FROM services s
+		      WHERE s.account_id = a.id AND s.status = 'suspended'
+		  )`)
+	case SignalExpiring3D:
+		if expiringCutoffStr == "" {
+			whereSQL.WriteString(` AND 1 = 0`)
+		} else {
+			whereSQL.WriteString(`
+			  AND EXISTS (
+			      SELECT 1 FROM services s
+			      WHERE s.account_id = a.id
+			        AND s.status IN ('active', 'suspended')
+			        AND s.expires_at <= ?
+			  )`)
+			*args = append(*args, expiringCutoffStr)
+		}
+	case SignalVIP:
+		if hasWorkAssignment {
+			whereSQL.WriteString(` AND (wa.cohort = 'vip_work' OR wa.loss_bucket = 'vip')`)
+		} else {
+			whereSQL.WriteString(` AND 1 = 0`)
+		}
+	}
+}
+
+func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, search, signal, expiringCutoffStr string) (QueueTabCounts, error) {
 	var counts QueueTabCounts
-	if err := tx.QueryRowContext(ctx, `
+
+	var wcWhere strings.Builder
+	wcArgs := []any{minLossMinor}
+	wcWhere.WriteString(`
 		SELECT
 			COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0)
@@ -924,11 +1310,15 @@ func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueTabC
 		WHERE a.erased_at IS NULL
 		  AND a.score_status = 'scored'
 		  AND wa.expected_loss_minor >= ?
-	`, minLossMinor).Scan(&counts.Work, &counts.Control); err != nil {
+	`)
+	appendSearchAndSignalFilters(&wcWhere, &wcArgs, search, signal, expiringCutoffStr, true)
+	if err := tx.QueryRowContext(ctx, wcWhere.String(), wcArgs...).Scan(&counts.Work, &counts.Control); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count work/control tabs: %w", err)
 	}
 
-	if err := tx.QueryRowContext(ctx, `
+	var lrWhere strings.Builder
+	lrArgs := make([]any, 0, 5)
+	lrWhere.WriteString(`
 		SELECT COUNT(1)
 		FROM accounts a
 		WHERE a.erased_at IS NULL
@@ -937,15 +1327,21 @@ func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueTabC
 		      SELECT 1 FROM work_assignments wa
 		      WHERE wa.account_id = a.id AND wa.is_active = 1
 		  )
-	`).Scan(&counts.LowRisk); err != nil {
+	`)
+	appendSearchAndSignalFilters(&lrWhere, &lrArgs, search, signal, expiringCutoffStr, false)
+	if err := tx.QueryRowContext(ctx, lrWhere.String(), lrArgs...).Scan(&counts.LowRisk); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count low_risk tab: %w", err)
 	}
 
-	if err := tx.QueryRowContext(ctx, `
+	var nsWhere strings.Builder
+	nsArgs := make([]any, 0, 5)
+	nsWhere.WriteString(`
 		SELECT COUNT(1)
-		FROM accounts
-		WHERE erased_at IS NULL AND score_status = 'no_score'
-	`).Scan(&counts.NoScore); err != nil {
+		FROM accounts a
+		WHERE a.erased_at IS NULL AND a.score_status = 'no_score'
+	`)
+	appendSearchAndSignalFilters(&nsWhere, &nsArgs, search, signal, expiringCutoffStr, false)
+	if err := tx.QueryRowContext(ctx, nsWhere.String(), nsArgs...).Scan(&counts.NoScore); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count no_score tab: %w", err)
 	}
 	return counts, nil
@@ -1031,7 +1427,7 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 	return s, nil
 }
 
-func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
 	var orderBy string
 	switch effectiveSort {
 	case SortRiskAsc:
@@ -1048,9 +1444,14 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 		orderBy = `COALESCE(a.risk_score, -1) DESC, COALESCE(a.expected_loss_minor, 0) DESC, a.external_id ASC`
 	}
 
-	rows, err := tx.QueryContext(ctx, `
+	var q strings.Builder
+	args := make([]any, 0, 7)
+	q.WriteString(`
 		SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
-		       a.score_status, a.risk_score, a.expected_loss_minor, a.risk_reason, a.updated_at
+		       a.score_status, a.risk_score, a.expected_loss_minor, a.nearest_payment_minor, a.risk_reason,
+		       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
+		       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
+		       a.updated_at
 		FROM accounts a
 		WHERE a.erased_at IS NULL
 		  AND a.score_status = 'scored'
@@ -1058,9 +1459,15 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 		      SELECT 1 FROM work_assignments wa
 		      WHERE wa.account_id = a.id AND wa.is_active = 1
 		  )
-		ORDER BY `+orderBy+`
+	`)
+	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, false)
+	q.WriteString(`
+		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
-	`, pageSize, (page-1)*pageSize)
+	`)
+	args = append(args, pageSize, (page-1)*pageSize)
+
+	rows, err := tx.QueryContext(ctx, q.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query low_risk queue: %w", err)
 	}
@@ -1069,16 +1476,20 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 	items := make([]QueueItem, 0)
 	for rows.Next() {
 		var (
-			item        QueueItem
-			displayName sql.NullString
-			email       sql.NullString
-			riskScore   sql.NullInt64
-			expLoss     sql.NullInt64
-			updatedStr  string
+			item          QueueItem
+			displayName   sql.NullString
+			email         sql.NullString
+			riskScore     sql.NullInt64
+			expLoss       sql.NullInt64
+			nearestPay    sql.NullInt64
+			nearestExpStr sql.NullString
+			hasSuspInt    int
+			updatedStr    string
 		)
 		if err := rows.Scan(
 			&item.AccountID, &item.ExternalID, &displayName, &email, &item.Currency,
-			&item.ScoreStatus, &riskScore, &expLoss, &item.RiskReason, &updatedStr,
+			&item.ScoreStatus, &riskScore, &expLoss, &nearestPay, &item.RiskReason,
+			&nearestExpStr, &hasSuspInt, &updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan low_risk row: %w", err)
 		}
@@ -1086,6 +1497,12 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 		item.Email = nullStringPtr(email)
 		item.RiskScore = nullIntPtr(riskScore)
 		item.ExpectedLossMinor = nullInt64Ptr(expLoss)
+		item.NearestPaymentMinor = nullInt64Ptr(nearestPay)
+		item.NearestExpiresAt, err = parseOptionalUTC(nearestExpStr)
+		if err != nil {
+			return nil, err
+		}
+		item.HasSuspended = hasSuspInt == 1
 		item.Cohort = "low_risk"
 		item.ActionStatus = domain.ContactStatusNone
 		ut, err := domain.ParseUTC(updatedStr)
@@ -1098,8 +1515,10 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 	return items, rows.Err()
 }
 
-func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statusFilter string) (int, error) {
-	base := `
+func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr string) (int, error) {
+	var base strings.Builder
+	args := []any{minLossMinor}
+	base.WriteString(`
 		SELECT COUNT(1)
 		FROM accounts a
 		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -1107,8 +1526,8 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 		  AND a.score_status = 'scored'
 		  AND wa.cohort IN ('work', 'vip_work')
 		  AND wa.expected_loss_minor >= ?
-	`
-	args := []any{minLossMinor}
+	`)
+	appendSearchAndSignalFilters(&base, &args, search, signal, expiringCutoffStr, true)
 	if statusFilter != StatusFilterAll {
 		targetStatus := domain.ContactStatusNone
 		if statusFilter == StatusFilterContacted {
@@ -1116,7 +1535,7 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 		} else if statusFilter == StatusFilterSkipped {
 			targetStatus = domain.ContactStatusSkipped
 		}
-		base += `
+		base.WriteString(`
 		  AND COALESCE(
 		      (SELECT CASE al.status
 		                  WHEN 'contacted' THEN 'contacted'
@@ -1129,28 +1548,28 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 		       LIMIT 1),
 		      'none'
 		  ) = ?
-		`
+		`)
 		args = append(args, targetStatus)
 		if statusFilter == StatusFilterPending {
-			base += `
+			base.WriteString(`
 			  AND NOT (
 			      a.risk_score < 70 AND EXISTS (
 			          SELECT 1 FROM service_events se
 			          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
 			      )
 			  )
-			`
+			`)
 		}
 	}
 
 	var count int
-	if err := tx.QueryRowContext(ctx, base, args...).Scan(&count); err != nil {
+	if err := tx.QueryRowContext(ctx, base.String(), args...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count work queue: %w", err)
 	}
 	return count, nil
 }
 
-func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
 	cohortClause := "wa.cohort IN ('work', 'vip_work')"
 	actionStatusExpr := `COALESCE(
 		           (SELECT CASE al.status
@@ -1170,7 +1589,9 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 	}
 
 	// Materialize the base set so action_status is evaluated once per row (no double correlated subquery).
-	query := `
+	var q strings.Builder
+	args := []any{minLossMinor}
+	q.WriteString(`
 		WITH base AS MATERIALIZED (
 			SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
 			       wa.cohort, wa.loss_bucket, a.score_status, a.risk_score,
@@ -1181,6 +1602,8 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 			           SELECT 1 FROM service_events se
 			           WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
 			       ) THEN 1 ELSE 0 END AS resolved_renewed,
+			       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
+			       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
 			       wa.window_end_at, a.updated_at
 			FROM accounts a
 			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -1188,14 +1611,16 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 			  AND a.score_status = 'scored'
 			  AND ` + cohortClause + `
 			  AND wa.expected_loss_minor >= ?
+	`)
+	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, true)
+	q.WriteString(`
 		)
 		SELECT id, external_id, display_name, email, currency,
 		       cohort, loss_bucket, score_status, risk_score,
 		       expected_loss_minor, nearest_payment_minor, assignment_loss_minor, risk_reason,
-		       action_status, resolved_renewed, window_end_at, updated_at
+		       action_status, resolved_renewed, nearest_expires_at, has_suspended, window_end_at, updated_at
 		FROM base
-	`
-	args := []any{minLossMinor}
+	`)
 
 	if tab == TabWork && statusFilter != StatusFilterAll {
 		targetStatus := domain.ContactStatusNone
@@ -1205,9 +1630,9 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 			targetStatus = domain.ContactStatusSkipped
 		}
 		if statusFilter == StatusFilterPending {
-			query += ` WHERE action_status = ? AND resolved_renewed = 0 `
+			q.WriteString(` WHERE action_status = ? AND resolved_renewed = 0 `)
 		} else {
-			query += ` WHERE action_status = ? `
+			q.WriteString(` WHERE action_status = ? `)
 		}
 		args = append(args, targetStatus)
 	}
@@ -1240,13 +1665,13 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		orderBy = `expected_loss_minor DESC, risk_score DESC, external_id ASC`
 	}
 
-	query += `
+	q.WriteString(`
 		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
-	`
+	`)
 	args = append(args, pageSize, (page-1)*pageSize)
 
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := tx.QueryContext(ctx, q.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query assigned queue: %w", err)
 	}
@@ -1262,6 +1687,8 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 			expLoss         sql.NullInt64
 			nearestPay      sql.NullInt64
 			resolvedRenewed int
+			nearestExpStr   sql.NullString
+			hasSuspInt      int
 			winEndStr       string
 			updatedStr      string
 		)
@@ -1269,7 +1696,7 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 			&item.AccountID, &item.ExternalID, &displayName, &email, &item.Currency,
 			&item.Cohort, &item.LossBucket, &item.ScoreStatus, &riskScore,
 			&expLoss, &nearestPay, &item.AssignmentLossMinor, &item.RiskReason,
-			&item.ActionStatus, &resolvedRenewed, &winEndStr, &updatedStr,
+			&item.ActionStatus, &resolvedRenewed, &nearestExpStr, &hasSuspInt, &winEndStr, &updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan queue row: %w", err)
 		}
@@ -1282,6 +1709,11 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		if tab == TabControl {
 			item.ActionStatus = domain.ContactStatusNone
 		}
+		item.NearestExpiresAt, err = parseOptionalUTC(nearestExpStr)
+		if err != nil {
+			return nil, err
+		}
+		item.HasSuspended = hasSuspInt == 1
 		we, err := domain.ParseUTC(winEndStr)
 		if err != nil {
 			return nil, err
@@ -1297,24 +1729,35 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 	return items, rows.Err()
 }
 
-func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
 	var orderBy string
 	switch effectiveSort {
 	case SortClientAsc:
-		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, external_id ASC`
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, a.external_id ASC`
 	case SortClientDesc:
-		orderBy = `COALESCE(NULLIF(TRIM(display_name), ''), external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, external_id DESC`
+		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
 	default:
-		orderBy = `external_id ASC`
+		orderBy = `a.external_id ASC`
 	}
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, external_id, display_name, email, currency, score_status, risk_reason, updated_at
-		FROM accounts
-		WHERE erased_at IS NULL AND score_status = 'no_score'
-		ORDER BY `+orderBy+`
+	var q strings.Builder
+	args := make([]any, 0, 7)
+	q.WriteString(`
+		SELECT a.id, a.external_id, a.display_name, a.email, a.currency, a.score_status, a.risk_reason,
+		       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
+		       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
+		       a.updated_at
+		FROM accounts a
+		WHERE a.erased_at IS NULL AND a.score_status = 'no_score'
+	`)
+	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, false)
+	q.WriteString(`
+		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
-	`, pageSize, (page-1)*pageSize)
+	`)
+	args = append(args, pageSize, (page-1)*pageSize)
+
+	rows, err := tx.QueryContext(ctx, q.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query no_score queue: %w", err)
 	}
@@ -1323,20 +1766,27 @@ func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 	items := make([]QueueItem, 0)
 	for rows.Next() {
 		var (
-			item        QueueItem
-			displayName sql.NullString
-			email       sql.NullString
-			updatedStr  string
+			item          QueueItem
+			displayName   sql.NullString
+			email         sql.NullString
+			nearestExpStr sql.NullString
+			hasSuspInt    int
+			updatedStr    string
 		)
 		if err := rows.Scan(
 			&item.AccountID, &item.ExternalID, &displayName, &email, &item.Currency,
-			&item.ScoreStatus, &item.RiskReason, &updatedStr,
+			&item.ScoreStatus, &item.RiskReason, &nearestExpStr, &hasSuspInt, &updatedStr,
 		); err != nil {
 			return nil, fmt.Errorf("scan no_score row: %w", err)
 		}
 		item.DisplayName = nullStringPtr(displayName)
 		item.Email = nullStringPtr(email)
 		item.ActionStatus = domain.ContactStatusNone
+		item.NearestExpiresAt, err = parseOptionalUTC(nearestExpStr)
+		if err != nil {
+			return nil, err
+		}
+		item.HasSuspended = hasSuspInt == 1
 		ut, err := domain.ParseUTC(updatedStr)
 		if err != nil {
 			return nil, err
@@ -1347,8 +1797,8 @@ func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, effectiveSort string, 
 	return items, rows.Err()
 }
 
-func (s *Service) loadActionLogs(ctx context.Context, accountID int64) ([]ActionLogItem, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func loadActionLogsTx(ctx context.Context, tx *sql.Tx, accountID int64) ([]ActionLogItem, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT id, account_id, assignment_id, operator_id, status, score_at_action, note, reason_tag, created_at
 		FROM action_logs
 		WHERE account_id = ?
@@ -1384,6 +1834,28 @@ func (s *Service) loadActionLogs(ctx context.Context, accountID int64) ([]Action
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func unmarshalRiskFactorsJSON(raw string) ([]domain.RiskFactor, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var out []domain.RiskFactor
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func parseOptionalUTC(ns sql.NullString) (*time.Time, error) {
+	if !ns.Valid || strings.TrimSpace(ns.String) == "" {
+		return nil, nil
+	}
+	t, err := domain.ParseUTC(ns.String)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 func nullStringPtr(ns sql.NullString) *string {

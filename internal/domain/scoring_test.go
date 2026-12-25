@@ -106,47 +106,52 @@ func TestScoring_NegativeBalanceMitigationClampedToZero(t *testing.T) {
 	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	negBalance := int64(-300_000) // -3 000,00 ₽
 	autoOff := false
+	createdOld := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	svc := domain.ParsedService{
 		AccountExternalID: "acc_neg",
 		ExternalID:        "srv_neg",
 		PriceMinor:        200_000, // 2 000,00 ₽
 		Status:            domain.ServiceStatusActive,
-		ExpiresAt:         time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), // 3 days -> +40
-		AutoProlong:       &autoOff,                                    // +10
+		ExpiresAt:         time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), // 3 days -> 0.90
+		AutoProlong:       &autoOff,                                    // 1.0
 	}
 
 	ss := domain.ScoreService(svc, &negBalance, asOf)
-	// Expected v2 (single service, auto_off_share excluded => totalWeight 0.95):
-	// (0.42*0.90 + 0.15*0 + 0.23*1.0 + 0.10*1.0) / 0.95 = 0.708 / 0.95 = 0.74526 -> 75.
-	if ss.Score != 75 {
-		t.Fatalf("expected service_score 75, got %d", ss.Score)
+	// Expected v2 (single service, CreatedAt=nil, auto_off_share excluded => availableWeight = 0.42+0.15+0.23+0.10 = 0.90):
+	// (0.42*0.90 + 0.15*0 + 0.23*1.0 + 0.10*1.0) / 0.90 = 0.708 / 0.90 = 0.78667 -> 79.
+	if ss.Score != 79 {
+		t.Fatalf("expected service_score 79, got %d", ss.Score)
 	}
 	if ss.Mitigation != 0.0 {
 		t.Fatalf("expected mitigation 0.0 for negative balance, got %v", ss.Mitigation)
 	}
-	// Independent calculation: 200_000 / (1 + exp(-(75-85)/16)) = 200_000 * 0.348645 = 69_729.
-	const wantLoss int64 = 69_729
+	// Independent calculation: 200_000 / (1 + exp(-(79-85)/16)) = 200_000 * 0.4073334 = 81_467.
+	const wantLoss int64 = 81_467
 	if ss.ExpectedLossMinor != wantLoss {
 		t.Fatalf("expected loss %d, got %d", wantLoss, ss.ExpectedLossMinor)
 	}
 	if ss.ExpectedLossMinor > svc.PriceMinor {
 		t.Fatalf("expected loss %d must not exceed price_minor %d", ss.ExpectedLossMinor, svc.PriceMinor)
 	}
+	_ = createdOld
 }
 
 func TestScoring_Threshold69Vs70_OverdueSuspended_AndLossBuckets(t *testing.T) {
 	asOf := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
 	// Score = 69 (below high-risk threshold 70 => loss_bucket = "none").
-	// 6 days -> expiry 0.765 (0.34425), bal=0 -> funds_gap 1.0 (0.25), auto=false -> 1.0 (0.10) => 0.69425 -> 69.
+	// CreatedAt >= 90d ago (tenure=0, availableWeight=0.95):
+	// 6 days -> expiry 0.765 (0.42*0.765=0.3213), bal=0 -> 0.23, auto=false -> 0.10 => 0.6513/0.95 = 68.56 -> 69.
 	balZero := int64(0)
 	autoOff := false
+	createdOld := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	acc69 := domain.ParsedAccount{ExternalID: "acc_69", BalanceMinor: &balZero}
 	svc69 := domain.ParsedService{
 		AccountExternalID: "acc_69",
 		ExternalID:        "srv_69",
 		PriceMinor:        100_000,
 		Status:            domain.ServiceStatusActive,
+		CreatedAt:         &createdOld,
 		ExpiresAt:         time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC),
 		AutoProlong:       &autoOff,
 	}
@@ -286,11 +291,47 @@ func TestBuildDraft_AndFormatMoney(t *testing.T) {
 		scored := domain.ScoreAccount(acc, svcs, asOf)
 		draft := domain.BuildDraft(acc, scored)
 
-		want := "Здравствуйте, ООО Альфа!\n\n" +
+		want := "Здравствуйте! Пишем по аккаунту ООО Альфа.\n\n" +
 			"По услуге «VPS Pro» (5 000,00 ₽ до 04.12.2026) отключено автопродление.\n" +
 			"Подскажите, всё ли вас устраивает по ресурсам и стабильности работы? Если нужно — поможем пересмотреть тариф или подготовим закрывающие документы для продления."
 		if draft != want {
 			t.Fatalf("draft mismatch:\ngot:\n%s\n\nwant:\n%s", draft, want)
+		}
+	})
+
+	t.Run("person display name uses personal greeting and no masculine verb", func(t *testing.T) {
+		personName := "Иван Петров"
+		bal := int64(300_000)
+		autoOn := true
+		acc := domain.ParsedAccount{
+			ExternalID:   "acc_person",
+			DisplayName:  &personName,
+			BalanceMinor: &bal,
+			Currency:     "RUB",
+		}
+		svcs := []domain.ParsedService{{
+			AccountExternalID: "acc_person",
+			ExternalID:        "srv_person",
+			PlanName:          "VPS Lite",
+			PriceMinor:        200_000,
+			Status:            domain.ServiceStatusActive,
+			ExpiresAt:         time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+			AutoProlong:       &autoOn,
+		}}
+		scored := domain.ScoreAccount(acc, svcs, asOf)
+		variants := domain.BuildDraftVariants(acc, scored)
+
+		if !strings.HasPrefix(variants.Email, "Здравствуйте, Иван Петров!\n\n") {
+			t.Fatalf("expected personal greeting, got:\n%s", variants.Email)
+		}
+		if strings.Contains(variants.Email, "Решил лично") {
+			t.Fatalf("expected no masculine phrasing in draft:\n%s", variants.Email)
+		}
+		if !strings.Contains(variants.Email, "Пишем уточнить") {
+			t.Fatalf("expected neutral phrasing 'Пишем уточнить' in draft:\n%s", variants.Email)
+		}
+		if variants.Short == "" || variants.Short == variants.Email {
+			t.Fatalf("expected distinct non-empty Short draft, got:\n%q", variants.Short)
 		}
 	})
 

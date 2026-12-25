@@ -43,6 +43,19 @@ const (
 	demoStartIPWindow        = 5 * time.Minute
 	landingIPLimit           = 30
 	landingIPWindow          = 5 * time.Minute
+	loginGetIPLimit          = 60
+	loginGetIPWindow         = 5 * time.Minute
+	demoLoginIPLimit         = 20
+	demoLoginIPWindow        = 5 * time.Minute
+	demoActionIPLimit        = 60
+	demoActionIPWindow       = 5 * time.Minute
+	demoActionSessLimit      = 60
+	demoActionSessWindow     = 5 * time.Minute
+	demoActionGlobalLimit    = 500
+	demoActionGlobalWindow   = 1 * time.Hour
+	productEventGlobalLimit  = 1000
+	productEventGlobalWindow = 1 * time.Hour
+	maxConcurrentImports     = 2
 )
 
 // Server wires HTTP routes, auth/CSRF middleware, domain services, templates, and static assets.
@@ -51,6 +64,12 @@ type Server struct {
 	db                           *sql.DB
 	sessions                     *SessionStore
 	loginLimiter                 *loginRateLimiter
+	loginGetIPLimiter            *loginRateLimiter
+	demoLoginIPLimiter           *loginRateLimiter
+	demoActionIPLimiter          *loginRateLimiter
+	demoActionSessLimiter        *loginRateLimiter
+	demoActionGlobalLimiter      *loginRateLimiter
+	productEventGlobalLimiter    *loginRateLimiter
 	feedbackLimiter              *loginRateLimiter
 	feedbackIPLimiter            *loginRateLimiter
 	feedbackGlobalLimiter        *loginRateLimiter
@@ -58,6 +77,8 @@ type Server struct {
 	landingIPLimiter             *loginRateLimiter
 	demoDestructiveGlobalLimiter *loginRateLimiter
 	demoDestructiveMu            sync.Mutex
+	importSem                    chan struct{}
+	location                     *time.Location
 	loginFailDelay               time.Duration
 	eventWriteTimeout            time.Duration
 	demoSeedMu                   sync.Mutex
@@ -95,12 +116,16 @@ type basePageData struct {
 	DemoMode        bool
 	PublicLanding   bool
 	IsLanding       bool
+	NoIndex         bool
 	Sidebar         sidebarStatus
 	MetaDescription string
+	CanonicalURL    string
 	OGTitle         string
 	OGDescription   string
 	OGURL           string
 	OGImage         string
+	OGImageAlt      string
+	JSONLD          template.JS
 }
 
 type loginPageData struct {
@@ -122,7 +147,8 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		logger = slog.Default()
 	}
 
-	tmpls, err := parseTemplates(webassets.FS)
+	loc := cfg.ResolvedLocation()
+	tmpls, err := parseTemplates(webassets.FS, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -143,16 +169,24 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	}, pendingStore)
 
 	s := &Server{
-		cfg:                   cfg,
-		db:                    db,
-		sessions:              NewSessionStore(DefaultSessionTTL),
-		loginLimiter:          newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
-		feedbackLimiter:       newLoginRateLimiter(5, 10*time.Minute, 4096),
-		feedbackIPLimiter:     newLoginRateLimiter(feedbackIPLimit, feedbackIPWindow, 4096),
-		feedbackGlobalLimiter: newLoginRateLimiter(feedbackGlobalLimit, feedbackGlobalWindow, 1),
-		demoStartIPLimiter:    newLoginRateLimiter(demoStartIPLimit, demoStartIPWindow, 4096),
-		landingIPLimiter:      newLoginRateLimiter(landingIPLimit, landingIPWindow, 4096),
-		loginFailDelay:        defaultLoginFailDelay,
+		cfg:                       cfg,
+		db:                        db,
+		sessions:                  NewSessionStore(DefaultSessionTTL),
+		loginLimiter:              newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
+		loginGetIPLimiter:         newLoginRateLimiter(loginGetIPLimit, loginGetIPWindow, 4096),
+		demoLoginIPLimiter:        newLoginRateLimiter(demoLoginIPLimit, demoLoginIPWindow, 4096),
+		demoActionIPLimiter:       newLoginRateLimiter(demoActionIPLimit, demoActionIPWindow, 4096),
+		demoActionSessLimiter:     newLoginRateLimiter(demoActionSessLimit, demoActionSessWindow, 4096),
+		demoActionGlobalLimiter:   newLoginRateLimiter(demoActionGlobalLimit, demoActionGlobalWindow, 1),
+		productEventGlobalLimiter: newLoginRateLimiter(productEventGlobalLimit, productEventGlobalWindow, 1),
+		feedbackLimiter:           newLoginRateLimiter(5, 10*time.Minute, 4096),
+		feedbackIPLimiter:         newLoginRateLimiter(feedbackIPLimit, feedbackIPWindow, 4096),
+		feedbackGlobalLimiter:     newLoginRateLimiter(feedbackGlobalLimit, feedbackGlobalWindow, 1),
+		demoStartIPLimiter:        newLoginRateLimiter(demoStartIPLimit, demoStartIPWindow, 4096),
+		landingIPLimiter:          newLoginRateLimiter(landingIPLimit, landingIPWindow, 4096),
+		importSem:                 make(chan struct{}, maxConcurrentImports),
+		location:                  loc,
+		loginFailDelay:            defaultLoginFailDelay,
 		eventWriteTimeout:     productEventWriteTimeout,
 		pendingStore:          pendingStore,
 		importer:              importer,
@@ -211,6 +245,8 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /robots.txt", s.handleRobotsTxtGet)
 	mux.HandleFunc("GET /sitemap.xml", s.handleSitemapXMLGet)
+	mux.HandleFunc("GET /llms.txt", s.handleLLMsTxtGet)
+	mux.HandleFunc("GET /favicon.ico", s.handleFaviconIcoGet)
 	mux.Handle("GET /static/", staticHandler)
 	mux.HandleFunc("GET /login", s.handleLoginGet)
 	mux.HandleFunc("POST /login", s.handleLoginPost)
@@ -237,6 +273,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.Handle("GET /demo/template.csv", s.protected(http.HandlerFunc(s.handleDemoTemplateGet)))
 
 	mux.Handle("GET /queue", s.protected(http.HandlerFunc(s.handleQueueGet)))
+	mux.Handle("GET /queue/export.csv", s.protected(http.HandlerFunc(s.handleQueueExportCSV)))
 	mux.Handle("GET /customers/{id}", s.protected(http.HandlerFunc(s.handleCustomerGet)))
 	mux.Handle("POST /customers/{id}/actions", s.protected(http.HandlerFunc(s.handleCustomerActionPost)))
 	mux.Handle("POST /customers/{id}/erase", s.protected(http.HandlerFunc(s.handleCustomerErasePost)))
@@ -273,6 +310,24 @@ func (s *Server) Close() {
 	}
 	if s.loginLimiter != nil {
 		s.loginLimiter.Close()
+	}
+	if s.loginGetIPLimiter != nil {
+		s.loginGetIPLimiter.Close()
+	}
+	if s.demoLoginIPLimiter != nil {
+		s.demoLoginIPLimiter.Close()
+	}
+	if s.demoActionIPLimiter != nil {
+		s.demoActionIPLimiter.Close()
+	}
+	if s.demoActionSessLimiter != nil {
+		s.demoActionSessLimiter.Close()
+	}
+	if s.demoActionGlobalLimiter != nil {
+		s.demoActionGlobalLimiter.Close()
+	}
+	if s.productEventGlobalLimiter != nil {
+		s.productEventGlobalLimiter.Close()
 	}
 	if s.feedbackLimiter != nil {
 		s.feedbackLimiter.Close()
@@ -344,6 +399,7 @@ func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
 		CSRFToken:     sess.CSRFToken,
 		DemoMode:      s.cfg.DemoMode,
 		PublicLanding: s.cfg.PublicLanding,
+		NoIndex:       true,
 	}
 }
 
@@ -357,37 +413,21 @@ func (s *Server) baseDataWithSidebar(ctx context.Context, sess Session, title, a
 
 func (s *Server) loadSidebarStatus(ctx context.Context) sidebarStatus {
 	var st sidebarStatus
-	if s.db == nil {
+	if s.db == nil || s.cohortSvc == nil {
 		return st
 	}
-	var asOfStr string
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT as_of, accounts_total
-		FROM score_runs
-		WHERE status = 'completed'
-		ORDER BY id DESC
-		LIMIT 1
-	`).Scan(&asOfStr, &st.AccountsTotal); err != nil {
+	sum, err := s.cohortSvc.LoadSidebarSummary(ctx, s.cfg.MinLossMinor())
+	if err != nil || !sum.HasRuns {
 		return st
 	}
 	st.HasRuns = true
-	if t, err := domain.ParseUTC(asOfStr); err == nil {
-		st.LatestAsOf = t
-	}
+	st.LatestAsOf = sum.LatestAsOf
+	st.AccountsTotal = sum.AccountsTotal
+	st.WorkTotal = sum.WorkTotal
+	st.WorkHandled = sum.WorkHandled
+	st.WorkPending = sum.WorkPending
+	st.ControlCount = sum.ControlCount
 	st.ControlPercent = s.activeControlPercent(ctx)
-	if s.cohortSvc != nil {
-		if qRes, err := s.cohortSvc.ListQueue(ctx, cohort.QueueFilter{
-			Tab:          cohort.TabWork,
-			MinLossMinor: s.cfg.MinLossMinor(),
-			Page:         1,
-			PageSize:     1,
-		}); err == nil {
-			st.WorkTotal = qRes.Summary.WorkTotal
-			st.WorkHandled = qRes.Summary.WorkHandled
-			st.WorkPending = qRes.Summary.WorkPending
-			st.ControlCount = qRes.TabCounts.Control
-		}
-	}
 	st.NoControlMode = st.ControlPercent == 0 && st.ControlCount == 0
 	return st
 }
@@ -399,7 +439,9 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("unavailable"))
 		return
 	}
-	if err := s.db.PingContext(r.Context()); err != nil {
+	pingCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.PingContext(pingCtx); err != nil {
 		s.logger.Error("healthz db ping failed", "err", err)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte("unavailable"))
@@ -410,12 +452,24 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
-	if sess, ok := s.sessionFromRequest(r); ok && sess.Authenticated {
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	sess, ok := s.sessionFromRequest(r)
+	if ok && sess.Authenticated {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
+	if !ok {
+		if allowed, retryAfter := s.loginGetIPLimiter.AllowAndRecord(s.clientIP(r)); !allowed {
+			secs := retryAfterSeconds(retryAfter)
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			s.logger.Warn("login GET rate limited", "retry_after_sec", secs)
+			http.Error(w, fmt.Sprintf("Слишком много запросов. Повторите попытку через %d сек.", secs), http.StatusTooManyRequests)
+			return
+		}
+	}
 
-	sess, err := s.ensurePreAuthSession(w, r)
+	var err error
+	sess, err = s.ensurePreAuthSession(w, r)
 	if err != nil {
 		s.logger.Error("create pre-auth session failed", "err", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -428,6 +482,7 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 			CSRFToken:     sess.CSRFToken,
 			DemoMode:      s.cfg.DemoMode,
 			PublicLanding: s.cfg.PublicLanding,
+			NoIndex:       true,
 		},
 	})
 }
@@ -483,6 +538,14 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if utf8.RuneCountInString(operatorName) > maxOperatorNameRunes {
 			s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Имя оператора должно быть не длиннее 64 символов.")
+			return
+		}
+		if allowed, retryAfter := s.demoLoginIPLimiter.AllowAndRecord(s.clientIP(r)); !allowed {
+			secs := retryAfterSeconds(retryAfter)
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			s.logger.Warn("demo login rate limited", "retry_after_sec", secs)
+			s.renderLoginStatus(w, http.StatusTooManyRequests, preSess.CSRFToken, operatorName,
+				fmt.Sprintf("Слишком много попыток входа в демо. Повторите попытку через %d сек.", secs))
 			return
 		}
 	} else {
@@ -567,12 +630,14 @@ func (s *Server) sleepLoginFailDelay(ctx context.Context) {
 }
 
 func (s *Server) renderLoginStatus(w http.ResponseWriter, status int, csrfToken, operatorInput, errMsg string) {
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	s.renderPage(w, status, "login.html", loginPageData{
 		basePageData: basePageData{
 			Title:         "Вход",
 			CSRFToken:     csrfToken,
 			DemoMode:      s.cfg.DemoMode,
 			PublicLanding: s.cfg.PublicLanding,
+			NoIndex:       true,
 		},
 		Error:         errMsg,
 		OperatorInput: operatorInput,
@@ -687,9 +752,9 @@ func staticAssetHashes(assets fs.FS, names ...string) map[string]string {
 	return hashes
 }
 
-func parseTemplates(assets fs.FS) (map[string]*template.Template, error) {
+func parseTemplates(assets fs.FS, loc *time.Location) (map[string]*template.Template, error) {
 	hashes := staticAssetHashes(assets, "app.css", "app.js", "htmx.min.js")
-	funcs := templateFuncs()
+	funcs := templateFuncs(loc)
 	funcs["assetURL"] = func(name string) string {
 		if h, ok := hashes[name]; ok && h != "" {
 			return "/static/" + name + "?v=" + h
@@ -719,7 +784,10 @@ func parseTemplates(assets fs.FS) (map[string]*template.Template, error) {
 	return out, nil
 }
 
-func templateFuncs() template.FuncMap {
+func templateFuncs(loc *time.Location) template.FuncMap {
+	if loc == nil {
+		loc = time.UTC
+	}
 	return template.FuncMap{
 		"formatMoney": func(minor int64, currency string) string {
 			return domain.FormatMoneyMinor(minor, currency)
@@ -746,7 +814,11 @@ func templateFuncs() template.FuncMap {
 			if t.IsZero() {
 				return "—"
 			}
-			return t.UTC().Format("02.01.2006 15:04 UTC")
+			local := t.In(loc)
+			if loc.String() == "Europe/Moscow" {
+				return local.Format("02.01.2006 15:04 МСК")
+			}
+			return local.Format("02.01.2006 15:04 MST")
 		},
 		"formatDatePtrRU": func(t *time.Time) string {
 			if t == nil || t.IsZero() {

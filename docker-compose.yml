@@ -6,6 +6,7 @@ services:
     image: norisk:mvp
     container_name: norisk
     restart: unless-stopped
+    stop_grace_period: 15s
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -32,6 +33,10 @@ services:
       NORISK_MIN_LOSS_RUB: "${NORISK_MIN_LOSS_RUB:-0}"
       NORISK_VIP_LOSS_RUB: "${NORISK_VIP_LOSS_RUB:-0}"
       NORISK_WINDOW_DAYS: "${NORISK_WINDOW_DAYS:-30}"
+      # Пресет скоринга (по умолчанию balanced), шаблон ссылки на клиента в биллинге и часовой пояс IANA (опционально)
+      NORISK_SCORING_PRESET: "${NORISK_SCORING_PRESET:-balanced}"
+      NORISK_BILLING_ACCOUNT_URL: "${NORISK_BILLING_ACCOUNT_URL:-}"
+      NORISK_TIMEZONE: "${NORISK_TIMEZONE:-Europe/Moscow}"
       # Публичный лендинг, авто-сид демо-снимка 1 и ссылка на внешнюю форму обратной связи (опционально)
       NORISK_PUBLIC_LANDING: "${NORISK_PUBLIC_LANDING:-false}"
       NORISK_DEMO_AUTOSEED: "${NORISK_DEMO_AUTOSEED:-false}"
