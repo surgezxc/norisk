@@ -1,10 +1,11 @@
 # Самопроверка безопасности — NoRisk (MVP, история P1)
 
 - **Дата проверки:** 2026-12-25 (после Волн 1–3)
-- **Охват:** Go HTTP/HTMX-сервер и CLI `norisk backtest` / `norisk stats` (`cmd/norisk`, `internal/`), шаблоны и статика (`web/`), демо-фикстуры (`web/demo/`, `docs/fixtures/`), конфиги (`Dockerfile`, `docker-compose.yml`, `deploy/Caddyfile.example`, `.gitignore`), история git (`git log --all`), Playwright E2E.
+- **Охват:** Go HTTP/HTMX-сервер и CLI (`backtest`, `stats`, `anonymize`, `backup`, `restore`, `sync-billmanager`, `digest`, `users` в `cmd/norisk`, `internal/`), шаблоны и статика (`web/`), демо-фикстуры (`web/demo/`, `docs/fixtures/`), конфиги (`Dockerfile`, `docker-compose.yml`, `deploy/Caddyfile.example`, `.gitignore`, `.github/workflows/ci.yml`), история git (`git log --all`), Playwright E2E.
 - **Итог аудита:** **ПРОЙДЕНО** — критических и высоких уязвимостей (`Critical` / `High`) не найдено.
 - **Команды проверки:**
   - `npm test` (все Go-тесты с `-race`, `go vet` и Playwright E2E-тесты в Chromium, включая XSS-проверку)
+  - `go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...` — `No vulnerabilities found.` (также добавлен в `.github/workflows/ci.yml`)
   - `npm audit --audit-level=moderate` — `0 vulnerabilities`
   - `git log --all --stat -- .env '*.env' '*secret*' '*key*'` — секретов в истории git нет
 - **CLI-поверхность `norisk backtest` (`cmd/norisk/main.go`, `internal/backtest/backtest.go`):** работает локально в изолированной in-memory SQLite без записи ПДн на диск, не открывает HTTP-порт, не требует `NORISK_ADMIN_PASSWORD`, отклоняет лишние позиционные аргументы без вывода сырых значений и не включает сырые ПДн в ошибки валидации (подтверждено тестами `TestRunInvalidCSVDoesNotLeakPII` и `TestRunBacktestUnexpectedPositionalArgs`).
@@ -14,9 +15,10 @@
 ## 1. Ключи и секреты
 
 - **Где хранятся пароли и секреты:**
-  - Единственный секрет аутентификации — переменная окружения `NORISK_ADMIN_PASSWORD` (`internal/config/config.go`). В коде, шаблонах и `docker-compose.yml` захардкоженного пароля по умолчанию нет (`${NORISK_ADMIN_PASSWORD:-}`).
-  - При `NORISK_DEMO_MODE=false` (боевой режим по умолчанию) сервер **отказывается запускаться**, если `NORISK_ADMIN_PASSWORD` пуст.
-  - Проверка пароля на `POST /login` выполняется в постоянном времени через SHA-256 + `crypto/subtle.ConstantTimeCompare` (`internal/web/server.go`).
+  - Секреты аутентификации, шифрования и интеграций (`NORISK_ADMIN_PASSWORD`, `NORISK_BACKUP_KEY`, `NORISK_ANONYMIZE_SALT`, `NORISK_BILLMANAGER_TOKEN`, `NORISK_TELEGRAM_BOT_TOKEN`, `NORISK_NOTIFY_WEBHOOK_SECRET`) передаются только через env или файлы ключей `0600` (`internal/config/config.go`, `cmd/norisk/main.go`). В коде, шаблонах и `docker-compose.yml` захардкоженных паролей по умолчанию нет (`${NORISK_ADMIN_PASSWORD:-}`).
+  - Индивидуальные аккаунты в таблице `users` хранят пароли в формате PBKDF2-HMAC-SHA256 (`600 000` итераций, 16-байтная случайная соль, проверка через `subtle.ConstantTimeCompare`, минимальная длина пароля 10 символов; `internal/storage/auth_audit.go`). При смене роли, сбросе пароля или отключении пользователя инкрементируется `session_version`, немедленно отзывая активные сессии.
+  - При `NORISK_DEMO_MODE=false` (боевой режим по умолчанию) сервер **отказывается запускаться**, если `NORISK_ADMIN_PASSWORD` пуст (используется также как fallback-учётка `owner`, если таблица `users` пуста).
+  - Проверка fallback-пароля `NORISK_ADMIN_PASSWORD` на `POST /login` выполняется в постоянном времени через SHA-256 + `crypto/subtle.ConstantTimeCompare` (`internal/web/server.go`).
   - Внутренние токены (`session.ID`, `session.CSRFToken`, `pending_token`, соль `pii_hash_salt` в `app_meta`, псевдонимы обезличенных клиентов `erased:<hex>`) генерируются криптостойким `crypto/rand`.
 - **`.env` и история git:**
   - Файлы `.env`, `*.db`, `*.db-wal`, `*.db-shm`, `/norisk`, `node_modules/`, `.agents/` внесены в `.gitignore`.
@@ -68,22 +70,25 @@
   - Извлечение IP для rate-limit и проверка HTTPS в `isSecureRequest` учитывают `NORISK_TRUSTED_PROXIES` (список CIDR; по умолчанию пуст — заголовки `X-Forwarded-For`, `X-Real-IP` и `X-Forwarded-Proto` игнорируются, используется `r.RemoteAddr`; при совпадении `r.RemoteAddr` с доверенной сетью для IP берётся последний недоверенный адрес из `X-Forwarded-For` либо `X-Real-IP`, а для `Secure` — правое значение `X-Forwarded-Proto`). Для Docker bridge (`ports: 127.0.0.1:8080:8080`) за Caddy на хосте указывается `127.0.0.1/32,172.16.0.0/12` (так как контейнер видит подключения от шлюза моста `172.17.0.1`/`172.18.0.1`; при запуске бинарника напрямую на хосте достаточно `127.0.0.1/32`, а в Docker при желании можно сузить до точного IP шлюза из `docker network inspect`). IP используется только в оперативной памяти и не сохраняется на диск или в логи.
   - Лимиты публичных эндпоинтов и аналитики: `GET /landing` (и неавторизованный `GET /`) — `30` запросов за `5 мин` по IP (при превышении не создаётся pre-auth сессия и не пишется `landing_view` в `product_events`); `POST /demo/start` — `10` запросов за `5 мин` по IP; `POST /feedback` — `5` отправок за `10 мин` по сессии, `10` запросов за `10 мин` по IP и глобальный потолок `100` записей в `1 час` на инстанс; в публичном демо (`NORISK_DEMO_MODE=true && NORISK_PUBLIC_LANDING=true`) действия `POST /customers/{id}/actions` ограничены `60` за `5 мин` по IP, `60` за `5 мин` по сессии и `500` в `1 час` глобально.
   - Защита `product_events` и автоочистка сроков хранения (retention): для записи событий воронки действует глобальный burst-лимит `1000` записей в `1 час`, фильтр известных ботов/краулеров (`isKnownBotUserAgent`: Googlebot, Yandex, GPTBot, curl и др.) и потолок хранения `100 000` записей; при старте сервера и далее раз в сутки удаляются записи `feedback_entries` старше `1` года и `product_events` старше `90` дней (плюс лишние сверх `100 000`), а при удалении `feedback_entries` сразу выполняется `PRAGMA wal_checkpoint(TRUNCATE)` для очистки WAL от удалённых контактных сообщений.
-  - Защита общего демо-состояния: при заданном `NORISK_DEMO_DESTRUCTIVE_COOLDOWN` (например `60s` в прод-демо; по умолчанию `0` = выключено) операции `POST /demo/start` со сменой `queue_mode`, `POST /demo/load` (при перезагрузке/сбросе существующих снимков), `POST /demo/reset` и `POST /customers/{id}/erase` в публичном демо ограничены не чаще 1 раза за интервал на весь инстанс (`429` + `Retry-After`).
+  - Защита демо-состояния и изоляция песочниц: при `POST /demo/start` для каждой сессии создаётся изолированная file-backed SQLite-песочница из эталонного шаблона (`ab_70_30` / `all_work`) в `SandboxManager` (`internal/web/sandbox.go`) с жёсткими квотами (`NORISK_DEMO_MAX_SANDBOXES=40`, `NORISK_DEMO_SANDBOX_TTL=20m`, LRU-пул `NORISK_DEMO_SANDBOX_OPEN_POOL=10`, read-only fallback при перегрузке). `sandbox_id` хранится только в серверной сессии и никогда не принимается из URL/query. Дополнительно по умолчанию включён `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s` (`429` + `Retry-After`) для смены `queue_mode` в `POST /demo/start`, перезагрузки в `POST /demo/load`, `POST /demo/reset` и `POST /customers/{id}/erase` в публичном демо.
   - Предупреждение при небезопасных cookie: старт с `NORISK_DEMO_MODE=true && NORISK_PUBLIC_LANDING=true && NORISK_COOKIE_SECURE=false` пишет `WARN` в лог (`docker-compose.yml` по умолчанию задаёт `NORISK_COOKIE_SECURE=true`).
 
 ### Где проверяются права
-Все проверки выполняются **строго на сервере** (middleware + сервисный слой `internal/cohort`, `internal/ingest`), а не только скрытием кнопок в интерфейсе:
+Все проверки выполняются **строго на сервере** (middleware + сервисный слой `internal/cohort`, `internal/ingest`, `internal/billmanager`, `internal/notify`, `internal/backup`), а не только скрытием кнопок в интерфейсе:
 
 | Механизм | Ответ при нарушении | Где реализовано |
 |---|---|---|
 | Проверка сессии (`requireAuth`) | `303 -> /login` (GET) / `401` (HTMX и мутации) | `internal/web/middleware.go` |
+| Серверный RBAC (`owner` / `senior_operator` / `operator`) и аудит | `403 Forbidden` + запись `role_denied` в `audit_log` | `internal/web/middleware.go`, `server.go`, `handlers_import.go`, `handlers_admin.go` |
 | Проверка CSRF (`Origin`/`Referer` + токен) | `403 Forbidden` | `internal/web/middleware.go` |
 | Ограничение частоты запросов | `429 Too Many Requests` + `Retry-After` (+ `250ms` delay на `/login`) | `internal/web/ratelimit.go`, `server.go`, `handlers_public.go` |
 | Запрет произвольного CSV в демо-режиме | `403 Forbidden` (до чтения тела) | `internal/web/middleware.go`, `handlers_import.go` |
 | Запрет действий по `control` / без активного назначения / `erased` | `409 Conflict` | `internal/cohort/service.go`, `handlers_queue.go` |
+| SSRF/TLS-политика для исходящих запросов (`sync-billmanager`, `digest`) | Блокировка loopback/link-local/RFC1918 (если не разрешена локальная сеть), редиректов и не-HTTPS URL | `internal/billmanager/billmanager.go`, `internal/notify/notify.go` |
 
 ### Может ли пользователь А получить данные пользователя Б, подменив `id`?
-- **Модель доступа в MVP:** NoRisk работает как **single-tenant on-prem** система для одной команды удержания хостинг-провайдера (1–5 операторов с общим паролем `NORISK_ADMIN_PASSWORD` и общей очередью; `operator_name` служит атрибуцией в журнале `action_logs`). Разделения данных «оператор А vs оператор Б» в MVP нет — это допустимо, потому что система ставится локально в закрытом контуре заказчика (РФ, 152-ФЗ), не передаёт ПДн наружу, а доступ к панели ограничивается VPN/IP-allowlist.
+- **Модель доступа:** NoRisk работает как **single-tenant** система в контуре одного хостинг-провайдера (или выделенный сервер в РФ) с ролевой моделью RBAC (`owner`, `senior_operator`, `operator`), индивидуальными аккаунтами и неизменяемым журналом `audit_log` (SQLite-триггеры `BEFORE UPDATE` / `BEFORE DELETE`, без ПДн и `action_logs.note`). `operator` не имеет доступа к `/import`, `/queue/export.csv`, `POST /customers/{id}/erase`, `/admin/users` и `/admin/audit`, а `senior_operator` — к смене `control_percent`, `erase` и `/admin/*`. В публичном демо каждая сессия изолирована в собственной SQLite-песочнице (`SandboxManager`).
+- **Резервное копирование и анонимизация (152-ФЗ):** `norisk backup` делает консистентный дамп через `VACUUM INTO`, проверяет `PRAGMA integrity_check`, шифрует его AES-256-GCM и поддерживает вынесенный зашифрованный файл tombstones; `norisk restore --tombstones` повторно применяет все обезличивания (`EraseAccount`) до запуска сервера. `norisk anonymize` удаляет ПДн по allowlist колонок, хеширует ID через HMAC-SHA256 (с проверкой `--db-salt-check`), поддерживает обобщение дат, квантование сумм и k-анонимизацию (`--k-min`, `--strict-k`).
 - **Проверенные сценарии подмены ID в запросах:**
   1. `POST /customers/{id}/actions` с `id` клиента из `control` / `no_score` / `low_risk` / `erased` → **`409 Conflict`** (на сервере, действие не пишется).
   2. `GET /customers/{id}` с `id` обезличенного (`erased_at IS NOT NULL`) или несуществующего клиента → **`404 Not Found`** без раскрытия ПДн.
@@ -100,10 +105,18 @@
 3. **Нормализация `tab` и `filter_status` в `POST /customers/{id}/actions` (`internal/web/handlers_queue.go`):** приведена к тому же серверному allowlist, что и в `GET /queue`.
 4. **Доверие `X-Forwarded-Proto` строго от `NORISK_TRUSTED_PROXIES` (`internal/web/middleware.go`):** `isSecureRequest` проверяет `X-Forwarded-Proto: https` только если `r.RemoteAddr` входит в `NORISK_TRUSTED_PROXIES` (при пустом списке заголовок игнорируется).
 5. **Закрыты DoS/лимиты и защита экспорта/JSON-LD (Волны 1–3):** добавлены лимиты `GET /login` (`60/5m`), демо `POST /login` (`20/5m`), демо `POST /customers/{id}/actions` (`60/5m` IP/сессия, `500/1h` глобально), burst cap + фильтр ботов + потолок `100 000` для `product_events`, `PRAGMA wal_checkpoint(TRUNCATE)` при очистке `feedback_entries`, лимиты CSV (`MaxCSVColumns = 256`, `MaxTotalCSVRecords = 150 000`, `41 MiB` RAM для dual-CSV, семафор `importSem` на 2 одновременных импорта), валидация `NORISK_BILLING_ACCOUNT_URL`, нейтрализация CSV Formula Injection в `GET /queue/export.csv` и строгая сериализация JSON-LD через `encoding/json.Marshal`.
+6. **Реализованы контуры безопасности Волн 1–3:**
+   - Индивидуальный RBAC (`owner` / `senior_operator` / `operator`, PBKDF2-HMAC-SHA256 `600 000` итераций, отзыв сессий через `session_version`, CLI `norisk users`, админка `/admin/users` и append-only `audit_log` на `/admin/audit`);
+   - Изолированные per-session демо-песочницы (`SandboxManager`, LRU-пул, TTL, read-only fallback) и дефолт `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s`;
+   - Горячие зашифрованные бэкапы `VACUUM INTO` + AES-256-GCM + replay 152-ФЗ при `norisk restore`;
+   - `norisk anonymize` v2 (обобщение дат, квантование, k-анонимизация, `--db-salt-check`, пост-скан ПДн);
+   - SSRF/TLS-политика для `sync-billmanager` и `digest` без ПДн (`SafeDigestPayload`, подпись `X-NoRisk-Signature: sha256=<hex>`);
+   - `govulncheck` (`golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...`) встроен в `.github/workflows/ci.yml` и проверен локально (`No vulnerabilities found.`).
 
-### Зафиксировано с планом на P2 (риски смягчены для MVP)
-| Замечание | Уровень | Текущая мера защиты | План закрытия (P2) |
+### Предзапускные действия на живом сервере (до открытия боевого/публичного стенда)
+| Пункт | Уровень | Текущая мера защиты | Действие при деплое |
 |---|---|---|---|
-| Общее демо-состояние: при `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=0` (дефолт) cooldown на `/demo/start` (смена `queue_mode`), `/demo/load` (перезагрузка/сброс), `/demo/reset` и `/customers/{id}/erase` выключен | Low | Для публичного стенда в `docs/deploy.md` и `docs/product-radar-launch.md` задаётся `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s` (глобально на инстанс, `429` + `Retry-After`) | Включить `60s` в качестве ненулевого дефолта после согласования E2E/unit-тестов |
-| Общий пароль `NORISK_ADMIN_PASSWORD` без разделения ролей и проверки минимальной длины | Low | Рекомендуется пароль ≥ 16 символов в `.env` внутри закрытого контура | Индивидуальные аккаунты (Argon2id/bcrypt), RBAC (admin / operator / viewer) и отдельное право на `/erase` |
-| Локально не запускался `govulncheck` по Go-зависимостям (`modernc.org/sqlite`, `golang.org/x/text`) | Low | Зависимости минимальны (2 прямых пакета), `npm audit` показал `0 vulnerabilities` | Добавить `govulncheck ./...` в CI на этапе P2 |
+| Реальные реквизиты оператора `NORISK_OPERATOR_*` | Info | В публичном репозитории заданы синтетические плейсхолдеры; при старте с пропусками пишется `WARN` | Задать реальные ФИО/статус/ИНН/email в `.env` на сервере и проверить `/privacy`, `/terms`, `/contacts-requisites` |
+| `NORISK_COOKIE_SECURE=true` и `NORISK_TRUSTED_ORIGINS` на живом HTTPS-домене | Medium | В `docker-compose.yml` и `.env.example` по умолчанию задано `true`; при `false` в публичном демо пишется `WARN` | Проверить `NORISK_COOKIE_SECURE=true`, реальный домен в `NORISK_TRUSTED_ORIGINS` и сильные пароли пользователей RBAC / VPN-allowlist на прокси |
+| Ручная проверка мобильной вёрстки `390×844` на живом домене | Info | Автотесты Playwright (`390×844`) пройдены локально | Проверить ключевые экраны (`/`, `/tools/csv-check`, `/queue`, `/report`) вручную на живом стенде |
+| Тест восстановления бэкапа (`norisk restore`) на сервере | Medium | Логика `VACUUM INTO` + AES-256-GCM + replay 152-ФЗ покрыта `internal/backup/backup_test.go` | Прогнать `norisk backup` и тестовый `norisk restore --tombstones` во временную БД на живом томе |

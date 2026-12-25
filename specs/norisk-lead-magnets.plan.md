@@ -28,7 +28,7 @@
 
 #### 1.1. calculator-live-recalculation-and-zero-network
 
-**File:** `tests/lead-magnets/calculator-live-recalculation-and-zero-network.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `1. Калькулятор потерь #calculator на /`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`. Открыт новый контекст браузера; включён сборщик всех сетевых запросов, консольных сообщений, `pageerror` и `securitypolicyviolation`.
 
@@ -40,7 +40,7 @@
       - `[data-testid="calc-annual-loss"]`: `460 800 ₽/год` (`38 400 * 12`);
       - `[data-testid="calc-addressable-risk"]`: `19 200 ₽/мес` (`38 400 * 50%`);
       - `[data-testid="calc-addressable-annual"]`: `230 400 ₽/год при текущей доле «тихого» оттока`;
-      - `[data-testid="calc-retention-range"]`: `1 920 ₽ – 4 800 ₽/мес` (`10%–25%` от `19 200`);
+      - `[data-testid="calc-retention-range"]`: `1 920 – 4 800 ₽/мес` (`10%–25%` от `19 200`);
       - `[data-testid="calc-retention-annual-range"]`: `23 040 ₽ – 57 600 ₽/год (10–25% от адресуемого риска)`.
   2. Сбросить счётчик сетевых запросов (зафиксировать текущее количество после `networkidle`) и последовательно изменить значения всех четырёх полей:
      - `calc-clients` → `1500`;
@@ -66,7 +66,7 @@
 
 #### 1.2. calculator-boundary-and-invalid-inputs
 
-**File:** `tests/lead-magnets/calculator-boundary-and-invalid-inputs.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `1. Калькулятор потерь #calculator на /`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`, открыта страница `/`, фокус на секции `#calculator`.
 
@@ -97,7 +97,7 @@
 
 #### 2.1. csv-check-valid-utf8-templates-and-zero-network
 
-**File:** `tests/lead-magnets/csv-check-valid-utf8-templates-and-zero-network.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `2. Локальный валидатор /tools/csv-check`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`. Страница `/tools/csv-check` открыта, дождались `networkidle`, зафиксирован базовый список сетевых запросов.
 
@@ -123,7 +123,7 @@
 
 #### 2.2. csv-check-windows1251-semicolon-5col-mode
 
-**File:** `tests/lead-magnets/csv-check-windows1251-semicolon-5col-mode.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `2. Локальный валидатор /tools/csv-check`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`, открыта страница `/tools/csv-check`, зафиксирован счётчик сетевых запросов после загрузки страницы. В тестовом контексте сформирован буфер/временный CSV-файл в кодировке **Windows-1251** с разделителем `;` и русскими заголовками/статусами (только 5 обязательных колонок, без `balance` и `auto_prolong`), содержащий 2 валидные услуги и 1 строку с промежуточным статусом заказа без даты окончания:
 - `Код клиента;ID услуги;Цена;Дата окончания;Статус`
@@ -149,7 +149,7 @@
 
 #### 2.3. csv-check-invalid-csv-pii-redaction-152fz
 
-**File:** `tests/lead-magnets/csv-check-invalid-csv-pii-redaction-152fz.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `2. Локальный валидатор /tools/csv-check`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`, открыта страница `/tools/csv-check`, зафиксирован базовый уровень сетевых запросов. Подготовлен битый CSV-файл, содержащий реальные по формату тестовые ПДн внутри ячеек и ошибки как в обычных полях, так и в ПДн-полях (конфликт `email`/`phone` в рамках одного `account_id`):
 - заголовок: `account_id,service_id,price,expires_at,status,email,phone,display_name`
@@ -179,7 +179,7 @@
 
 #### 3.1. csv-templates-download-headers-and-format
 
-**File:** `tests/lead-magnets/csv-templates-download-headers-and-format.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `3. Скачивание синтетических CSV-шаблонов`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`, открыта страница `/tools/csv-check`.
 
@@ -202,7 +202,7 @@
 
 #### 4.1. lead-magnets-csp-hygiene-and-mobile-layout
 
-**File:** `tests/lead-magnets/lead-magnets-csp-hygiene-and-mobile-layout.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `4. CSP-гигиена, безопасность доступа и мобильная адаптивность`)
 
 **Preconditions:** Сервер запущен в режиме `public_demo`. Размер окна браузера установлен на мобильный viewport **`390×844`**.
 
@@ -220,7 +220,7 @@
 
 #### 4.2. tools-csv-check-private-mode-returns-404
 
-**File:** `tests/lead-magnets/tools-csv-check-private-mode-returns-404.spec.ts`
+**File:** `tests/lead-magnets.spec.ts` (секция `4. CSP-гигиена, безопасность доступа и мобильная адаптивность`)
 
 **Preconditions:** Сервер запущен в обычном закрытом режиме (`NORISK_DEMO_MODE=false`, `NORISK_PUBLIC_LANDING=false`).
 

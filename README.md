@@ -1,12 +1,12 @@
 # NoRisk
 
-**On-prem анализатор рисков оттока клиентов для СМБ хостинг-провайдеров РФ/СНГ (BILLmanager / CSV, 152-ФЗ).**
+**Анализатор рисков оттока клиентов для СМБ хостинг-провайдеров РФ/СНГ (установка в контур компании или выделенный сервер в РФ, BILLmanager / CSV, 152-ФЗ).**
 
 NoRisk помогает команде удержания каждый день видеть **очередь приоритетных клиентов под риском ухода** с оценкой потенциальных потерь в рублях, объяснением причины, готовым черновиком обращения и честным замером эффекта через контрольную группу (`work` vs `control`, Intention-to-Treat).
 
-> **Онлайн-демо:** [noriskapp.ru](https://noriskapp.ru) — публичная песочница без регистрации на синтетических данных (загрузка реальных CSV отключена, 152-ФЗ).
+> **Онлайн-демо и бесплатные инструменты:** [noriskapp.ru](https://noriskapp.ru) — персональная изолированная песочница без регистрации на синтетических данных (загрузка реальных CSV отключена, 152-ФЗ), [калькулятор потерь от тихого оттока](https://noriskapp.ru/#calculator) и [локальный валидатор CSV BILLmanager 6](https://noriskapp.ru/tools/csv-check) целиком в браузере.
 >
-> **Статус проекта:** веб-MVP (история P1 + улучшения v2/v3, фазы 0–3 по [`docs/tasks.md`](docs/tasks.md)) и CLI-команды `norisk backtest` (`FR-006`, `T018`) и `norisk stats` реализованы, прошли независимое ревью, аудит безопасности, unit/integration и Playwright E2E-тесты, а также упакованы в Docker-образ.
+> **Статус проекта:** веб-MVP (история P1 + улучшения безопасности/эксплуатации: RBAC + append-only `audit_log`, per-session песочницы, локальные инструменты `#calculator` и `/tools/csv-check`) и набор CLI-команд (`backtest`, `stats`, `anonymize`, `backup`, `restore`, `sync-billmanager`, `digest`, `users`) реализованы, покрыты Go unit/integration (`-race`), `govulncheck` и Playwright E2E-тестами, а также упакованы в Docker-образ.
 
 ---
 
@@ -71,30 +71,36 @@ docker compose up -d --build
 - **Всегда включайте `NORISK_COOKIE_SECURE=true`** и указывайте внешний домен в `NORISK_TRUSTED_ORIGINS=https://norisk.example.com`, чтобы сессионная cookie всегда имела флаг `Secure` независимо от цепочки заголовков прокси и не было ложных отказов CSRF по `Origin`/`Referer`.
 - **`X-Forwarded-For`, `X-Real-IP` и `X-Forwarded-Proto` доверяются строго от `NORISK_TRUSTED_PROXIES`:** если `NORISK_TRUSTED_PROXIES` не задан или `r.RemoteAddr` не входит в перечисленные CIDR, клиентские заголовки прокси полностью игнорируются — для rate-limit используется `r.RemoteAddr`, а `X-Forwarded-Proto: https` не влияет на флаг `Secure` cookie (`isSecureRequest` опирается только на `NORISK_COOKIE_SECURE=true` или `r.TLS != nil`). За локальным reverse proxy (например, Caddy на хосте) задайте `NORISK_TRUSTED_PROXIES=127.0.0.1/32` (или `127.0.0.1/32,172.16.0.0/12` для Docker bridge); для боевого стенда в интернете также рекомендуется закрыть панель по VPN / IP-allowlist.
 
-### 5. Офлайн-бэктест `P1a` (`norisk backtest`) и статистика (`norisk stats`)
+### 5. Команды CLI: бэктест, анонимизация, бэкапы, автосинк BILLmanager, дайджест и пользователи
 
-Перед запуском живого веб-пилота (`P1b`) можно проверить правила скоринга и выгрузку полей на 2+ исторических CSV-снимках (`P1a`, ретроспектива в изолированной in-memory SQLite без записи на диск). Запуск на эталонных фикстурах:
+1. **Офлайн-бэктест `P1a` (`norisk backtest`) и статистика (`norisk stats`):**
+   Перед запуском живого веб-пилота (`P1b`) можно проверить правила скоринга и выгрузку полей на 2+ исторических CSV-снимках (`P1a`, ретроспектива в изолированной in-memory SQLite без записи на диск). Запуск на эталонных фикстурах:
 
-```bash
-go run ./cmd/norisk backtest --snapshots docs/fixtures/snapshot_1.csv:2026-12-01,docs/fixtures/snapshot_2.csv:2026-12-08
-```
+   ```bash
+   go run ./cmd/norisk backtest --snapshots docs/fixtures/snapshot_1.csv:2026-12-01,docs/fixtures/snapshot_2.csv:2026-12-08
+   ```
 
-Поддерживается также раздельный формат BILLmanager 6 из двух CSV: `<services.csv>+<clients.csv>:<YYYY-MM-DD|RFC3339>`. Основные флаги `norisk backtest`:
-- `--preset balanced|money|urgency|status|all` — выбор пресета весов скоринга v2 (по умолчанию `balanced`; `all` выводит сравнительную таблицу по всем пресетам);
-- `--min-loss <руб>` — минимальный порог ожидаемых потерь в рублях для включения клиентов в расчёт;
-- `--unit rub|minor` — единицы цен в CSV (рубли или копейки, по умолчанию `rub`);
-- `--confirm-drop` — разрешить пропажу `> 20 %` активных услуг между снимками;
-- `--json` — вывод результата в JSON.
+   Поддерживается также раздельный формат BILLmanager 6 из двух CSV: `<services.csv>+<clients.csv>:<YYYY-MM-DD|RFC3339>`. Основные флаги: `--preset balanced|money|urgency|status|all`, `--min-loss <руб>`, `--unit rub|minor`, `--confirm-drop`, `--json`. Выводит показатели по уникальным клиентам (`[Все клиенты]` и `[Только active]`): `base_churn_rate`, `high_churn_rate`, `queue_share`, `churn_recall`, `lift`, MRR-потери, `revenue_lift` и калибровку по корзинам `score_bins`.
 
-CLI выводит показатели по уникальным клиентам (с разделением `[Все клиенты]` и `[Только active]`): `base_churn_rate`, `high_churn_rate`, `queue_share` (доля клиентов в очереди `score >= 70`), `churn_recall` (доля ушедших, пойманных очередью), `lift`, MRR-потери и `revenue_lift`, а также калибровку по корзинам `score_bins`.
+   Для операционной сводки по БД и воронки публичного стенда доступна команда `norisk stats` (`--db`, `--days`, `--json`):
 
-Для просмотра операционной сводки по БД и воронки публичного стенда доступна команда `norisk stats`:
+   ```bash
+   go run ./cmd/norisk stats --db ./data/norisk.db --days 7
+   ```
 
-```bash
-go run ./cmd/norisk stats --db ./data/norisk.db --days 7
-```
+2. **Обезличивание CSV перед выносом (`norisk anonymize`):** хеширует `account_id`/`service_id` через `HMAC-SHA256`, удаляет ПДн-колонки, поддерживает `--clients`, `--salt-file` / `NORISK_ANONYMIZE_SALT`, `--init-salt`, `--db-salt-check`, `--date-mode exact|shift|week|month`, `--quantize-step`, `--k-min` и `--strict-k`.
+3. **Горячие зашифрованные бэкапы (`norisk backup` / `norisk restore`):** снимок работающей SQLite WAL через `VACUUM INTO`, шифрование AES-256-GCM (`--key-file` / `NORISK_BACKUP_KEY`), `PRAGMA integrity_check`, вынесенный файл tombstones (`--tombstones-out` / `--tombstones`) и replay 152-ФЗ при восстановлении.
+4. **Автосинхронизация BILLmanager 6 (`norisk sync-billmanager`):** read-only забор `account` + `item` через HTTPS JSON API с защитой от SSRF и редиректов (`--dry-run`, `--confirm-drop`, `--as-of`, `--control-percent`, `--min-loss-rub`; отключена в демо-режиме).
+5. **Дайджест без ПДн (`norisk digest`):** отправка сводки и алертов (`--top`, `--dry-run`, `--force`, `--public-origin`) в Telegram или Webhook (`X-NoRisk-Signature: sha256=<hex>`) без ФИО, email, телефона и заметок.
+6. **Пользователи RBAC (`norisk users`):** `add`, `list`, `set-role`, `reset-password`, `disable`, `enable` для ролей `owner` / `senior_operator` / `operator` (также доступны в веб-интерфейсе `/admin/users` и `/admin/audit` для `owner`).
 
-Флаг `--days` (по умолчанию `7`) задаёт окно выборки, `--json` включает JSON-вывод: показываются события воронки Product Radar (`product_events`), операционная сводка (`score_runs`, активные `work_assignments`, отработка очереди и контакты в `action_logs`), источники (`referrer_host`, `utm_source`) и отзывы (`feedback_entries`).
+Полный список флагов всех CLI-команд и контрактов маршрутов приведён в [`docs/routes-and-ui.md`](docs/routes-and-ui.md).
+
+### 6. Публичные локальные инструменты (`/#calculator` и `/tools/csv-check`)
+
+При `NORISK_PUBLIC_LANDING=true` на лендинге и отдельном маршруте доступны два локальных инструмента (работают полностью в браузере без отправки клиентских данных на сервер, 152-ФЗ и строгий CSP):
+- **Калькулятор потерь от тихого оттока (`/#calculator`):** интерактивный расчёт месячных и годовых потерь, адресуемого риска и ориентира удержания (`10–25%`) на клиенте (`web/static/churn-calc.js`).
+- **Локальный валидатор CSV BILLmanager 6 (`/tools/csv-check`):** разбор CSV в RAM браузера (`UTF-8` и `Windows-1251`, `,` и `;`, 1 или 2 файла, 5-колоночный режим, скачивание синтетических шаблонов) без сетевых запросов (`0` fetch/XHR) и без вывода сырых ПДн в DOM.
 
 ---
 
@@ -156,14 +162,29 @@ npm run test:e2e
 | `NORISK_SCORING_PRESET` | `balanced` | Пресет весов скоринга v2: `balanced`, `money`, `urgency` или `status` |
 | `NORISK_TIMEZONE` | `Europe/Moscow` | Часовой пояс IANA для форматирования дат в интерфейсе |
 | `NORISK_BILLING_ACCOUNT_URL` | — | Опциональный `http(s)`-шаблон ссылки на клиента во внешнем биллинге (обязателен `{account_id}`, без userinfo) |
-| `NORISK_PUBLIC_LANDING` | `false` | Включает публичный лендинг (`/`, `/landing`), правовые страницы, `POST /demo/start`, `POST /feedback`, `sitemap.xml`, `llms.txt` |
-| `NORISK_DEMO_AUTOSEED` | `false` | Автоматически загружает стартовый демо-снимок Дня 1 при старте (в `NORISK_DEMO_MODE=true`) |
-| `NORISK_DEMO_DESTRUCTIVE_COOLDOWN` | `0s` | Глобальный интервал (duration, напр. `60s`) на смену режима, перезагрузку/сброс песочницы и обезличивание в публичном демо |
+| `NORISK_PUBLIC_LANDING` | `false` | Включает публичный лендинг (`/`, `/landing`, `#calculator`), `/tools/csv-check`, правовые страницы, `POST /demo/start`, `POST /feedback`, `sitemap.xml`, `llms.txt` |
+| `NORISK_DEMO_AUTOSEED` | `false` | Автоматически готовит эталонные демо-шаблоны Дня 1 при старте (в `NORISK_DEMO_MODE=true`) |
+| `NORISK_DEMO_DESTRUCTIVE_COOLDOWN` | `60s` | Глобальный интервал (duration, `0s` — выключено) на смену режима, перезагрузку/сброс песочницы и обезличивание в публичном демо |
+| `NORISK_DEMO_MAX_SANDBOXES` | `40` | Максимальное число одновременных изолированных per-session песочниц (при превышении — read-only fallback) |
+| `NORISK_DEMO_SANDBOX_TTL` | `20m` | Время жизни неактивной изолированной демо-песочницы до автоматического удаления |
+| `NORISK_DEMO_SANDBOX_OPEN_POOL` | `10` | Размер LRU-пула одновременно открытых `*sql.DB` песочниц (`>= 2`) |
 | `NORISK_FEEDBACK_URL` | — | Опциональный внешний `https://` URL для формы обратной связи |
 | `NORISK_OPERATOR_NAME` | — | Наименование / ФИО оператора для `/privacy`, `/terms`, `/contacts-requisites` |
 | `NORISK_OPERATOR_STATUS` | — | Правовой статус оператора (напр. `Самозанятый (плательщик НПД)`) |
 | `NORISK_OPERATOR_INN` | — | ИНН оператора для правовых страниц |
 | `NORISK_OPERATOR_EMAIL` | — | Контактный email оператора для правовых страниц и `llms.txt` |
+| `NORISK_ANONYMIZE_SALT` | — | Соль `HMAC-SHA256` (≥ 32 байт или ≥ 64 hex-симв.) для `norisk anonymize`, если не передан `--salt-file` (для существующих файлов допускается ≥ 16 байт с предупреждением) |
+| `NORISK_BACKUP_KEY` | — | 32-байтный ключ AES-256 (raw или 64 hex-симв.) для `norisk backup`/`restore`, если не передан `--key-file` |
+| `NORISK_BILLMANAGER_URL` | — | Базовый `https://` URL API BILLmanager 6 для `norisk sync-billmanager` |
+| `NORISK_BILLMANAGER_TOKEN` | — | Read-only API-токен BILLmanager 6 для `norisk sync-billmanager` |
+| `NORISK_BILLMANAGER_ALLOW_PRIVATE_NET` | `false` | Разрешает `sync-billmanager` обращаться к RFC1918 / IPv6-ULA адресам в закрытой локальной сети провайдера (loopback и link-local заблокированы всегда) |
+| `NORISK_SYNC_TIMEOUT_SEC` | `60` | Таймаут HTTP-запросов `norisk sync-billmanager` в секундах |
+| `NORISK_TELEGRAM_BOT_TOKEN` | — | Токен Telegram-бота для `norisk digest` (строго без ПДн) |
+| `NORISK_TELEGRAM_CHAT_ID` | — | ID чата/канала Telegram для `norisk digest` |
+| `NORISK_NOTIFY_WEBHOOK_URL` | — | Опциональный `https://` URL webhook-приёмника для `norisk digest` |
+| `NORISK_NOTIFY_WEBHOOK_SECRET` | — | Секрет для HMAC-подписи тела webhook в заголовке `X-NoRisk-Signature: sha256=<hex>` |
+| `NORISK_NOTIFY_ALLOW_PRIVATE_NET` | `false` | Разрешает `norisk digest` отправлять уведомления на приватные адреса (RFC1918 / IPv6-ULA); loopback и link-local заблокированы всегда |
+| `NORISK_AUTH_USERS_ONLY` | `false` | Разрешает запуск сервера без `NORISK_ADMIN_PASSWORD` при наличии активного пользователя `owner` в таблице `users` |
 
 ---
 
@@ -206,7 +227,7 @@ npm run test:e2e
 | [`docs/schema.sql`](docs/schema.sql) | Точная SQL-схема 12 таблиц SQLite (схема v3), ограничения `CHECK`/`NULL` и индексы |
 | [`docs/csv-contract.md`](docs/csv-contract.md) | Словарь колонок CSV / BILLmanager, формулы скоринга v2 и эталонные кейсы `G1`–`G6` |
 | [`docs/fixtures/`](docs/fixtures/expected.json) | Готовые синтетические CSV-снимки и `expected.json` для автотестов |
-| [`docs/routes-and-ui.md`](docs/routes-and-ui.md) | Список HTTP-маршрутов, 4 экрана, HTMX-фрагменты и CLI `norisk backtest` / `norisk stats` |
+| [`docs/routes-and-ui.md`](docs/routes-and-ui.md) | Список HTTP-маршрутов, матрица RBAC, 4 экрана + админка, HTMX-фрагменты и CLI-команды |
 | [`docs/test-plan.md`](docs/test-plan.md) | Сценарии тестирования (ядро, безопасность, Playwright E2E) |
 | [`docs/adr/`](docs/adr/001-sqlite-wal-single-binary.md) | Архитектурные решения (`001` SQLite, `002` HTMX, `003` правила, diff, когорты и бэктест) |
 | [`docs/plan.md`](docs/plan.md) | Пошаговый план реализации MVP (Этапы 0–4) и структура пакетов Go |

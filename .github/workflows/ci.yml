@@ -34,6 +34,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
       - name: Build binary
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/norisk ./cmd/norisk
 

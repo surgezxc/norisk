@@ -25,9 +25,9 @@
 
 | # | Фича | Почему это подписка, а не разовый скрипт | Опора на код и доки |
 |---|---|---|---|
-| **1** | **Агент автозабора снимков из BILLmanager (read-only API / SQL внутри контура)** | Превращает NoRisk из «выгрузи CSV и посмотри» в живой ежедневный радар. Включает межснимковые сигналы `histAutoProlongOffDelta` (+12), `histPriceDropDelta` (+8), `histRecentChurnDelta` (+10) и убирает ложный `stale` (`floor = 70`). | Снимает риск `D5` (`docs/spec.md`), задействует зарезервированный `source = 'billmanager'` (`docs/schema.sql`, `internal/domain/models.go`). |
-| **2** | **Односторонняя доставка приоритетов и алертов в рабочий канал (Telegram / webhook CRM / тикет BILLmanager — строго без ПДн)** | Закрывает риск `D3` (`docs/spec.md`): команды не хотят держать ещё одну вкладку открытой. Клиент теряет MRR из-за `auto_prolong 1→0` — алерт приходит в день события со ссылкой и суммой риска, без ФИО, email и телефона. | Превращает инструмент из «вспомнили раз в месяц» в ежедневный рабочий триггер без нарушения 152-ФЗ. |
-| **3** | **Эмпирическая калибровка весов и сигмоиды на исходах провайдера** | Сейчас `ChurnProbability` в `internal/domain/scoring.go` зашита константами (`probMidpoint = 85.0`, `probSteepness = 16.0`, `probFloor = 0.01`, `probCeiling = 0.70`). Через 60–90 дней накопления `service_events` модель калибруется под конкретного хостера. | Создаёт data moat и убирает перекос `expected_loss_minor` в корзине `70–84` (`ScoreBins` в `internal/backtest/backtest.go`). |
+| **1** | **Агент автозабора снимков из BILLmanager (read-only API / SQL внутри контура)** | Превращает NoRisk из «выгрузи CSV и посмотри» в живой ежедневный радар. Включает межснимковые сигналы `histAutoProlongOffDelta` (+12), `histPriceDropDelta` (+8), `histRecentChurnDelta` (+10) и убирает ложный `stale` (`floor = 70`). | **Частично реализовано:** API-коннектор (`internal/billmanager`, `norisk sync-billmanager`). SQL-адаптер и валидация `D5` открыты до проверки на живой установке BILLmanager 6. |
+| **2** | **Односторонняя доставка приоритетов и алертов в рабочий канал (Telegram / webhook — строго без ПДн)** | Закрывает риск `D3` (`docs/spec.md`): команды не хотят держать ещё одну вкладку открытой. Клиент теряет MRR из-за `auto_prolong 1→0` — алерт приходит в день события со ссылкой и суммой риска, без ФИО, email и телефона. | **Реализовано (`internal/notify`, `norisk digest`):** `SafeDigestPayload`, Telegram + Webhook (`X-NoRisk-Signature: sha256=<hex>`). Проверка `D3` в живом пилоте `P1b` открыта. |
+| **3** | **Эмпирическая калибровка весов и сигмоиды на исходах провайдера** | Сейчас `ChurnProbability` в `internal/domain/scoring.go` зашита константами (`probMidpoint = 85.0`, `probSteepness = 16.0`, `probFloor = 0.01`, `probCeiling = 0.70`). Через 60–90 дней накопления `service_events` модель калибруется под конкретного хостера. | **Открыто:** требует накопления реальных исходов `service_events` в пилотах `P1a`/`P1b` (`ScoreBins` в `internal/backtest/backtest.go`). |
 | **4** | **Ежемесячный Executive-отчёт о сохранённом MRR и причинах оттока (`reason_tag` + `LostMRRMinor`) для владельца** | Подписку продлевает владелец/директор, а на малой базе (`< 1 800–3 700` resolved) статзначимый `+5 п.п.` в 30-дневном пилоте недостижим (`SmallSampleThreshold = 20` в `internal/report/report.go` предупреждает о малой выборке). Владельцу нужна сводка спасённого MRR и причин ухода. | Агрегация причин уже реализована (`loadReasonBreakdownTx` в `internal/report/report.go`). |
 | **5** | **Подписанные офлайн-лицензии Ed25519 + watchdog здоровья снимков** | Если автозабор молча сломается после обновления BILLmanager, инсталляция умрёт «тихо». Watchdog следит за свежестью снимка, порогом `> 20 %` и `limited_data_mode`, а Ed25519-лицензии закрывают B2B-монетизацию без облачного сервера активации. | Архитектурно заложено в `docs/architecture.md`, сохраняет on-prem и 152-ФЗ. |
 
@@ -90,18 +90,34 @@
 
 ## 3. Бэклог 10 продуктовых и инженерных фич (P2 → P3)
 
-| # | Фича | Этап | Сложность | Главный фокус |
-|---|---|---|---|---|
-| 1 | CLI `norisk anonymize` | P2 | `S` (1–2 дн.) | Снятие блокера 152-ФЗ на входе в `norisk backtest` (`P1a`) |
-| 2 | Read-only cron/API-экспортер BILLmanager 6 (`norisk sync-billmanager`) | P2 | `M` (3–5 дн.) | Ежедневный автоимпорт без ручного CSV (`source='billmanager'`) |
-| 3 | Эмпирическая калибровка риска по `norisk backtest` | P2 | `M` (2–3 дн.) | Устранение перекоса вероятности/MRR в корзине `70–84` |
-| 4 | Изолированная per-session демо-песочница | P2 | `M`–`L` (3–4 дн.) | Трафик-спайки Product Radar/Хабр без коллизий общей БД |
-| 5 | Дайджест в Telegram/Mattermost строго без ПДн | P2 | `S` (1–2 дн.) | Ежедневная доставка алертов и приоритетов в рабочий канал |
-| 6 | Мультиоператорская блокировка карточек | P2–P3 | `S`–`M` (2 дн.) | Исключение дублей контакта при работе 2–5 операторов |
-| 7 | Кривые удержания 30/60/90d в `/report` | P3 | `M` (3 дн.) | Доказательство долгосрочного LTV-эффекта для продления подписки |
-| 8 | Контроль повторного касания (Snooze + авто-возврат) | P2–P3 | `S`–`M` (2 дн.) | Дожим «обещавших оплатить» (`will_renew` / `accounting_delay`) |
-| 9 | Сегментация B2B (юрлица/ЭДО) vs B2C | P3 | `S`–`M` (2–3 дн.) | Снижение ложных срабатываний на счетах ООО/ИП |
-| 10 | Детектор всплесков оттока по тарифам и причинам | P3 | `M` (2–3 дн.) | Управленческая аналитика `plan_name × reason_tag` для владельца |
+### Статус реализации инженерного бэклога и открытые гипотезы
+
+- **Реализовано в коде (Волны 1–3):**
+  - `norisk anonymize` v2 (`internal/anonymize`, `cmd/norisk`): HMAC-SHA256, `--clients`, `--date-mode`, `--quantize-step`, `--k-min`, `--strict-k`, `--db-salt-check`;
+  - `norisk sync-billmanager` API-коннектор (`internal/billmanager`, `cmd/norisk`): read-only `account` + `item`, HTTPS, запрет редиректов и SSRF-проверка `net.Dialer.Control`;
+  - изолированные per-session демо-песочницы (`internal/web/sandbox.go`, `SandboxManager`): LRU-пул, TTL, read-only fallback, `NORISK_DEMO_DESTRUCTIVE_COOLDOWN=60s`;
+  - `norisk digest` без ПДн (`internal/notify`, `cmd/norisk`): Telegram + Webhook с `X-NoRisk-Signature: sha256=<hex>`;
+  - RBAC (`owner` / `senior_operator` / `operator`) и append-only `audit_log` (`internal/storage/auth_audit.go`, `internal/web/handlers_admin.go`, `norisk users`, `/admin/users`, `/admin/audit`);
+  - горячие зашифрованные бэкапы `VACUUM INTO` + AES-256-GCM + replay tombstones 152-ФЗ (`internal/backup`, `norisk backup`, `norisk restore`).
+- **Остаётся открытым (требует живых провайдеров или следующих итераций):**
+  - интервью `D1`–`D5` и первые реальные бэктесты/пилоты `P1a` / `P1b`;
+  - SQL-адаптер BILLmanager 6 (после проверки схемы таблиц и прав на живой установке);
+  - эмпирическая калибровка вероятности (`ChurnProbability` после накопления реальных `service_events`);
+  - мультиоператорская блокировка карточек (`customer_locks`);
+  - фичи `P3` (`#7`–`#10`: кривые удержания 30/60/90d, Snooze, сегментация B2B/юрлица vs B2C, детектор всплесков по тарифам) и UX-фичи §4.
+
+| # | Фича | Этап | Сложность | Статус | Главный фокус |
+|---|---|---|---|---|---|
+| 1 | CLI `norisk anonymize` | P2 | `S` (1–2 дн.) | **Готово** (`internal/anonymize`, `norisk anonymize`) | Снятие блокера 152-ФЗ на входе в `norisk backtest` (`P1a`) |
+| 2 | Read-only экспортер BILLmanager 6 (`norisk sync-billmanager`) | P2 | `M` (3–5 дн.) | **Частично** (API-режим в `internal/billmanager`; SQL — после проверки живого BILLmanager 6) | Ежедневный автоимпорт без ручного CSV (`source='billmanager'`) |
+| 3 | Эмпирическая калибровка риска по `norisk backtest` | P2 | `M` (2–3 дн.) | **Открыто** (нужны реальные `service_events` от провайдеров) | Устранение перекоса вероятности/MRR в корзине `70–84` |
+| 4 | Изолированная per-session демо-песочница | P2 | `M`–`L` (3–4 дн.) | **Готово** (`internal/web/sandbox.go`) | Трафик-спайки Product Radar/Хабр без коллизий общей БД |
+| 5 | Дайджест в Telegram/Webhook строго без ПДн | P2 | `S` (1–2 дн.) | **Готово** (`internal/notify`, `norisk digest`) | Ежедневная доставка алертов и приоритетов в рабочий канал |
+| 6 | Мультиоператорская блокировка карточек | P2–P3 | `S`–`M` (2 дн.) | **Открыто** | Исключение дублей контакта при работе 2–5 операторов |
+| 7 | Кривые удержания 30/60/90d в `/report` | P3 | `M` (3 дн.) | **Открыто** | Доказательство долгосрочного LTV-эффекта для продления подписки |
+| 8 | Контроль повторного касания (Snooze + авто-возврат) | P2–P3 | `S`–`M` (2 дн.) | **Открыто** | Дожим «обещавших оплатить» (`will_renew` / `accounting_delay`) |
+| 9 | Сегментация B2B (юрлица/ЭДО) vs B2C | P3 | `S`–`M` (2–3 дн.) | **Открыто** | Снижение ложных срабатываний на счетах ООО/ИП |
+| 10 | Детектор всплесков оттока по тарифам и причинам | P3 | `M` (2–3 дн.) | **Открыто** | Управленческая аналитика `plan_name × reason_tag` для владельца |
 
 ### Ключевые технические детали фич 1–10
 
@@ -164,6 +180,6 @@
 - **Предотвращение «воскрешения» после restore:** вести зашифрованный реестр tombstones `erased_external_ids` вне основного бэкапа; в runbook восстановления обязателен шаг повторного применения всех tombstones (`EraseAccount` + `VACUUM` / `wal_checkpoint(TRUNCATE)`) **до открытия HTTP-доступа**.
 
 ### Порядок внедрения контуров безопасности и фич P2
-1. **До первого боевого пилота с реальными ПДн:** горячий бэкап `VACUUM INTO` + шифрование + replay `erased_external_ids` при restore (§5.5) и индивидуальные аккаунты с RBAC + `audit_log` (§5.4).
-2. **Перед трафик-спайками и пресейл-масштабированием:** изолированные песочницы с LRU-пулом и read-only fallback (§5.3), `norisk anonymize` (§5.2) и дайджест без ПДн.
-3. **На переходе к регулярной подписке:** `norisk sync-billmanager` (§2, §5.1) + калибровка корзины `70–84` + Executive-отчёт и Ed25519/watchdog.
+1. **Готово (`internal/backup`, `internal/storage/auth_audit.go`, `internal/web/handlers_admin.go`):** горячий бэкап `VACUUM INTO` + шифрование AES-256-GCM + replay `erased_external_ids` при `norisk restore` (§5.5) и индивидуальные аккаунты с RBAC (`owner` / `senior_operator` / `operator`) + append-only `audit_log` (§5.4).
+2. **Готово (`internal/web/sandbox.go`, `internal/anonymize`, `internal/notify`):** изолированные per-session песочницы с LRU-пулом и read-only fallback (§5.3), `norisk anonymize` v2 (§5.2) и дайджест без ПДн (`norisk digest`).
+3. **Готово частично (`internal/billmanager`):** API-режим `norisk sync-billmanager` с SSRF/TLS-защитой (§2, §5.1); **открыто** до живых провайдеров — SQL-адаптер BILLmanager 6, валидация `D1`–`D5` / пилоты `P1a`/`P1b`, калибровка корзины `70–84`, `customer_locks` и Executive-отчёт / Ed25519 / watchdog.
