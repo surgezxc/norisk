@@ -4857,13 +4857,13 @@ td.num {
   gap: 8px;
 }
 
-.legal-section a {
+.legal-section a:not(.btn) {
   color: var(--ant-color-primary-active);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
-.legal-section a:hover {
+.legal-section a:not(.btn):hover {
   color: var(--ant-color-primary-btn-hover);
 }
 
@@ -4908,6 +4908,147 @@ td.num {
   font-size: var(--ant-font-size-sm);
   line-height: var(--ant-line-height-sm);
   color: var(--ant-color-text-tertiary);
+}
+
+/* ==========================================================================
+   14b. Churn Calculator (#calculator) & Local CSV Validator (/tools/csv-check)
+   Flat engineering UI [R-16]: 1px borders, zero gradients/shadows, AA contrast
+   ========================================================================== */
+.calc-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
+  gap: 28px 36px;
+  align-items: start;
+  padding: 28px 32px;
+  border-radius: var(--ant-radius-lg);
+  background: var(--ant-color-bg-container);
+  border: 1px solid var(--ant-color-border);
+}
+
+.calc-inputs input[type='number'] {
+  height: 40px;
+  min-height: 40px;
+  font-variant-numeric: tabular-nums;
+}
+
+.calc-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.calc-kpi-grid .ant-stat-card {
+  box-shadow: none;
+  border: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-alter);
+  padding: 16px;
+  gap: 4px;
+}
+
+.calc-kpi-grid .ant-stat-value {
+  font-size: clamp(18px, 1.6vw, 21px);
+  line-height: 26px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.calc-results .alert-info {
+  background: var(--ant-color-fill-alter);
+  border-color: var(--ant-color-border-secondary);
+}
+
+.calc-actions {
+  gap: 10px;
+}
+
+.csv-clients-disclosure {
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-radius);
+  background: var(--ant-color-fill-alter);
+  overflow: hidden;
+}
+
+.csv-clients-summary {
+  display: list-item;
+  padding: 11px 14px;
+  min-height: 44px;
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  transition: background-color var(--ant-motion-fast) var(--ant-ease),
+    color var(--ant-motion-fast) var(--ant-ease);
+}
+
+.csv-clients-summary:hover {
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text);
+}
+
+.csv-clients-disclosure[open] .csv-clients-summary {
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+  color: var(--ant-color-text);
+}
+
+.csv-clients-disclosure .field {
+  padding: 12px 14px 14px;
+  margin-top: 0;
+}
+
+#csv-validator-app .alert-success {
+  border-color: #b7d9b0;
+}
+
+#csv-validator-app .alert-success .alert-title {
+  color: var(--ant-color-success-text);
+}
+
+#csv-validator-app .alert-error .alert-title {
+  color: var(--ant-color-error-text);
+}
+
+#csv-validator-app .legal-requisites-row {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+
+@media (max-width: 960px) {
+  .calc-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 24px;
+  }
+}
+
+@media (max-width: 640px) {
+  .calc-shell {
+    padding: 20px 16px;
+    gap: 20px;
+  }
+
+  .calc-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calc-kpi-grid .ant-stat-value {
+    white-space: normal;
+  }
+
+  .calc-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .calc-actions .btn,
+  .legal-doc .actions-row .btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  #csv-validator-app .legal-requisites-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ==========================================================================

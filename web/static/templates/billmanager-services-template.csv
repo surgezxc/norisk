@@ -1,0 +1,6 @@
+account_id,service_id,plan_name,price,payment_term,status,created_at,expires_at,auto_prolong
+acc_1001,srv_5001,VPS Старт 2 vCPU,690.00,month,active,2025-04-12,2026-12-05,0
+acc_1002,srv_5002,VPS Про 4 vCPU,1490.00,month,suspended,2025-08-20,2026-12-02,0
+acc_1003,srv_5003,Cloud S3 500 ГБ,950.00,month,active,2024-11-03,2026-12-18,1
+acc_1004,srv_5004,Dedicated Base,8500.00,quarter,active,2025-01-15,2026-12-04,0
+acc_1005,srv_5005,Виртуальный хостинг Про,390.00,year,active,2025-12-10,2026-12-10,1

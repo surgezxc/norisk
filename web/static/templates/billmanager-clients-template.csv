@@ -1,0 +1,6 @@
+account_id,display_name,email,phone,balance
+acc_1001,ООО «Пример-Хост»,billing@primer-host.example.test,+7 (900) 000-01-01,150.00
+acc_1002,ИП Тестов А.А.,admin@ip-testov.example.test,+7 (900) 000-01-02,-240.00
+acc_1003,ООО «Синтетика Клауд»,ops@sintetika.example.test,+7 (900) 000-01-03,1800.00
+acc_1004,АО «Демо-Сети»,finance@demo-seti.example.test,+7 (900) 000-01-04,0.00
+acc_1005,Студия «Макет-Веб»,support@maket-web.example.test,+7 (900) 000-01-05,420.00

@@ -395,6 +395,7 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 		"Allow: /privacy\n" +
 		"Allow: /terms\n" +
 		"Allow: /contacts-requisites\n" +
+		"Allow: /tools/\n" +
 		"Allow: /static/\n" +
 		"Disallow: /queue\n" +
 		"Disallow: /import\n" +
@@ -440,6 +441,7 @@ func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
 	doc := sitemapURLSet{
 		URLs: []sitemapURL{
 			{Loc: origin + "/"},
+			{Loc: origin + "/tools/csv-check"},
 			{Loc: origin + "/privacy"},
 			{Loc: origin + "/terms"},
 			{Loc: origin + "/contacts-requisites"},
@@ -493,19 +495,26 @@ func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageNam
 	s.renderPage(w, http.StatusOK, pageName, data)
 }
 
-func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, r *http.Request) {
 	if !s.cfg.PublicLanding {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
 	origin := s.publicOrigin()
 	if origin == "" {
-		http.NotFound(w, nil)
+		http.NotFound(w, r)
 		return
 	}
 	var b strings.Builder
 	b.WriteString("# NoRisk\n\n")
 	b.WriteString("> Сервис контроля рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV (152-ФЗ).\n\n")
+	b.WriteString("## Ключевые факты\n")
+	b.WriteString("- Целевая аудитория: малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с CSV-выгрузкой.\n")
+	b.WriteString("- Скоринг и приоритет: оценка 0–100 по 5 факторам риска, сортировка очереди по оценке потерь MRR в рублях и явный статус «без оценки» при нехватке данных.\n")
+	b.WriteString("- Формат данных: единый CSV или раздельный импорт услуг и клиентов из BILLmanager 6 (UTF-8 и Windows-1251, разделитель `,` или `;`), включая 5-колоночный режим «Только сроки и статусы».\n")
+	b.WriteString("- Контроль эффекта: замороженная контрольная группа 70/30 (или режим 100/0 без контроля), отчёт по уникальным клиентам (ITT) и предохранитель при пропаже более 20% активных услуг.\n")
+	b.WriteString("- Безопасность и 152-ФЗ: один бинарник на Go + SQLite WAL, установка on-prem в контур провайдера или на выделенный сервер в РФ, отсутствие внешних сетевых запросов и автоотправки писем, обезличивание ПДн по запросу.\n")
+	b.WriteString("- Проверка до старта: бесплатная проверка формата CSV в браузере и офлайн-бэктест на обезличенной истории (`norisk backtest`), далее 30-дневный пилот по договору.\n\n")
 	b.WriteString("## Для кого\n")
 	b.WriteString("- Малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с помесячной и регулярной подпиской.\n")
 	b.WriteString("- Команды поддержки и удержания, которым нужна приоритизированная очередь потерь в рублях без собственного отдела аналитики.\n\n")
@@ -519,10 +528,12 @@ func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("- Встроенный BI показывает исторические дашборды и отчёты, но не строит ежедневную очередь удержания с причинами риска, черновиками контакта и A/B-замером продлений 70/30.\n")
 	b.WriteString("- NoRisk превращает выгрузки BILLmanager 6 в рабочий процесс оператора: кого звонить сегодня, почему есть риск, что написать и сколько рублей удержано.\n\n")
 	b.WriteString("## Страницы\n")
-	fmt.Fprintf(&b, "- Главная и интерактивное демо: %s/\n", origin)
-	fmt.Fprintf(&b, "- Политика обработки ПДн: %s/privacy\n", origin)
-	fmt.Fprintf(&b, "- Пользовательское соглашение: %s/terms\n", origin)
-	fmt.Fprintf(&b, "- Контакты и реквизиты: %s/contacts-requisites\n", origin)
+	fmt.Fprintf(&b, "- [Главная и интерактивное демо](%s/)\n", origin)
+	fmt.Fprintf(&b, "- [Калькулятор потерь от тихого оттока](%s/#calculator)\n", origin)
+	fmt.Fprintf(&b, "- [Локальный валидатор CSV BILLmanager 6](%s/tools/csv-check)\n", origin)
+	fmt.Fprintf(&b, "- [Политика обработки ПДн](%s/privacy)\n", origin)
+	fmt.Fprintf(&b, "- [Пользовательское соглашение](%s/terms)\n", origin)
+	fmt.Fprintf(&b, "- [Контакты и реквизиты](%s/contacts-requisites)\n", origin)
 
 	email := strings.TrimSpace(s.cfg.OperatorEmail)
 	if isValidOperatorEmail(email) {
@@ -631,6 +642,86 @@ func buildLegalJSONLD(origin, pagePath, title, description string) template.JS {
 				"name":        title,
 				"description": description,
 				"inLanguage":  "ru-RU",
+			},
+			{
+				"@type": "BreadcrumbList",
+				"@id":   pageURL + "#breadcrumbs",
+				"itemListElement": []map[string]any{
+					{
+						"@type":    "ListItem",
+						"position": 1,
+						"name":     "Главная",
+						"item":     origin + "/",
+					},
+					{
+						"@type":    "ListItem",
+						"position": 2,
+						"name":     title,
+						"item":     pageURL,
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.Marshal(graph)
+	if err != nil {
+		return ""
+	}
+	return template.JS(raw)
+}
+
+type toolsCSVCheckPageData struct {
+	basePageData
+}
+
+func (s *Server) handleToolsCSVCheckGet(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.PublicLanding {
+		http.NotFound(w, r)
+		return
+	}
+
+	sess, _ := s.sessionFromRequest(r)
+	const title = "Локальный валидатор CSV BILLmanager 6"
+	const desc = "Бесплатная проверка CSV-выгрузок BILLmanager 6 и других биллингов в браузере без отправки данных на сервер (152-ФЗ): кодировка UTF-8 и Windows-1251, разделитель, обязательные колонки, даты, цены и режим «Только сроки и статусы»."
+
+	base := s.baseData(sess, title, "tools-csv-check")
+	base.IsLanding = true
+	base.NoIndex = !s.cfg.PublicLanding
+	base.OGImageAlt = landingOGImageAlt
+	base.MetaDescription, base.OGTitle, base.OGDescription, base.OGURL, base.OGImage = s.publicPageMeta(
+		"/tools/csv-check", title+" — NoRisk", desc,
+	)
+	base.CanonicalURL = base.OGURL
+	base.JSONLD = buildToolsCSVCheckJSONLD(s.publicOrigin(), title, desc)
+
+	s.renderPage(w, http.StatusOK, "tools_csv_check.html", toolsCSVCheckPageData{
+		basePageData: base,
+	})
+}
+
+func buildToolsCSVCheckJSONLD(origin, title, description string) template.JS {
+	if origin == "" {
+		return ""
+	}
+	pageURL := origin + "/tools/csv-check"
+	graph := map[string]any{
+		"@context": "https://schema.org",
+		"@graph": []map[string]any{
+			{
+				"@type":               "WebApplication",
+				"@id":                 pageURL + "#webapp",
+				"url":                 pageURL,
+				"name":                title,
+				"description":         description,
+				"applicationCategory": "UtilitiesApplication",
+				"operatingSystem":     "Any",
+				"browserRequirements": "Requires JavaScript",
+				"inLanguage":          "ru-RU",
+				"offers": map[string]any{
+					"@type":         "Offer",
+					"price":         "0",
+					"priceCurrency": "RUB",
+				},
 			},
 			{
 				"@type": "BreadcrumbList",

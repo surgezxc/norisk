@@ -904,3 +904,201 @@ func TestHSTSAndWWWCanonicalRedirect(t *testing.T) {
 		}
 	})
 }
+
+func TestCalculatorCSVCheckLLMsAndStaticTools(t *testing.T) {
+	t.Run("public tools, calculator, llms.txt, sitemap.xml, robots.txt, and static assets", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.AdminPassword = ""
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		cfg.OperatorEmail = "support@noriskapp.ru"
+		srv := newTestServer(t, cfg)
+
+		// 1. GET /tools/csv-check -> 200, canonical, WebApplication + BreadcrumbList JSON-LD, 0 inline script/style, strict CSP.
+		toolRec := getPage(t, srv, nil, "/tools/csv-check", false, "")
+		if toolRec.Code != http.StatusOK {
+			t.Fatalf("GET /tools/csv-check = %d, want 200", toolRec.Code)
+		}
+		csp := toolRec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "'unsafe-inline'") {
+			t.Errorf("GET /tools/csv-check unexpected CSP: %q", csp)
+		}
+		toolBody := toolRec.Body.String()
+		for _, want := range []string{
+			`<link rel="canonical" href="https://noriskapp.ru/tools/csv-check">`,
+			`<meta name="description" content="`,
+			`<script src="/static/csv-validator.js" defer></script>`,
+			`data-testid="csv-file-input"`,
+			`data-testid="csv-validation-status"`,
+			`data-testid="csv-summary"`,
+			`data-testid="csv-errors-table"`,
+			`data-testid="download-services-template"`,
+			`data-testid="download-clients-template"`,
+		} {
+			if !strings.Contains(toolBody, want) {
+				t.Errorf("GET /tools/csv-check missing %q", want)
+			}
+		}
+		if strings.Contains(toolBody, "<form ") || strings.Contains(toolBody, "style=") {
+			t.Errorf("GET /tools/csv-check must not contain <form or inline style=")
+		}
+		// Ensure zero inline executable <script> tags (only application/ld+json and external src= allowed).
+		scriptTagRe := regexp.MustCompile(`(?is)<script\b([^>]*)>(.*?)</script>`)
+		for _, m := range scriptTagRe.FindAllStringSubmatch(toolBody, -1) {
+			attrs, inner := m[1], strings.TrimSpace(m[2])
+			if strings.Contains(attrs, `type="application/ld+json"`) {
+				continue
+			}
+			if !strings.Contains(attrs, "src=") || inner != "" {
+				t.Errorf("GET /tools/csv-check contains inline script: attrs=%q inner=%q", attrs, inner)
+			}
+		}
+
+		jsonLDRe := regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
+		jsonLDMatch := jsonLDRe.FindStringSubmatch(toolBody)
+		if len(jsonLDMatch) < 2 {
+			t.Fatalf("GET /tools/csv-check missing JSON-LD script")
+		}
+		var parsedToolLD struct {
+			Graph []struct {
+				Type string `json:"@type"`
+			} `json:"@graph"`
+		}
+		if err := json.Unmarshal([]byte(jsonLDMatch[1]), &parsedToolLD); err != nil {
+			t.Fatalf("GET /tools/csv-check invalid JSON-LD: %v", err)
+		}
+		toolTypes := map[string]bool{}
+		for _, item := range parsedToolLD.Graph {
+			toolTypes[item.Type] = true
+		}
+		for _, need := range []string{"WebApplication", "BreadcrumbList"} {
+			if !toolTypes[need] {
+				t.Errorf("GET /tools/csv-check JSON-LD missing @type %q", need)
+			}
+		}
+
+		// 2. Landing contains #calculator, 4 calculator fields, churn-calc.js, link to /tools/csv-check, and no inline script/style.
+		landRec := getPage(t, srv, nil, "/", false, "")
+		if landRec.Code != http.StatusOK {
+			t.Fatalf("GET / = %d, want 200", landRec.Code)
+		}
+		landBody := landRec.Body.String()
+		for _, want := range []string{
+			`id="calculator"`,
+			`data-testid="churn-calculator"`,
+			`data-testid="calc-clients"`,
+			`data-testid="calc-avg-mrr"`,
+			`data-testid="calc-churn-pct"`,
+			`data-testid="calc-silent-share-pct"`,
+			`data-testid="calc-monthly-loss"`,
+			`data-testid="calc-annual-loss"`,
+			`data-testid="calc-addressable-risk"`,
+			`data-testid="calc-retention-range"`,
+			`data-testid="calc-disclaimer"`,
+			`data-testid="calc-cta-feedback"`,
+			`href="/tools/csv-check"`,
+			`<script src="/static/churn-calc.js" defer></script>`,
+		} {
+			if !strings.Contains(landBody, want) {
+				t.Errorf("GET / missing %q", want)
+			}
+		}
+		if strings.Contains(landBody, "style=") {
+			t.Errorf("GET / must not contain inline style=")
+		}
+		for _, m := range scriptTagRe.FindAllStringSubmatch(landBody, -1) {
+			attrs, inner := m[1], strings.TrimSpace(m[2])
+			if strings.Contains(attrs, `type="application/ld+json"`) {
+				continue
+			}
+			if !strings.Contains(attrs, "src=") || inner != "" {
+				t.Errorf("GET / contains inline script: attrs=%q inner=%q", attrs, inner)
+			}
+		}
+
+		// 3. /sitemap.xml contains /tools/csv-check.
+		mapRec := getPage(t, srv, nil, "/sitemap.xml", false, "")
+		if mapRec.Code != http.StatusOK {
+			t.Fatalf("GET /sitemap.xml = %d, want 200", mapRec.Code)
+		}
+		if !strings.Contains(mapRec.Body.String(), "<loc>https://noriskapp.ru/tools/csv-check</loc>") {
+			t.Errorf("/sitemap.xml missing /tools/csv-check:\n%s", mapRec.Body.String())
+		}
+
+		// 4. /robots.txt contains Allow: /tools/ in both general & single User-agent: Yandex block.
+		robRec := getPage(t, srv, nil, "/robots.txt", false, "")
+		if robRec.Code != http.StatusOK {
+			t.Fatalf("GET /robots.txt = %d, want 200", robRec.Code)
+		}
+		robBody := robRec.Body.String()
+		if cnt := strings.Count(robBody, "User-agent: Yandex"); cnt != 1 {
+			t.Errorf("/robots.txt User-agent: Yandex count = %d, want 1:\n%s", cnt, robBody)
+		}
+		if cnt := strings.Count(robBody, "Allow: /tools/\n"); cnt != 2 {
+			t.Errorf("/robots.txt Allow: /tools/ count = %d, want 2 (general + Yandex):\n%s", cnt, robBody)
+		}
+
+		// 5. /llms.txt contains ## Ключевые факты, markdown links to /tools/csv-check and /#calculator.
+		llmsRec := getPage(t, srv, nil, "/llms.txt", false, "")
+		if llmsRec.Code != http.StatusOK {
+			t.Fatalf("GET /llms.txt = %d, want 200", llmsRec.Code)
+		}
+		llmsBody := llmsRec.Body.String()
+		for _, want := range []string{
+			"## Ключевые факты",
+			"](https://noriskapp.ru/tools/csv-check)",
+			"](https://noriskapp.ru/#calculator)",
+		} {
+			if !strings.Contains(llmsBody, want) {
+				t.Errorf("/llms.txt missing %q:\n%s", want, llmsBody)
+			}
+		}
+
+		// 6. Static templates and JS scripts are served cleanly (200 OK) and safe.
+		for _, assetPath := range []string{
+			"/static/templates/billmanager-services-template.csv",
+			"/static/templates/billmanager-clients-template.csv",
+			"/static/churn-calc.js",
+			"/static/csv-validator.js",
+		} {
+			rec := getPage(t, srv, nil, assetPath, false, "")
+			if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+				t.Fatalf("GET %s = %d len=%d, want 200 non-empty", assetPath, rec.Code, rec.Body.Len())
+			}
+			if strings.HasSuffix(assetPath, ".js") {
+				jsBody := rec.Body.String()
+				for _, forbid := range []string{"innerHTML", "fetch(", "XMLHttpRequest", "localStorage", "sessionStorage", "document.cookie"} {
+					if strings.Contains(jsBody, forbid) {
+						t.Errorf("%s must not contain %q", assetPath, forbid)
+					}
+				}
+			}
+		}
+
+		// Verify synthetic templates parse cleanly with domain.ParseSplitCSV (5 accounts, 5 services).
+		svcRec := getPage(t, srv, nil, "/static/templates/billmanager-services-template.csv", false, "")
+		cliRec := getPage(t, srv, nil, "/static/templates/billmanager-clients-template.csv", false, "")
+		snap, err := domain.ParseSplitCSV(bytes.NewReader(svcRec.Body.Bytes()), bytes.NewReader(cliRec.Body.Bytes()), domain.CSVParseOptions{
+			PriceUnit: domain.PriceUnitRub,
+			Currency:  domain.DefaultCurrency,
+		})
+		if err != nil {
+			t.Fatalf("ParseSplitCSV on static templates failed: %v", err)
+		}
+		if len(snap.Accounts) != 5 || len(snap.ServicesByID) != 5 {
+			t.Fatalf("static templates parsed accounts=%d services=%d, want 5/5", len(snap.Accounts), len(snap.ServicesByID))
+		}
+	})
+
+	t.Run("GET /tools/csv-check returns 404 when PublicLanding is false", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = false
+		srv := newTestServer(t, cfg)
+
+		rec := getPage(t, srv, nil, "/tools/csv-check", false, "")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("private GET /tools/csv-check = %d, want 404", rec.Code)
+		}
+	})
+}

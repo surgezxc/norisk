@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"norisk/internal/anonymize"
 	"norisk/internal/backtest"
 	"norisk/internal/config"
 	"norisk/internal/domain"
@@ -24,6 +25,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "anonymize" {
+		if err := runAnonymize(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "anonymize failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "backtest" {
 		if err := runBacktest(context.Background(), os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "backtest failed: %v\n", err)
@@ -44,6 +52,51 @@ func main() {
 		logger.Error("norisk exited with error", "err", err)
 		os.Exit(1)
 	}
+}
+
+func runAnonymize(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("anonymize", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	inPath := fs.String("in", "", "path to input billing CSV file")
+	outPath := fs.String("out", "", "path to anonymized output CSV file")
+	saltFile := fs.String("salt-file", "", "path to HMAC-SHA256 salt file (>= 16 bytes)")
+	initSalt := fs.Bool("init-salt", false, "create salt file with 32 random bytes (0600) if missing")
+	clientsPath := fs.String("clients", "", "optional path to clients.csv (BILLmanager two-file export)")
+	keepPlanName := fs.Bool("keep-plan-name", false, "keep sanitized plan_name instead of replacing with plan_<hash8>")
+	unitRaw := fs.String("unit", string(domain.PriceUnitRub), "price unit in CSV: rub or minor")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments (%d)", fs.NArg())
+	}
+
+	unit := domain.PriceUnit(strings.ToLower(strings.TrimSpace(*unitRaw)))
+	if unit != domain.PriceUnitRub && unit != domain.PriceUnitMinor {
+		return fmt.Errorf("invalid --unit %q: expected rub or minor", *unitRaw)
+	}
+
+	res, err := anonymize.Run(anonymize.Options{
+		InPath:       *inPath,
+		OutPath:      *outPath,
+		SaltFile:     *saltFile,
+		InitSalt:     *initSalt,
+		ClientsPath:  *clientsPath,
+		KeepPlanName: *keepPlanName,
+		PriceUnit:    unit,
+	})
+	if err != nil {
+		return err
+	}
+
+	_, err = fmt.Fprintf(stdout, "anonymized: accounts=%d services=%d skipped_orders=%d cp1251=%t salt_initialized=%t out=%s\n",
+		res.AccountsCount, res.ServicesCount, res.SkippedOrderRows, res.DetectedCP1251, res.SaltInitialized, res.OutPath)
+	return err
 }
 
 func runBacktest(ctx context.Context, args []string, stdout, stderr io.Writer) error {

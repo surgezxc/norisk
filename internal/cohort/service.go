@@ -456,55 +456,64 @@ func (s *Service) ListQueueAllForExport(ctx context.Context, filter QueueFilter)
 	}
 }
 
-// LoadSidebarSummary fetches sidebar progress counts in one lightweight SQL query.
-func (s *Service) LoadSidebarSummary(ctx context.Context, minLossMinor int64) (SidebarSummary, error) {
+// SidebarSummaryQuery is the SQL query used by LoadSidebarSummary.
+const SidebarSummaryQuery = `
+	WITH latest_run AS (
+		SELECT as_of, accounts_total
+		FROM score_runs
+		WHERE status = 'completed'
+		ORDER BY id DESC
+		LIMIT 1
+	),
+	wa_stats AS (
+		SELECT
+			COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0) AS work_total,
+			COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0) AS control_count,
+			COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') AND (
+				COALESCE(
+					(SELECT CASE al.status
+								WHEN 'contacted' THEN 'contacted'
+								WHEN 'skipped' THEN 'skipped'
+								ELSE 'none'
+							END
+					 FROM action_logs al
+					 WHERE al.assignment_id = wa.id
+					 ORDER BY al.created_at DESC, al.id DESC
+					 LIMIT 1),
+					'none'
+				) != 'none'
+				OR (a.risk_score < 70 AND EXISTS (
+					SELECT 1 FROM service_events se
+					WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
+				))
+			) THEN 1 ELSE 0 END), 0) AS work_handled
+		FROM accounts a
+		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+		WHERE a.erased_at IS NULL
+		  AND a.score_status = 'scored'
+		  AND wa.expected_loss_minor >= ?
+	)
+	SELECT lr.as_of, lr.accounts_total, ws.work_total, ws.work_handled, ws.control_count
+	FROM latest_run lr
+	CROSS JOIN wa_stats ws
+`
+
+// BuildSidebarSummaryQuery returns the SQL query and bound arguments used by LoadSidebarSummary.
+func BuildSidebarSummaryQuery(minLossMinor int64) (string, []any) {
 	if minLossMinor < 0 {
 		minLossMinor = 0
 	}
+	return SidebarSummaryQuery, []any{minLossMinor}
+}
+
+// LoadSidebarSummary fetches sidebar progress counts in one lightweight SQL query.
+func (s *Service) LoadSidebarSummary(ctx context.Context, minLossMinor int64) (SidebarSummary, error) {
 	var (
 		sum      SidebarSummary
 		asOfStr  string
 	)
-	err := s.db.QueryRowContext(ctx, `
-		WITH latest_run AS (
-			SELECT as_of, accounts_total
-			FROM score_runs
-			WHERE status = 'completed'
-			ORDER BY id DESC
-			LIMIT 1
-		),
-		wa_stats AS (
-			SELECT
-				COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0) AS work_total,
-				COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0) AS control_count,
-				COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') AND (
-					COALESCE(
-						(SELECT CASE al.status
-									WHEN 'contacted' THEN 'contacted'
-									WHEN 'skipped' THEN 'skipped'
-									ELSE 'none'
-								END
-						 FROM action_logs al
-						 WHERE al.assignment_id = wa.id
-						 ORDER BY al.created_at DESC, al.id DESC
-						 LIMIT 1),
-						'none'
-					) != 'none'
-					OR (a.risk_score < 70 AND EXISTS (
-						SELECT 1 FROM service_events se
-						WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
-					))
-				) THEN 1 ELSE 0 END), 0) AS work_handled
-			FROM accounts a
-			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
-			WHERE a.erased_at IS NULL
-			  AND a.score_status = 'scored'
-			  AND wa.expected_loss_minor >= ?
-		)
-		SELECT lr.as_of, lr.accounts_total, ws.work_total, ws.work_handled, ws.control_count
-		FROM latest_run lr
-		CROSS JOIN wa_stats ws
-	`, minLossMinor).Scan(&asOfStr, &sum.AccountsTotal, &sum.WorkTotal, &sum.WorkHandled, &sum.ControlCount)
+	query, args := BuildSidebarSummaryQuery(minLossMinor)
+	err := s.db.QueryRowContext(ctx, query, args...).Scan(&asOfStr, &sum.AccountsTotal, &sum.WorkTotal, &sum.WorkHandled, &sum.ControlCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SidebarSummary{}, nil
 	}
@@ -1569,7 +1578,18 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 	return count, nil
 }
 
-func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+// BuildAssignedQueueQuery builds the SQL query and bound arguments for paginated assigned queue tabs (work / control).
+func BuildAssignedQueueQuery(tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) (string, []any) {
+	if minLossMinor < 0 {
+		minLossMinor = 0
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = DefaultPageSize
+	}
+
 	cohortClause := "wa.cohort IN ('work', 'vip_work')"
 	actionStatusExpr := `COALESCE(
 		           (SELECT CASE al.status
@@ -1670,8 +1690,13 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 		LIMIT ? OFFSET ?
 	`)
 	args = append(args, pageSize, (page-1)*pageSize)
+	return q.String(), args
+}
 
-	rows, err := tx.QueryContext(ctx, q.String(), args...)
+func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	query, args := BuildAssignedQueueQuery(tab, minLossMinor, statusFilter, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query assigned queue: %w", err)
 	}

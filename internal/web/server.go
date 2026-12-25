@@ -254,6 +254,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.HandleFunc("GET /privacy", s.handlePrivacyGet)
 	mux.HandleFunc("GET /terms", s.handleTermsGet)
 	mux.HandleFunc("GET /contacts-requisites", s.handleContactsRequisitesGet)
+	mux.HandleFunc("GET /tools/csv-check", s.handleToolsCSVCheckGet)
 	mux.HandleFunc("POST /demo/start", s.handleDemoStartPost)
 	mux.HandleFunc("POST /feedback", s.handleFeedbackPost)
 
@@ -767,6 +768,7 @@ func parseTemplates(assets fs.FS, loc *time.Location) (map[string]*template.Temp
 		"privacy.html",
 		"terms.html",
 		"contacts_requisites.html",
+		"tools_csv_check.html",
 		"import.html",
 		"queue.html",
 		"customer.html",

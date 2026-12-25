@@ -1,0 +1,129 @@
+{{define "content"}}
+<div class="landing-page">
+  {{template "legal_topbar" .}}
+
+  <section class="legal-page-band" aria-labelledby="csv-check-title">
+    <div class="landing-container legal-page-container">
+      <article class="card legal-doc">
+        <header class="legal-doc-head">
+          <p class="legal-doc-eyebrow">152-ФЗ — локальная проверка в браузере без отправки на сервер</p>
+          <h1 id="csv-check-title">Локальный валидатор CSV BILLmanager 6</h1>
+          <p class="legal-doc-lead">
+            Проверьте формат выгрузки услуг и клиентов до запуска пилота: кодировку (UTF-8 / Windows-1251), разделитель, обязательные колонки, даты, цены, дубликаты <code>service_id</code> и 5-колоночный режим «Только сроки и статусы».
+          </p>
+        </header>
+
+        <div class="alert-info" role="note">
+          <div class="alert-title">Файл не покидает ваш браузер</div>
+          <p>
+            Разбор CSV выполняется целиком в оперативной памяти браузера через <code>File.arrayBuffer()</code>. Сетевые запросы не отправляются, содержимое ячеек (email, телефоны, ФИО, домены) не сохраняется и не выводится на экран.
+          </p>
+        </div>
+
+        <section class="legal-section" aria-labelledby="csv-templates-title">
+          <h2 id="csv-templates-title">Чистые синтетические шаблоны BILLmanager 6 (UTF-8)</h2>
+          <p>
+            Если нужно сверить структуру своей выгрузки или протестировать валидатор, скачайте эталонные CSV на вымышленных данных:
+          </p>
+          <div class="actions-row">
+            <a href="/static/templates/billmanager-services-template.csv" download="billmanager-services-template.csv" class="btn btn-sm" data-testid="download-services-template">
+              Скачать шаблон услуг (services.csv)
+            </a>
+            <a href="/static/templates/billmanager-clients-template.csv" download="billmanager-clients-template.csv" class="btn btn-sm" data-testid="download-clients-template">
+              Скачать шаблон клиентов (clients.csv)
+            </a>
+          </div>
+        </section>
+
+        <div id="csv-validator-app" class="stack" data-testid="csv-validator-app">
+          <div class="field">
+            <label for="csv-check-file">CSV-файл выгрузки услуг (или единый CSV)</label>
+            <div class="ant-upload-dragger" data-dropzone="true">
+              <input id="csv-check-file" type="file" accept=".csv,text/csv" aria-describedby="csv-check-hint" data-file-meta="csv-check-file-meta" class="ant-upload-input" data-testid="csv-file-input">
+              <svg class="ant-upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4"/>
+                <path d="m7.5 8.5 4.5-4.5 4.5 4.5"/>
+                <path d="M4 16.5v1.8A1.7 1.7 0 0 0 5.7 20h12.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/>
+              </svg>
+              <div class="ant-upload-title">Перетащите CSV-файл сюда или нажмите для выбора</div>
+              <span id="csv-check-hint" class="field-hint">
+                UTF-8 или Windows-1251, разделитель <code>,</code> или <code>;</code>, до 20 МБ, 256 колонок и 100 000 строк.
+              </span>
+              <span class="ant-upload-trigger" aria-hidden="true">Выбрать CSV-файл</span>
+              <div id="csv-check-file-meta" class="file-selected-meta" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div class="field field-inline-sm">
+            <label for="csv-check-unit">Единицы цены и баланса в файле</label>
+            <select id="csv-check-unit">
+              <option value="rub" selected>Рубли (по умолчанию)</option>
+              <option value="minor">Копейки</option>
+            </select>
+          </div>
+
+          <details class="csv-clients-disclosure">
+            <summary class="csv-clients-summary">Выгрузка из BILLmanager 6 двумя файлами? Добавить файл клиентов (clients.csv, опционально)</summary>
+            <div class="field">
+              <label for="clients-csv-check-file">CSV-файл клиентов (clients.csv)</label>
+              <input id="clients-csv-check-file" type="file" accept=".csv,text/csv" data-file-meta="clients-csv-check-meta" data-testid="clients-csv-file-input">
+              <div id="clients-csv-check-meta" class="file-selected-meta" aria-live="polite"></div>
+              <span class="field-hint">Обязательна колонка <code>account_id</code> (или <code>id</code>); опциональны <code>display_name</code>, <code>email</code>, <code>phone</code>, <code>balance</code>.</span>
+            </div>
+          </details>
+
+          <div id="csv-results-wrap" hidden>
+            <div class="stack">
+              <div data-testid="csv-validation-status" role="status" aria-live="polite"></div>
+
+              <section class="legal-section" aria-labelledby="csv-summary-heading">
+                <h2 id="csv-summary-heading">Сводка проверки</h2>
+                <div data-testid="csv-summary"></div>
+              </section>
+
+              <div id="csv-errors-wrap" hidden>
+                <section class="legal-section" aria-labelledby="csv-errors-heading">
+                  <h2 id="csv-errors-heading">Найденные ошибки</h2>
+                  <div class="card card-table">
+                    <div class="table-wrapper" tabindex="0">
+                      <table class="comparison-table" data-testid="csv-errors-table">
+                        <thead>
+                          <tr>
+                            <th scope="col">Строка</th>
+                            <th scope="col">Колонка</th>
+                            <th scope="col">Код</th>
+                            <th scope="col">Описание</th>
+                          </tr>
+                        </thead>
+                        <tbody></tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <section class="legal-section" aria-labelledby="csv-rules-heading">
+          <h2 id="csv-rules-heading">Что проверяет валидатор</h2>
+          <ul>
+            <li><strong>5 обязательных колонок</strong> с учётом RU/EN/BILLmanager-синонимов: <code>account_id</code> (<code>client_id</code>, <code>Код клиента</code>), <code>service_id</code> (<code>item_id</code>, <code>ID услуги</code>), <code>price</code> (<code>cost</code>, <code>Цена</code>), <code>expires_at</code> (<code>expiredate</code>, <code>Дата окончания</code>), <code>status</code> (<code>service_status</code>, <code>Статус</code>).</li>
+            <li><strong>Лимиты импорта NoRisk:</strong> размер до 20 МБ, до 256 колонок и до 100 000 строк услуг.</li>
+            <li><strong>Промежуточные статусы заказов:</strong> строки со статусами вроде <code>ordered</code>, <code>processing</code>, <code>awaiting_payment</code>, <code>заказана</code>, <code>обрабатывается</code>, <code>ожидает оплаты</code> корректно пропускаются без ошибки.</li>
+            <li><strong>Режим «Только сроки и статусы»:</strong> автоматически определяется, если колонки <code>balance</code> и <code>auto_prolong</code> отсутствуют или не заполнены.</li>
+          </ul>
+        </section>
+
+        <div class="actions-row">
+          <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}" class="btn btn-primary">Обсудить пилот или формат выгрузки</a>
+          <a href="{{if .Authenticated}}/landing#calculator{{else}}/#calculator{{end}}" class="btn">Калькулятор потерь</a>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  {{template "landing_footer" .}}
+</div>
+<script src="/static/csv-validator.js" defer></script>
+{{end}}

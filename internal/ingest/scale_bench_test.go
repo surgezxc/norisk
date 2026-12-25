@@ -325,132 +325,43 @@ func TestScale10kQueryPlans(t *testing.T) {
 	startStr := domain.FormatUTC(asOf2.Add(-30 * 24 * time.Hour))
 	latestStr := domain.FormatUTC(asOf2)
 
+	queueWorkSQL, queueWorkArgs := cohort.BuildAssignedQueueQuery(
+		cohort.TabWork, 0, cohort.StatusFilterAll, "", cohort.SignalAll, "", cohort.SortLossDesc, 1, cohort.DefaultPageSize,
+	)
+	sidebarSQL, sidebarArgs := cohort.BuildSidebarSummaryQuery(0)
+	reportAsgnSQL, reportAsgnArgs := report.BuildWorkAssignmentsQuery(0, startStr, latestStr)
+	reportEventsSQL, reportEventsArgs := report.BuildServiceEventsQuery(0, startStr, latestStr)
+	reportActionLogsSQL, reportActionLogsArgs := report.BuildActionLogsQuery(0, startStr, latestStr)
+
 	plans := []struct {
 		name  string
 		query string
 		args  []any
 	}{
 		{
-			name: "queue_work_page",
-			query: `
-				WITH base AS MATERIALIZED (
-					SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
-					       wa.cohort, wa.loss_bucket, a.score_status, a.risk_score,
-					       a.expected_loss_minor, a.nearest_payment_minor, wa.expected_loss_minor AS assignment_loss_minor,
-					       a.risk_reason,
-					       COALESCE(
-					           (SELECT CASE al.status
-					                       WHEN 'contacted' THEN 'contacted'
-					                       WHEN 'skipped' THEN 'skipped'
-					                       ELSE 'none'
-					                   END
-					            FROM action_logs al
-					            WHERE al.assignment_id = wa.id
-					            ORDER BY al.created_at DESC, al.id DESC
-					            LIMIT 1),
-					           'none'
-					       ) AS action_status,
-					       CASE WHEN a.risk_score < 70 AND EXISTS (
-					           SELECT 1 FROM service_events se
-					           WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
-					       ) THEN 1 ELSE 0 END AS resolved_renewed,
-					       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
-					       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
-					       wa.window_end_at, a.updated_at
-					FROM accounts a
-					JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
-					WHERE a.erased_at IS NULL
-					  AND a.score_status = 'scored'
-					  AND wa.cohort IN ('work', 'vip_work')
-					  AND wa.expected_loss_minor >= ?
-				)
-				SELECT id, external_id FROM base
-				ORDER BY expected_loss_minor DESC, risk_score DESC, external_id ASC
-				LIMIT 50 OFFSET 0`,
-			args: []any{int64(0)},
+			name:  "queue_work_page",
+			query: queueWorkSQL,
+			args:  queueWorkArgs,
 		},
 		{
-			name: "sidebar_summary",
-			query: `
-				WITH latest_run AS (
-					SELECT as_of, accounts_total
-					FROM score_runs
-					WHERE status = 'completed'
-					ORDER BY id DESC
-					LIMIT 1
-				),
-				wa_stats AS (
-					SELECT
-						COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') THEN 1 ELSE 0 END), 0) AS work_total,
-						COALESCE(SUM(CASE WHEN wa.cohort = 'control' THEN 1 ELSE 0 END), 0) AS control_count,
-						COALESCE(SUM(CASE WHEN wa.cohort IN ('work', 'vip_work') AND (
-							COALESCE(
-								(SELECT CASE al.status
-											WHEN 'contacted' THEN 'contacted'
-											WHEN 'skipped' THEN 'skipped'
-											ELSE 'none'
-										END
-								 FROM action_logs al
-								 WHERE al.assignment_id = wa.id
-								 ORDER BY al.created_at DESC, al.id DESC
-								 LIMIT 1),
-								'none'
-							) != 'none'
-							OR (a.risk_score < 70 AND EXISTS (
-								SELECT 1 FROM service_events se
-								WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
-							))
-						) THEN 1 ELSE 0 END), 0) AS work_handled
-					FROM accounts a
-					JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
-					WHERE a.erased_at IS NULL
-					  AND a.score_status = 'scored'
-					  AND wa.expected_loss_minor >= ?
-				)
-				SELECT lr.as_of, lr.accounts_total, ws.work_total, ws.work_handled, ws.control_count
-				FROM latest_run lr
-				CROSS JOIN wa_stats ws`,
-			args: []any{int64(0)},
+			name:  "sidebar_summary",
+			query: sidebarSQL,
+			args:  sidebarArgs,
 		},
 		{
-			name: "report_work_assignments",
-			query: `
-				SELECT id, account_id, cohort
-				FROM work_assignments
-				WHERE cohort IN ('work', 'control', 'vip_work')
-				  AND expected_loss_minor >= ?
-				  AND window_start_at >= ?
-				  AND window_start_at <= ?
-				ORDER BY window_start_at DESC, id DESC`,
-			args: []any{int64(0), startStr, latestStr},
+			name:  "report_work_assignments",
+			query: reportAsgnSQL,
+			args:  reportAsgnArgs,
 		},
 		{
-			name: "report_service_events",
-			query: `
-				SELECT se.account_id, se.assignment_id, se.event_type, se.cohort, se.contact_status, se.amount_minor
-				FROM service_events se
-				JOIN work_assignments wa ON wa.id = se.assignment_id
-				WHERE se.cohort IN ('work', 'control', 'vip_work')
-				  AND wa.cohort IN ('work', 'control', 'vip_work')
-				  AND wa.expected_loss_minor >= ?
-				  AND wa.window_start_at >= ?
-				  AND wa.window_start_at <= ?
-				  AND se.detected_at <= ?
-				ORDER BY se.detected_at ASC, se.id ASC`,
-			args: []any{int64(0), startStr, latestStr, latestStr},
+			name:  "report_service_events",
+			query: reportEventsSQL,
+			args:  reportEventsArgs,
 		},
 		{
-			name: "report_action_logs",
-			query: `
-				SELECT al.assignment_id, al.status
-				FROM action_logs al
-				JOIN work_assignments wa ON wa.id = al.assignment_id
-				WHERE wa.cohort = 'work'
-				  AND wa.expected_loss_minor >= ?
-				  AND wa.window_start_at >= ?
-				  AND wa.window_start_at <= ?
-				ORDER BY al.assignment_id ASC, al.created_at DESC, al.id DESC`,
-			args: []any{int64(0), startStr, latestStr},
+			name:  "report_action_logs",
+			query: reportActionLogsSQL,
+			args:  reportActionLogsArgs,
 		},
 	}
 

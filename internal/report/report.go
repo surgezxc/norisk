@@ -81,6 +81,67 @@ func NewService(db *sql.DB) *Service {
 	return &Service{db: db}
 }
 
+// ReportWorkAssignmentsQuery is the SQL query used to load qualifying assignments for a report window.
+const ReportWorkAssignmentsQuery = `
+	SELECT id, account_id, cohort
+	FROM work_assignments
+	WHERE cohort IN ('work', 'control', 'vip_work')
+	  AND expected_loss_minor >= ?
+	  AND window_start_at >= ?
+	  AND window_start_at <= ?
+	ORDER BY window_start_at DESC, id DESC
+`
+
+// ReportServiceEventsQuery is the SQL query used to load service outcomes for a report window.
+const ReportServiceEventsQuery = `
+	SELECT se.account_id, se.assignment_id, se.event_type, se.cohort, se.contact_status, se.amount_minor
+	FROM service_events se
+	JOIN work_assignments wa ON wa.id = se.assignment_id
+	WHERE se.cohort IN ('work', 'control', 'vip_work')
+	  AND wa.cohort IN ('work', 'control', 'vip_work')
+	  AND wa.expected_loss_minor >= ?
+	  AND wa.window_start_at >= ?
+	  AND wa.window_start_at <= ?
+	  AND se.detected_at <= ?
+	ORDER BY se.detected_at ASC, se.id ASC
+`
+
+// ReportActionLogsQuery is the SQL query used to load action_logs contact status for work breakdown.
+const ReportActionLogsQuery = `
+	SELECT al.assignment_id, al.status
+	FROM action_logs al
+	JOIN work_assignments wa ON wa.id = al.assignment_id
+	WHERE wa.cohort = 'work'
+	  AND wa.expected_loss_minor >= ?
+	  AND wa.window_start_at >= ?
+	  AND wa.window_start_at <= ?
+	ORDER BY al.assignment_id ASC, al.created_at DESC, al.id DESC
+`
+
+// BuildWorkAssignmentsQuery returns the SQL query and bound arguments for loading report work_assignments.
+func BuildWorkAssignmentsQuery(minLossMinor int64, startStr, latestStr string) (string, []any) {
+	if minLossMinor < 0 {
+		minLossMinor = 0
+	}
+	return ReportWorkAssignmentsQuery, []any{minLossMinor, startStr, latestStr}
+}
+
+// BuildServiceEventsQuery returns the SQL query and bound arguments for loading report service_events.
+func BuildServiceEventsQuery(minLossMinor int64, startStr, latestStr string) (string, []any) {
+	if minLossMinor < 0 {
+		minLossMinor = 0
+	}
+	return ReportServiceEventsQuery, []any{minLossMinor, startStr, latestStr, latestStr}
+}
+
+// BuildActionLogsQuery returns the SQL query and bound arguments for loading report action_logs.
+func BuildActionLogsQuery(minLossMinor int64, startStr, latestStr string) (string, []any) {
+	if minLossMinor < 0 {
+		minLossMinor = 0
+	}
+	return ReportActionLogsQuery, []any{minLossMinor, startStr, latestStr}
+}
+
 // BuildReport builds the customer-level Intention-to-Treat report for the requested window and min_loss.
 func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error) {
 	windowDays := normalizeWindowDays(filter.WindowDays)
@@ -132,15 +193,8 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 		domain.CohortVIPWork: make(map[int64]int64),
 	}
 
-	asgnRows, err := tx.QueryContext(ctx, `
-		SELECT id, account_id, cohort
-		FROM work_assignments
-		WHERE cohort IN ('work', 'control', 'vip_work')
-		  AND expected_loss_minor >= ?
-		  AND window_start_at >= ?
-		  AND window_start_at <= ?
-		ORDER BY window_start_at DESC, id DESC
-	`, minLoss, startStr, latestStr)
+	asgnSQL, asgnArgs := BuildWorkAssignmentsQuery(minLoss, startStr, latestStr)
+	asgnRows, err := tx.QueryContext(ctx, asgnSQL, asgnArgs...)
 	if err != nil {
 		return Report{}, fmt.Errorf("query report assignments: %w", err)
 	}
@@ -169,18 +223,8 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 	}
 	outcomes := make(map[assignedKey]*customerOutcome)
 
-	evRows, err := tx.QueryContext(ctx, `
-		SELECT se.account_id, se.assignment_id, se.event_type, se.cohort, se.contact_status, se.amount_minor
-		FROM service_events se
-		JOIN work_assignments wa ON wa.id = se.assignment_id
-		WHERE se.cohort IN ('work', 'control', 'vip_work')
-		  AND wa.cohort IN ('work', 'control', 'vip_work')
-		  AND wa.expected_loss_minor >= ?
-		  AND wa.window_start_at >= ?
-		  AND wa.window_start_at <= ?
-		  AND se.detected_at <= ?
-		ORDER BY se.detected_at ASC, se.id ASC
-	`, minLoss, startStr, latestStr, latestStr)
+	evSQL, evArgs := BuildServiceEventsQuery(minLoss, startStr, latestStr)
+	evRows, err := tx.QueryContext(ctx, evSQL, evArgs...)
 	if err != nil {
 		return Report{}, fmt.Errorf("query report service_events: %w", err)
 	}
@@ -349,16 +393,8 @@ func loadAssignmentContactStatusesTx(
 		wanted[waID] = struct{}{}
 	}
 
-	rows, err := tx.QueryContext(ctx, `
-		SELECT al.assignment_id, al.status
-		FROM action_logs al
-		JOIN work_assignments wa ON wa.id = al.assignment_id
-		WHERE wa.cohort = 'work'
-		  AND wa.expected_loss_minor >= ?
-		  AND wa.window_start_at >= ?
-		  AND wa.window_start_at <= ?
-		ORDER BY al.assignment_id ASC, al.created_at DESC, al.id DESC
-	`, minLoss, startStr, latestStr)
+	alSQL, alArgs := BuildActionLogsQuery(minLoss, startStr, latestStr)
+	rows, err := tx.QueryContext(ctx, alSQL, alArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query action_logs for report breakdown: %w", err)
 	}

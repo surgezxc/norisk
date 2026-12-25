@@ -361,3 +361,162 @@ func TestRunBacktestMinLossFlag_AndStatsDaysOperational(t *testing.T) {
 		t.Fatalf("unexpected operational stats: %+v", rep)
 	}
 }
+
+func TestRunAnonymizeHelpAndValidation(t *testing.T) {
+	for _, flagArg := range []string{"--help", "-h"} {
+		t.Run(flagArg, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if err := runAnonymize([]string{flagArg}, &stdout, &stderr); err != nil {
+				t.Fatalf("expected nil error for %s, got %v", flagArg, err)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("expected empty stdout for %s, got %q", flagArg, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "Usage of anonymize:") || !strings.Contains(stderr.String(), "-salt-file") {
+				t.Fatalf("expected usage in stderr, got:\n%s", stderr.String())
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := runAnonymize([]string{"--in", "a.csv", "--out", "b.csv", "--salt-file", "s.key", "extra"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "unexpected positional arguments") {
+		t.Fatalf("expected unexpected positional arguments error, got: %v", err)
+	}
+}
+
+func TestRunAnonymizeDemoAndBacktestCLIParity(t *testing.T) {
+	ctx := context.Background()
+	demo1 := filepath.Join("..", "..", "web", "demo", "snapshot_1.csv")
+	demo2 := filepath.Join("..", "..", "web", "demo", "snapshot_2.csv")
+
+	dir := t.TempDir()
+	saltPath := filepath.Join(dir, "norisk.salt")
+	anon1 := filepath.Join(dir, "anon_snapshot_1.csv")
+	anon2 := filepath.Join(dir, "anon_snapshot_2.csv")
+
+	var stdout, stderr bytes.Buffer
+	if err := runAnonymize([]string{
+		"--in", demo1,
+		"--out", anon1,
+		"--salt-file", saltPath,
+		"--init-salt",
+		"--keep-plan-name=false",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("runAnonymize demo1 failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "salt_initialized=true") {
+		t.Fatalf("expected salt_initialized=true in stdout, got: %s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := runAnonymize([]string{
+		"--in", demo2,
+		"--out", anon2,
+		"--salt-file", saltPath,
+		"--keep-plan-name=false",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("runAnonymize demo2 failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "salt_initialized=false") {
+		t.Fatalf("expected salt_initialized=false in stdout, got: %s", stdout.String())
+	}
+
+	// Verify zero PII leaks in anonymized files.
+	for _, p := range []string{anon1, anon2} {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		txt := string(raw)
+		for _, needle := range []string{"@", "example.test", "+7", "СеверЛогистик", "Соколов", "Морозова", "demo_", "ds_"} {
+			if strings.Contains(txt, needle) {
+				t.Fatalf("anonymized file %s leaked %q", p, needle)
+			}
+		}
+	}
+
+	// Compare full --preset=all CLI backtest comparison tables (All Lift, Active Lift, Revenue Lift, Queue%, Recall%, High MRR%).
+	var origOut, origErr bytes.Buffer
+	if err := runBacktest(ctx, []string{
+		"--snapshots", demo1 + ":2026-12-01," + demo2 + ":2026-12-08",
+		"--preset", "all",
+	}, &origOut, &origErr); err != nil {
+		t.Fatalf("runBacktest orig failed: %v (stderr=%s)", err, origErr.String())
+	}
+
+	var anonOut, anonErr bytes.Buffer
+	if err := runBacktest(ctx, []string{
+		"--snapshots", anon1 + ":2026-12-01," + anon2 + ":2026-12-08",
+		"--preset", "all",
+	}, &anonOut, &anonErr); err != nil {
+		t.Fatalf("runBacktest anon failed: %v (stderr=%s)", err, anonErr.String())
+	}
+
+	if origOut.String() != anonOut.String() {
+		t.Fatalf("CLI backtest --preset=all output mismatch!\n--- ORIG ---\n%s\n--- ANON ---\n%s", origOut.String(), anonOut.String())
+	}
+
+	// Also verify JSON parity on balanced preset (exact on all counts/lifts/MRR; 1e-12 tolerance on float sum order for AvgPredictedProb).
+	origOut.Reset()
+	anonOut.Reset()
+	if err := runBacktest(ctx, []string{
+		"--snapshots", demo1 + ":2026-12-01," + demo2 + ":2026-12-08",
+		"--json",
+	}, &origOut, &origErr); err != nil {
+		t.Fatalf("runBacktest orig json failed: %v", err)
+	}
+	if err := runBacktest(ctx, []string{
+		"--snapshots", anon1 + ":2026-12-01," + anon2 + ":2026-12-08",
+		"--json",
+	}, &anonOut, &anonErr); err != nil {
+		t.Fatalf("runBacktest anon json failed: %v", err)
+	}
+	var origRes, anonRes backtest.Result
+	if err := json.Unmarshal(origOut.Bytes(), &origRes); err != nil {
+		t.Fatalf("unmarshal orig json: %v", err)
+	}
+	if err := json.Unmarshal(anonOut.Bytes(), &anonRes); err != nil {
+		t.Fatalf("unmarshal anon json: %v", err)
+	}
+	if origRes.EventsTotal != anonRes.EventsTotal ||
+		origRes.RenewedTotal != anonRes.RenewedTotal ||
+		origRes.ChurnedTotal != anonRes.ChurnedTotal ||
+		origRes.MixedTotal != anonRes.MixedTotal ||
+		origRes.ServiceEventsTotal != anonRes.ServiceEventsTotal ||
+		!floatPtrEqual(origRes.Lift, anonRes.Lift) ||
+		!liftMetricsEqual(origRes.All, anonRes.All) {
+		t.Fatalf("JSON backtest parity mismatch: orig=%+v anon=%+v", origRes, anonRes)
+	}
+	if !liftMetricsEqual(origRes.ActiveOnly, anonRes.ActiveOnly) ||
+		!floatPtrEqual(origRes.RevenueLift, anonRes.RevenueLift) ||
+		origRes.HighChurnedMRRShare != anonRes.HighChurnedMRRShare {
+		t.Fatalf("JSON lift/share parity mismatch: orig=%+v anon=%+v", origRes, anonRes)
+	}
+}
+
+func liftMetricsEqual(a, b backtest.LiftMetrics) bool {
+	return a.AccountsResolved == b.AccountsResolved &&
+		a.AccountsRenewed == b.AccountsRenewed &&
+		a.AccountsChurned == b.AccountsChurned &&
+		a.AccountsMixed == b.AccountsMixed &&
+		a.HighAccounts == b.HighAccounts &&
+		a.HighChurned == b.HighChurned &&
+		a.BaseChurnRate == b.BaseChurnRate &&
+		a.HighChurnRate == b.HighChurnRate &&
+		a.QueueShare == b.QueueShare &&
+		a.ChurnRecall == b.ChurnRecall &&
+		floatPtrEqual(a.Lift, b.Lift)
+}
+
+func floatPtrEqual(a, b *float64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+

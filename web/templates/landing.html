@@ -325,6 +325,82 @@
     </div>
   </section>
 
+  <section id="calculator" class="landing-timeline-band" aria-labelledby="landing-calculator-title" data-testid="churn-calculator">
+    <div class="landing-container">
+      <div class="landing-section-head">
+        <h2 id="landing-calculator-title">Калькулятор потерь от «тихого оттока VPS»</h2>
+        <p class="landing-section-lead">
+          Оцените, сколько выручки теряется на клиентах, которые не продлевают услуги без тикетов в поддержку, и какой объём риска попадает в ежедневную проработку.
+        </p>
+      </div>
+
+      <div class="calc-shell">
+        <div class="stack calc-inputs" aria-label="Параметры расчёта">
+          <div class="field">
+            <label for="calc-clients">Активных клиентов (VPS / хостинг)</label>
+            <input id="calc-clients" name="clients" type="number" min="0" max="10000000" step="1" value="800" data-testid="calc-clients">
+          </div>
+
+          <div class="field">
+            <label for="calc-avg-mrr">Средний чек на клиента (MRR, ₽/мес)</label>
+            <input id="calc-avg-mrr" name="avg_mrr" type="number" min="0" max="100000000" step="50" value="1200" data-testid="calc-avg-mrr">
+          </div>
+
+          <div class="field">
+            <label for="calc-churn-pct">Месячный отток (% клиентов в месяц)</label>
+            <input id="calc-churn-pct" name="churn_pct" type="number" min="0" max="100" step="0.1" value="4" data-testid="calc-churn-pct">
+          </div>
+
+          <div class="field">
+            <label for="calc-silent-share-pct">Доля «тихого» оттока без тикетов (%)</label>
+            <input id="calc-silent-share-pct" name="silent_share_pct" type="number" min="0" max="100" step="1" value="50" data-testid="calc-silent-share-pct">
+            <span class="field-hint">Клиенты, которые просто не оплачивают продление без обращений и споров в поддержке.</span>
+          </div>
+        </div>
+
+        <div class="stack calc-results" aria-live="polite">
+          <div class="calc-kpi-grid">
+            <div class="ant-stat-card">
+              <span class="ant-stat-title">Общие потери в месяц</span>
+              <strong class="ant-stat-value tabular-nums" data-testid="calc-monthly-loss">38 400 ₽/мес</strong>
+              <span class="ant-stat-footer">клиенты × средний чек × отток</span>
+            </div>
+
+            <div class="ant-stat-card">
+              <span class="ant-stat-title">Общие потери в год</span>
+              <strong class="ant-stat-value tabular-nums" data-testid="calc-annual-loss">460 800 ₽/год</strong>
+              <span class="ant-stat-footer">годовая потеря выручки (12 мес.)</span>
+            </div>
+
+            <div class="ant-stat-card">
+              <span class="ant-stat-title">Адресуемый «тихий» риск</span>
+              <strong class="ant-stat-value tabular-nums" data-testid="calc-addressable-risk">19 200 ₽/мес</strong>
+              <span class="ant-stat-footer" data-testid="calc-addressable-annual">230 400 ₽/год при текущей доле «тихого» оттока</span>
+            </div>
+
+            <div class="ant-stat-card">
+              <span class="ant-stat-title">Осторожный ориентир удержания</span>
+              <strong class="ant-stat-value ant-stat-value-positive tabular-nums" data-testid="calc-retention-range">1 920 – 4 800 ₽/мес</strong>
+              <span class="ant-stat-footer" data-testid="calc-retention-annual-range">23 040 – 57 600 ₽/год (10–25% от адресуемого риска)</span>
+            </div>
+          </div>
+
+          <div class="alert-info" role="note" data-testid="calc-disclaimer">
+            <div class="alert-title">Оценка ориентировочная — не гарантия результата</div>
+            <p>
+              Фактический эффект зависит от структуры тарифов, причин непродления и регулярности работы команды; расчёт выполняется локально в браузере и никуда не отправляется.
+            </p>
+          </div>
+
+          <div class="actions-row calc-actions">
+            <a href="#feedback" class="btn btn-primary" data-testid="calc-cta-feedback">Запросить расчёт на истории</a>
+            <a href="/tools/csv-check" class="btn" data-testid="landing-csv-check-link">Проверить свой CSV локально</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="deployment" class="landing-deploy-band" aria-labelledby="landing-deployment-title">
     <div class="landing-container">
       <div class="landing-section-head">
@@ -575,6 +651,7 @@
 
   {{template "landing_footer" .}}
 </div>
+<script src="/static/churn-calc.js" defer></script>
 {{end}}
 
 {{define "feedback_result"}}
