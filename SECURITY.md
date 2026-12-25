@@ -41,6 +41,7 @@
 - На всех ответах выставляются заголовки:
   - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'self'`
   - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `Cache-Control: no-store` (для динамических страниц)
+  - `Strict-Transport-Security: max-age=31536000; includeSubDomains` и `301` с `www.<apex>` → `<origin>` теперь выставляются самим Go-сервером в `securityHeadersMiddleware`.
 - В `<meta name="htmx-config">` (`web/templates/layout.html`) явно заданы `"allowEval":false,"allowScriptTags":false`.
 
 **Результаты проверок (Go `TestXSSRegression_EscapedAcrossLoginActionsAndCSV` + Playwright `tests/guardrails/xss-injection-escaped-in-browser.spec.ts`):**

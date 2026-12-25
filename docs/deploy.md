@@ -77,6 +77,7 @@
    - **`TXT`-запись** для `_amvera` → проверочное значение из панели Amvera.
 3. После обновления DNS Amvera автоматически выпускает и продлевает TLS-сертификат Let's Encrypt. Проверить через `curl -fsSI https://noriskapp.ru/healthz`.
 4. **Редирект `www.noriskapp.ru` → `noriskapp.ru` и HSTS:** на уровне балансировщика/reverse proxy (или отдельного редирект-блока Caddy/Timeweb) настраивается `301` с `https://www.noriskapp.ru/*` на `https://noriskapp.ru$request_uri` и заголовок `Strict-Transport-Security: max-age=31536000; includeSubDomains` (пример — в `deploy/Caddyfile.example`).
+   - В самом приложении `Strict-Transport-Security` и `301` с `www.<apex>` → `<origin>` теперь также выставляются Go-сервером в `securityHeadersMiddleware`.
 
 ---
 

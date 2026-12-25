@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -704,4 +705,100 @@ func TestConfigValidationForBillingURLAndTimezone(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected error for invalid NORISK_TIMEZONE")
 	}
+}
+
+func TestHSTSAndWWWCanonicalRedirect(t *testing.T) {
+	const wantHSTS = "max-age=31536000; includeSubDomains"
+
+	t.Run("HSTS set when CookieSecure=true or trusted X-Forwarded-Proto=https, omitted on untrusted HTTP", func(t *testing.T) {
+		cfgSecure := defaultTestConfig()
+		cfgSecure.CookieSecure = true
+		srvSecure := newTestServer(t, cfgSecure)
+
+		reqSecure := httptest.NewRequest(http.MethodGet, "http://noriskapp.ru/login", nil)
+		recSecure := httptest.NewRecorder()
+		srvSecure.Handler().ServeHTTP(recSecure, reqSecure)
+		if got := recSecure.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("CookieSecure=true HSTS = %q, want %q", got, wantHSTS)
+		}
+
+		cfgProxy := defaultTestConfig()
+		cfgProxy.CookieSecure = false
+		cfgProxy.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+		srvProxy := newTestServer(t, cfgProxy)
+
+		reqTrusted := httptest.NewRequest(http.MethodGet, "http://noriskapp.ru/login", nil)
+		reqTrusted.RemoteAddr = "10.1.2.3:4567"
+		reqTrusted.Header.Set("X-Forwarded-Proto", "https")
+		recTrusted := httptest.NewRecorder()
+		srvProxy.Handler().ServeHTTP(recTrusted, reqTrusted)
+		if got := recTrusted.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("trusted proxy HTTPS HSTS = %q, want %q", got, wantHSTS)
+		}
+
+		reqUntrusted := httptest.NewRequest(http.MethodGet, "http://noriskapp.ru/login", nil)
+		reqUntrusted.RemoteAddr = "198.51.100.10:4567"
+		reqUntrusted.Header.Set("X-Forwarded-Proto", "https")
+		recUntrusted := httptest.NewRecorder()
+		srvProxy.Handler().ServeHTTP(recUntrusted, reqUntrusted)
+		if got := recUntrusted.Header().Get("Strict-Transport-Security"); got != "" {
+			t.Fatalf("untrusted proxy HTTP HSTS = %q, want empty", got)
+		}
+
+		cfgEmpty := defaultTestConfig()
+		cfgEmpty.CookieSecure = false
+		srvEmpty := newTestServer(t, cfgEmpty)
+
+		reqEmpty := httptest.NewRequest(http.MethodGet, "http://noriskapp.ru/login", nil)
+		reqEmpty.RemoteAddr = "127.0.0.1:4567"
+		reqEmpty.Header.Set("X-Forwarded-Proto", "https")
+		recEmpty := httptest.NewRecorder()
+		srvEmpty.Handler().ServeHTTP(recEmpty, reqEmpty)
+		if got := recEmpty.Header().Get("Strict-Transport-Security"); got != "" {
+			t.Fatalf("empty TrustedProxies HTTP HSTS = %q, want empty", got)
+		}
+	})
+
+	t.Run("GET www.<apex> redirects 301 to canonical origin with query and HSTS, blocks //evil.com, skips POST", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.CookieSecure = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srv := newTestServer(t, cfg)
+
+		req := httptest.NewRequest(http.MethodGet, "https://www.noriskapp.ru/landing?utm_source=test", nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusMovedPermanently {
+			t.Fatalf("GET www.noriskapp.ru status = %d, want 301", rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); loc != "https://noriskapp.ru/landing?utm_source=test" {
+			t.Fatalf("GET www.noriskapp.ru Location = %q, want https://noriskapp.ru/landing?utm_source=test", loc)
+		}
+		if got := rec.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("301 response HSTS = %q, want %q", got, wantHSTS)
+		}
+
+		evilReq := httptest.NewRequest(http.MethodGet, "https://www.noriskapp.ru//evil.com", nil)
+		evilRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(evilRec, evilReq)
+		if evilRec.Code != http.StatusMovedPermanently {
+			t.Fatalf("GET //evil.com status = %d, want 301", evilRec.Code)
+		}
+		evilLoc := evilRec.Header().Get("Location")
+		if evilLoc != "https://noriskapp.ru/evil.com" {
+			t.Fatalf("GET //evil.com Location = %q, want https://noriskapp.ru/evil.com", evilLoc)
+		}
+		parsed, err := url.Parse(evilLoc)
+		if err != nil || parsed.Scheme != "https" || parsed.Host != "noriskapp.ru" {
+			t.Fatalf("GET //evil.com produced unsafe redirect target %q (err=%v)", evilLoc, err)
+		}
+
+		postReq := httptest.NewRequest(http.MethodPost, "https://www.noriskapp.ru/demo/start", nil)
+		postRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(postRec, postReq)
+		if postRec.Code == http.StatusMovedPermanently {
+			t.Fatalf("POST www.noriskapp.ru must not return 301, got %d (Location=%q)", postRec.Code, postRec.Header().Get("Location"))
+		}
+	})
 }

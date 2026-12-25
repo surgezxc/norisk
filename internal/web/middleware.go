@@ -44,8 +44,26 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Content-Security-Policy", csp)
 		h.Set("Cache-Control", "no-store")
+		if s.isSecureRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		if !s.cfg.PublicLanding {
 			h.Set("X-Robots-Tag", "noindex, nofollow")
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.cfg.PublicLanding {
+			if origin := s.publicOrigin(); origin != "" {
+				if u, err := url.Parse(origin); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+					originHost := strings.ToLower(u.Hostname())
+					if originHost != "" && !strings.HasPrefix(originHost, "www.") && strings.EqualFold(extractHostname(r.Host), "www."+originHost) {
+						target := origin + "/" + strings.TrimLeft(r.URL.Path, "/")
+						if r.URL.RawQuery != "" {
+							target += "?" + r.URL.RawQuery
+						}
+						http.Redirect(w, r, target, http.StatusMovedPermanently)
+						return
+					}
+				}
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
