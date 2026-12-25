@@ -64,16 +64,16 @@ var landingFAQItems = []landingFAQItem{
 		Answer:   "NoRisk принимает CSV-выгрузки клиентов и услуг из BILLmanager и других биллингов по понятному контракту колонок (UTF-8 или Windows-1251, разделитель запятая или точка с запятой). Формат вашей выгрузки проверяем до старта на обезличенном файле.",
 	},
 	{
-		Question: "Почему в сервисе нет автоматической отправки писем и звонков?",
-		Answer:   "Базовые автоматические напоминания об оплате уже есть в биллинге. Задача NoRisk — подсказать команде удержания, с какими ценными клиентами под риском стоит связаться лично, дать причину риска и черновик текста, не превращая работу в спам-рассылку.",
+		Question: "Почему не свой SQL на 10 строк?",
+		Answer:   "Для простого напоминания об оплате достаточно SQL-скрипта или триггера биллинга. NoRisk решает другую задачу: мультифакторное ранжирование потерь в рублях (срок, баланс, статус, автопродление, возраст услуги), единый журнал контактов без спама, защита контрольной группы 70/30 с честным замером по всей группе (ITT) и предохранитель при пропаже > 20% активных услуг.",
 	},
 	{
-		Question: "Какой сейчас статус продукта и сколько стоит доступ?",
-		Answer:   "Сейчас продукт находится на этапе раннего MVP: интерактивная песочница полностью бесплатна и открыта без регистрации. Условия боевого пилота и подписки по договору обсуждаем после бесплатного расчёта на вашей истории.",
+		Question: "Как часто обновлять CSV и как безопасно передать данные?",
+		Answer:   "В работе выгрузку достаточно обновлять 1–2 раза в неделю вручную или по cron. Для предварительной проверки можно передать обезличенный CSV без ФИО и контактов под NDA или запустить расчёт локально у себя командой norisk backtest без передачи данных наружу.",
 	},
 	{
-		Question: "Как попробовать NoRisk на своих исторических данных до пилота?",
-		Answer:   "Оставьте запрос в форме ниже и пришлите обезличенные CSV-выгрузки за 3–6 месяцев (без ФИО и контактов). Мы прогоним их через офлайн-бэктест по тем же правилам скоринга и покажем, сколько выручки попадало в риск и как точно отбирались ушедшие клиенты.",
+		Question: "Сколько стоит и на каких условиях?",
+		Answer:   "Проверка формата выгрузки и ретроспективный бэктест на вашей истории бесплатны. Далее проводим 30-дневный пилот и переходим на помесячную подписку по договору без годового локапа; условия зависят от формата развёртывания и обсуждаются после расчёта.",
 	},
 }
 
@@ -388,9 +388,25 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("User-agent: *\nDisallow: /\n"))
 		return
 	}
+	const allowDisallowRules = "" +
+		"Allow: /$\n" +
+		"Allow: /landing\n" +
+		"Allow: /llms.txt\n" +
+		"Allow: /privacy\n" +
+		"Allow: /terms\n" +
+		"Allow: /contacts-requisites\n" +
+		"Allow: /static/\n" +
+		"Disallow: /queue\n" +
+		"Disallow: /import\n" +
+		"Disallow: /customers/\n" +
+		"Disallow: /report\n" +
+		"Disallow: /login\n" +
+		"Disallow: /logout\n" +
+		"Disallow: /demo/\n" +
+		"Disallow: /feedback\n"
+
 	var b strings.Builder
 	b.WriteString("User-agent: *\n")
-	b.WriteString("User-agent: Yandex\n")
 	b.WriteString("User-agent: Googlebot\n")
 	b.WriteString("User-agent: Bingbot\n")
 	b.WriteString("User-agent: OAI-SearchBot\n")
@@ -399,22 +415,9 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("User-agent: PerplexityBot\n")
 	b.WriteString("User-agent: ClaudeBot\n")
 	b.WriteString("User-agent: Google-Extended\n")
-	b.WriteString("Allow: /$\n")
-	b.WriteString("Allow: /landing\n")
-	b.WriteString("Allow: /llms.txt\n")
-	b.WriteString("Allow: /privacy\n")
-	b.WriteString("Allow: /terms\n")
-	b.WriteString("Allow: /contacts-requisites\n")
-	b.WriteString("Allow: /static/\n")
-	b.WriteString("Disallow: /queue\n")
-	b.WriteString("Disallow: /import\n")
-	b.WriteString("Disallow: /customers/\n")
-	b.WriteString("Disallow: /report\n")
-	b.WriteString("Disallow: /login\n")
-	b.WriteString("Disallow: /logout\n")
-	b.WriteString("Disallow: /demo/\n")
-	b.WriteString("Disallow: /feedback\n")
+	b.WriteString(allowDisallowRules)
 	b.WriteString("\nUser-agent: Yandex\n")
+	b.WriteString(allowDisallowRules)
 	b.WriteString("Clean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&feedback /\n")
 	if origin := s.publicOrigin(); origin != "" {
 		b.WriteString("\nSitemap: ")
@@ -507,7 +510,7 @@ func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, _ *http.Request) {
 	b.WriteString("- Малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с помесячной и регулярной подпиской.\n")
 	b.WriteString("- Команды поддержки и удержания, которым нужна приоритизированная очередь потерь в рублях без собственного отдела аналитики.\n\n")
 	b.WriteString("## Основные возможности\n")
-	b.WriteString("- Приоритетная очередь рисков по сумме ближайшего платежа и ожидаемым потерям MRR.\n")
+	b.WriteString("- Приоритетная очередь рисков по оценке потерь MRR (MRR × оценочный коэффициент риска 1–70%, некалиброванный); сумма ближайшего платежа показывается отдельно.\n")
 	b.WriteString("- Прозрачный скоринг 0–100 с объяснением причин и честным статусом «без оценки» при нехватке данных.\n")
 	b.WriteString("- Раздельный импорт двух CSV из BILLmanager 6 (услуги + клиенты в UTF-8 и Windows-1251) и режим «Только сроки и статусы».\n")
 	b.WriteString("- Замороженная контрольная группа 70/30 или режим 100/0 без контроля, сравнительный отчёт по уникальным клиентам.\n")

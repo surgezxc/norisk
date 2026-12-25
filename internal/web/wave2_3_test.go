@@ -647,6 +647,43 @@ func TestSEOGEOEndpointsJSONLDAndRobotsHeaders(t *testing.T) {
 				t.Errorf("/robots.txt missing %q", want)
 			}
 		}
+		if cnt := strings.Count(robBody, "User-agent: Yandex"); cnt != 1 {
+			t.Errorf("/robots.txt User-agent: Yandex count = %d, want 1:\n%s", cnt, robBody)
+		} else {
+			var yandexBlock string
+			for _, block := range strings.Split(robBody, "\n\n") {
+				if strings.HasPrefix(block, "User-agent: Yandex\n") {
+					yandexBlock = block
+					break
+				}
+			}
+			if yandexBlock == "" {
+				t.Errorf("/robots.txt missing dedicated User-agent: Yandex block:\n%s", robBody)
+			} else {
+				for _, want := range []string{
+					"Allow: /$\n",
+					"Allow: /landing\n",
+					"Allow: /llms.txt\n",
+					"Allow: /privacy\n",
+					"Allow: /terms\n",
+					"Allow: /contacts-requisites\n",
+					"Allow: /static/\n",
+					"Disallow: /queue\n",
+					"Disallow: /import\n",
+					"Disallow: /customers/\n",
+					"Disallow: /report\n",
+					"Disallow: /login\n",
+					"Disallow: /logout\n",
+					"Disallow: /demo/\n",
+					"Disallow: /feedback\n",
+					"Clean-param: utm_source&utm_medium&utm_campaign&utm_content&utm_term&feedback /",
+				} {
+					if !strings.Contains(yandexBlock, want) {
+						t.Errorf("User-agent: Yandex block missing %q:\n%s", want, yandexBlock)
+					}
+				}
+			}
+		}
 		if robRec.Header().Get("Cache-Control") != "public, max-age=3600" {
 			t.Errorf("/robots.txt Cache-Control = %q", robRec.Header().Get("Cache-Control"))
 		}
@@ -799,6 +836,71 @@ func TestHSTSAndWWWCanonicalRedirect(t *testing.T) {
 		srv.Handler().ServeHTTP(postRec, postReq)
 		if postRec.Code == http.StatusMovedPermanently {
 			t.Fatalf("POST www.noriskapp.ru must not return 301, got %d (Location=%q)", postRec.Code, postRec.Header().Get("Location"))
+		}
+
+		// Edge case 1: path /\evil.com must stay pinned to canonical origin (no open redirect).
+		backslashReq := httptest.NewRequest(http.MethodGet, "https://www.noriskapp.ru/", nil)
+		backslashReq.URL.Path = "/\\evil.com"
+		backslashRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(backslashRec, backslashReq)
+		if backslashRec.Code != http.StatusMovedPermanently {
+			t.Fatalf("GET /\\evil.com status = %d, want 301", backslashRec.Code)
+		}
+		backslashLoc := backslashRec.Header().Get("Location")
+		if strings.HasPrefix(backslashLoc, "//") || strings.HasPrefix(backslashLoc, "/\\") {
+			t.Fatalf("GET /\\evil.com returned relative open-redirect Location %q", backslashLoc)
+		}
+		backslashParsed, err := url.Parse(backslashLoc)
+		if err != nil || backslashParsed.Scheme != "https" || backslashParsed.Host != "noriskapp.ru" {
+			t.Fatalf("GET /\\evil.com produced unsafe redirect target %q (err=%v)", backslashLoc, err)
+		}
+
+		// Edge case 2: HEAD www.<apex> also redirects 301 to canonical origin with query and HSTS.
+		headReq := httptest.NewRequest(http.MethodHead, "https://www.noriskapp.ru/landing?utm_source=head", nil)
+		headRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(headRec, headReq)
+		if headRec.Code != http.StatusMovedPermanently {
+			t.Fatalf("HEAD www.noriskapp.ru status = %d, want 301", headRec.Code)
+		}
+		if loc := headRec.Header().Get("Location"); loc != "https://noriskapp.ru/landing?utm_source=head" {
+			t.Fatalf("HEAD www.noriskapp.ru Location = %q, want https://noriskapp.ru/landing?utm_source=head", loc)
+		}
+		if got := headRec.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("HEAD 301 response HSTS = %q, want %q", got, wantHSTS)
+		}
+	})
+
+	t.Run("www canonical redirect disabled when TrustedOrigins is nil or PublicLanding is false", func(t *testing.T) {
+		cfgNoOrigin := defaultTestConfig()
+		cfgNoOrigin.PublicLanding = true
+		cfgNoOrigin.CookieSecure = true
+		cfgNoOrigin.TrustedOrigins = nil
+		srvNoOrigin := newTestServer(t, cfgNoOrigin)
+
+		reqNoOrigin := httptest.NewRequest(http.MethodGet, "https://www.noriskapp.ru/login", nil)
+		recNoOrigin := httptest.NewRecorder()
+		srvNoOrigin.Handler().ServeHTTP(recNoOrigin, reqNoOrigin)
+		if recNoOrigin.Code == http.StatusMovedPermanently {
+			t.Fatalf("TrustedOrigins=nil must not redirect www, got 301 (Location=%q)", recNoOrigin.Header().Get("Location"))
+		}
+		if got := recNoOrigin.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("TrustedOrigins=nil HSTS = %q, want %q", got, wantHSTS)
+		}
+
+		cfgNoLanding := defaultTestConfig()
+		cfgNoLanding.PublicLanding = false
+		cfgNoLanding.CookieSecure = true
+		cfgNoLanding.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srvNoLanding := newTestServer(t, cfgNoLanding)
+
+		reqNoLanding := httptest.NewRequest(http.MethodGet, "https://www.noriskapp.ru/login", nil)
+		recNoLanding := httptest.NewRecorder()
+		srvNoLanding.Handler().ServeHTTP(recNoLanding, reqNoLanding)
+		if recNoLanding.Code == http.StatusMovedPermanently {
+			t.Fatalf("PublicLanding=false must not redirect www, got 301 (Location=%q)", recNoLanding.Header().Get("Location"))
+		}
+		if got := recNoLanding.Header().Get("Strict-Transport-Security"); got != wantHSTS {
+			t.Fatalf("PublicLanding=false HSTS = %q, want %q", got, wantHSTS)
 		}
 	})
 }

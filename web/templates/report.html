@@ -10,6 +10,11 @@
         Сравнение по уникальным клиентам за выбранное окно наблюдения. События без активного назначения исключены; фильтр порога потерь применяется одинаково ко всем группам.
         {{end}}
       </p>
+      {{if .DemoMode}}
+      <p class="page-subtitle" data-testid="report-demo-note">
+        Исходы в песочнице синтетические и показывают механику расчёта, а не реальный результат пилота.
+      </p>
+      {{end}}
     </div>
     {{if and .DemoMode .Report.HasOutcomes}}
     <form method="post" action="/demo/reset" class="report-demo-reset-form">

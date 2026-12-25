@@ -5047,6 +5047,45 @@ td.num {
   }
 }
 
+/* Standard desktop laptops (1361px – 1520px): keep all 7 queue columns visible without horizontal clipping */
+@media (min-width: 1361px) and (max-width: 1520px) {
+  .queue-table thead th,
+  .queue-table tbody td {
+    padding: 10px 10px;
+  }
+
+  .queue-table thead th.th-sortable {
+    padding: 0;
+  }
+
+  .queue-table thead th.th-sortable .th-sort-link {
+    padding: 10px 10px;
+  }
+
+  .queue-table .cell-reason {
+    min-width: 165px;
+    max-width: 280px;
+  }
+
+  .queue-table .ant-progress-inline {
+    gap: 6px;
+  }
+
+  .queue-table .ant-progress-bar {
+    width: 40px;
+  }
+
+  .queue-table .table-actions {
+    gap: 4px;
+  }
+
+  .queue-table .table-action-link,
+  .queue-table .table-action-btn {
+    padding: 2px 5px;
+    font-size: 13px;
+  }
+}
+
 /* Laptops & narrow desktops (<= 1279px): show horizontal cue on 10-col report tables */
 @media (max-width: 1279px) {
   .table-scroll-hint-wide {
