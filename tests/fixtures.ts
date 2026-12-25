@@ -229,6 +229,7 @@ export const test = base.extend<NoriskFixtures>({
       env.NORISK_DEMO_MODE = 'true';
       env.NORISK_PUBLIC_LANDING = 'true';
       env.NORISK_DEMO_AUTOSEED = 'true';
+      env.NORISK_DEMO_DESTRUCTIVE_COOLDOWN = '0s';
       delete env.NORISK_ADMIN_PASSWORD;
     } else {
       env.NORISK_DEMO_MODE = 'false';

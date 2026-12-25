@@ -32,6 +32,17 @@ func TestLoadFailClosedWithoutAdminPassword(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for whitespace-only NORISK_ADMIN_PASSWORD")
 	}
+
+	cfgUsersOnly, err := Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":      "false",
+		"NORISK_AUTH_USERS_ONLY": "true",
+	}))
+	if err != nil {
+		t.Fatalf("NORISK_AUTH_USERS_ONLY=true should allow empty NORISK_ADMIN_PASSWORD, got: %v", err)
+	}
+	if !cfgUsersOnly.AuthUsersOnly {
+		t.Fatal("expected AuthUsersOnly=true")
+	}
 }
 
 func TestLoadDefaultsWithPassword(t *testing.T) {
@@ -254,31 +265,58 @@ func TestLoadDemoDestructiveCooldown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.DemoDestructiveCooldown != 0 {
-		t.Fatalf("DemoDestructiveCooldown = %v, want 0 by default", cfg.DemoDestructiveCooldown)
+	if cfg.DemoDestructiveCooldown != 60*time.Second {
+		t.Fatalf("DemoDestructiveCooldown = %v, want 60s by default", cfg.DemoDestructiveCooldown)
+	}
+	if cfg.DemoMaxSandboxes != 40 {
+		t.Fatalf("DemoMaxSandboxes = %d, want 40", cfg.DemoMaxSandboxes)
+	}
+	if cfg.DemoSandboxTTL != 20*time.Minute {
+		t.Fatalf("DemoSandboxTTL = %v, want 20m", cfg.DemoSandboxTTL)
+	}
+	if cfg.DemoSandboxOpenPool != 10 {
+		t.Fatalf("DemoSandboxOpenPool = %d, want 10", cfg.DemoSandboxOpenPool)
 	}
 
 	cfg, err = Load(mapLookup(map[string]string{
-		"NORISK_DEMO_MODE":                "true",
-		"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": " 60s ",
+		"NORISK_DEMO_MODE":                 "true",
+		"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": "0s",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error for explicit 0s: %v", err)
+	}
+	if cfg.DemoDestructiveCooldown != 0 {
+		t.Fatalf("DemoDestructiveCooldown = %v, want 0", cfg.DemoDestructiveCooldown)
+	}
+
+	cfg, err = Load(mapLookup(map[string]string{
+		"NORISK_DEMO_MODE":                 "true",
+		"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": " 15s ",
+		"NORISK_DEMO_MAX_SANDBOXES":        "12",
+		"NORISK_DEMO_SANDBOX_TTL":          "10m",
+		"NORISK_DEMO_SANDBOX_OPEN_POOL":    "4",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.DemoDestructiveCooldown != 60*time.Second {
-		t.Fatalf("DemoDestructiveCooldown = %v, want 60s", cfg.DemoDestructiveCooldown)
+	if cfg.DemoDestructiveCooldown != 15*time.Second {
+		t.Fatalf("DemoDestructiveCooldown = %v, want 15s", cfg.DemoDestructiveCooldown)
+	}
+	if cfg.DemoMaxSandboxes != 12 || cfg.DemoSandboxTTL != 10*time.Minute || cfg.DemoSandboxOpenPool != 4 {
+		t.Fatalf("unexpected sandbox config: max=%d ttl=%v pool=%d", cfg.DemoMaxSandboxes, cfg.DemoSandboxTTL, cfg.DemoSandboxOpenPool)
 	}
 
-	for _, bad := range []string{"-1s", "60", "invalid"} {
-		t.Run("bad_"+bad, func(t *testing.T) {
-			_, err := Load(mapLookup(map[string]string{
-				"NORISK_DEMO_MODE":                "true",
-				"NORISK_DEMO_DESTRUCTIVE_COOLDOWN": bad,
-			}))
-			if err == nil {
-				t.Fatalf("expected error for invalid NORISK_DEMO_DESTRUCTIVE_COOLDOWN=%q", bad)
-			}
-		})
+	for _, env := range []map[string]string{
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_DESTRUCTIVE_COOLDOWN": "-1s"},
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_DESTRUCTIVE_COOLDOWN": "60"},
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_DESTRUCTIVE_COOLDOWN": "invalid"},
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_MAX_SANDBOXES": "0"},
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_SANDBOX_TTL": "0s"},
+		{"NORISK_DEMO_MODE": "true", "NORISK_DEMO_SANDBOX_OPEN_POOL": "1"},
+	} {
+		if _, err := Load(mapLookup(env)); err == nil {
+			t.Fatalf("expected validation error for env %+v", env)
+		}
 	}
 }
 

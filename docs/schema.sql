@@ -1,4 +1,4 @@
--- NoRisk SQLite Schema (v3, PRAGMA user_version = 3)
+-- NoRisk SQLite Schema (v4, PRAGMA user_version = 4)
 -- Драйвер: modernc.org/sqlite (без CGO), режим WAL, foreign_keys = ON, busy_timeout = 5000.
 -- Контракт для всех пакетов (db, ingest, cohort, web) и команды ИИ-агентов.
 --
@@ -204,3 +204,46 @@ CREATE TABLE IF NOT EXISTS account_cohorts (
     cohort      TEXT    NOT NULL CHECK (cohort IN ('work', 'control')),
     assigned_at TEXT    NOT NULL
 );
+
+-- 13. Пользователи и роли доступа (RBAC)
+CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    username        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    display_name    TEXT    NOT NULL,
+    role            TEXT    NOT NULL CHECK (role IN ('owner', 'senior_operator', 'operator')),
+    password_hash   TEXT    NOT NULL,
+    session_version INTEGER NOT NULL DEFAULT 1,
+    is_active       INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at      TEXT    NOT NULL,
+    updated_at      TEXT    NOT NULL
+);
+
+-- 14. Неизменяемый (append-only) журнал аудита безопасности и действий (без ПДн по 152-ФЗ)
+CREATE TABLE IF NOT EXISTS audit_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER REFERENCES users(id),
+    actor_name    TEXT    NOT NULL,
+    actor_role    TEXT    NOT NULL DEFAULT '',
+    event_type    TEXT    NOT NULL,
+    account_id    INTEGER,
+    details_json  TEXT    NOT NULL DEFAULT '{}',
+    created_at    TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
+    ON audit_log (created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_event_type
+    ON audit_log (event_type, created_at DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+    BEFORE UPDATE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+    BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;

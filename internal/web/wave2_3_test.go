@@ -140,7 +140,7 @@ func TestDemoPublicActionRateLimits(t *testing.T) {
 	srv := newTestServer(t, cfg)
 
 	cookie, csrf, _ := loginViaHTTP(t, srv, "", "")
-	accID := lookupAccountID(t, srv.db, "demo_001")
+	accID := lookupSandboxAccountID(t, srv, cookie, "demo_001")
 
 	for i := 0; i < demoActionIPLimit; i++ {
 		rec := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/actions", accID), url.Values{

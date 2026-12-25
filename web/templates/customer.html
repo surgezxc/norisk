@@ -274,6 +274,7 @@
     </aside>
   </div>
 
+  {{if .CanErase}}
   <div class="danger-zone-wrap">
     <section class="card card-compact danger-zone" data-testid="erase-section">
       <h2 class="danger-zone-title">
@@ -313,6 +314,7 @@
       {{end}}
     </section>
   </div>
+  {{end}}
 </div>
 {{end}}
 

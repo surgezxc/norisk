@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"norisk/internal/storage"
 )
 
 const (
@@ -21,12 +23,31 @@ const (
 
 // Session represents a server-side browser session.
 type Session struct {
-	ID            string
-	OperatorName  string
-	CSRFToken     string
-	Authenticated bool
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
+	ID              string
+	Username        string
+	OperatorName    string
+	UserID          int64
+	Role            string
+	SessionVersion  int
+	SandboxID       string
+	SandboxReadOnly bool
+	SandboxTemplate string
+	CSRFToken       string
+	Authenticated   bool
+	CreatedAt       time.Time
+	ExpiresAt       time.Time
+}
+
+// AuthSessionMeta carries RBAC and demo sandbox metadata when issuing an authenticated session.
+type AuthSessionMeta struct {
+	Username        string
+	OperatorName    string
+	UserID          int64
+	Role            string
+	SessionVersion  int
+	SandboxID       string
+	SandboxReadOnly bool
+	SandboxTemplate string
 }
 
 // SessionStore stores active sessions in memory with separate bounded pools for
@@ -41,6 +62,7 @@ type SessionStore struct {
 	maxPreAuth   int
 	maxAuth      int
 	now          func() time.Time
+	onEvict      func(Session)
 	stopCh       chan struct{}
 	doneCh       chan struct{}
 	closeOnce    sync.Once
@@ -123,6 +145,15 @@ func (s *SessionStore) WithClock(now func() time.Time) *SessionStore {
 	return s
 }
 
+// WithOnEvict registers a callback invoked outside the lock whenever an authenticated
+// session is evicted or expired.
+func (s *SessionStore) WithOnEvict(fn func(Session)) *SessionStore {
+	s.mu.Lock()
+	s.onEvict = fn
+	s.mu.Unlock()
+	return s
+}
+
 // CreatePreAuth issues a short-lived unauthenticated session carrying a CSRF token for /login.
 // Reaching maxPreAuthSessions evicts only the oldest pre-auth session, never authenticated sessions.
 func (s *SessionStore) CreatePreAuth() (Session, error) {
@@ -136,6 +167,14 @@ func (s *SessionStore) CreateAuthenticated(operatorName string) (Session, error)
 
 // RotateToAuthenticated invalidates oldID (preventing session fixation) and creates a new authenticated session.
 func (s *SessionStore) RotateToAuthenticated(oldID, operatorName string) (Session, error) {
+	return s.RotateToAuthenticatedWithMeta(oldID, AuthSessionMeta{
+		OperatorName: operatorName,
+		Role:         storage.RoleOwner,
+	})
+}
+
+// RotateToAuthenticatedWithMeta invalidates oldID and creates a new authenticated session with RBAC/sandbox metadata.
+func (s *SessionStore) RotateToAuthenticatedWithMeta(oldID string, meta AuthSessionMeta) (Session, error) {
 	id, err := randomHexToken(32)
 	if err != nil {
 		return Session{}, err
@@ -145,23 +184,44 @@ func (s *SessionStore) RotateToAuthenticated(oldID, operatorName string) (Sessio
 		return Session{}, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	role := meta.Role
+	if role == "" {
+		role = storage.RoleOwner
+	}
 
+	s.mu.Lock()
 	now := s.now()
 	sess := Session{
-		ID:            id,
-		OperatorName:  operatorName,
-		CSRFToken:     csrf,
-		Authenticated: true,
-		CreatedAt:     now,
-		ExpiresAt:     now.Add(s.ttl),
+		ID:              id,
+		Username:        meta.Username,
+		OperatorName:    meta.OperatorName,
+		UserID:          meta.UserID,
+		Role:            role,
+		SessionVersion:  meta.SessionVersion,
+		SandboxID:       meta.SandboxID,
+		SandboxReadOnly: meta.SandboxReadOnly,
+		SandboxTemplate: meta.SandboxTemplate,
+		CSRFToken:       csrf,
+		Authenticated:   true,
+		CreatedAt:       now,
+		ExpiresAt:       now.Add(s.ttl),
 	}
 
+	var evicted []Session
 	if oldID != "" {
-		s.deleteLocked(oldID)
+		if oldSess, wasAuth := s.deleteLocked(oldID); wasAuth && oldSess.SandboxID != "" && oldSess.SandboxID != sess.SandboxID {
+			evicted = append(evicted, oldSess)
+		}
 	}
-	s.insertAuthLocked(sess)
+	evicted = append(evicted, s.insertAuthLocked(sess)...)
+	cb := s.onEvict
+	s.mu.Unlock()
+
+	if cb != nil {
+		for _, ev := range evicted {
+			cb(ev)
+		}
+	}
 	return sess, nil
 }
 
@@ -199,18 +259,28 @@ func (s *SessionStore) Delete(id string) {
 		return
 	}
 	s.mu.Lock()
-	s.deleteLocked(id)
+	oldSess, wasAuth := s.deleteLocked(id)
+	cb := s.onEvict
 	s.mu.Unlock()
+	if cb != nil && wasAuth && oldSess.SandboxID != "" {
+		cb(oldSess)
+	}
 }
 
 // PruneExpired removes all expired sessions from both pools (invoked by the background ticker).
 func (s *SessionStore) PruneExpired() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	now := s.now()
 	prunePoolLocked(s.preAuth, s.preAuthOrder, now)
-	prunePoolLocked(s.auth, s.authOrder, now)
+	evicted := prunePoolLocked(s.auth, s.authOrder, now)
+	cb := s.onEvict
+	s.mu.Unlock()
+
+	if cb != nil {
+		for _, ev := range evicted {
+			cb(ev)
+		}
+	}
 }
 
 // Counts returns the current number of pre-auth and authenticated sessions.
@@ -245,22 +315,34 @@ func (s *SessionStore) create(operatorName string, authenticated bool, ttl time.
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	now := s.now()
+	role := ""
+	if authenticated {
+		role = storage.RoleOwner
+	}
 	sess := Session{
 		ID:            id,
 		OperatorName:  operatorName,
+		Role:          role,
 		CSRFToken:     csrf,
 		Authenticated: authenticated,
 		CreatedAt:     now,
 		ExpiresAt:     now.Add(ttl),
 	}
 
+	var evicted []Session
 	if authenticated {
-		s.insertAuthLocked(sess)
+		evicted = s.insertAuthLocked(sess)
 	} else {
 		s.insertPreAuthLocked(sess)
+	}
+	cb := s.onEvict
+	s.mu.Unlock()
+
+	if cb != nil {
+		for _, ev := range evicted {
+			cb(ev)
+		}
 	}
 	return sess, nil
 }
@@ -278,7 +360,8 @@ func (s *SessionStore) insertPreAuthLocked(sess Session) {
 	s.preAuth[sess.ID] = s.preAuthOrder.PushBack(sess)
 }
 
-func (s *SessionStore) insertAuthLocked(sess Session) {
+func (s *SessionStore) insertAuthLocked(sess Session) []Session {
+	var evicted []Session
 	for len(s.auth) >= s.maxAuth {
 		oldest := s.authOrder.Front()
 		if oldest == nil {
@@ -287,31 +370,39 @@ func (s *SessionStore) insertAuthLocked(sess Session) {
 		oldSess := oldest.Value.(Session)
 		s.authOrder.Remove(oldest)
 		delete(s.auth, oldSess.ID)
+		evicted = append(evicted, oldSess)
 	}
 	s.auth[sess.ID] = s.authOrder.PushBack(sess)
+	return evicted
 }
 
-func (s *SessionStore) deleteLocked(id string) {
+func (s *SessionStore) deleteLocked(id string) (Session, bool) {
 	if elem, ok := s.auth[id]; ok {
+		old := elem.Value.(Session)
 		s.authOrder.Remove(elem)
 		delete(s.auth, id)
+		return old, true
 	}
 	if elem, ok := s.preAuth[id]; ok {
 		s.preAuthOrder.Remove(elem)
 		delete(s.preAuth, id)
 	}
+	return Session{}, false
 }
 
-func prunePoolLocked(pool map[string]*list.Element, order *list.List, now time.Time) {
+func prunePoolLocked(pool map[string]*list.Element, order *list.List, now time.Time) []Session {
+	var evicted []Session
 	for elem := order.Front(); elem != nil; {
 		next := elem.Next()
 		sess := elem.Value.(Session)
 		if !now.Before(sess.ExpiresAt) {
 			order.Remove(elem)
 			delete(pool, sess.ID)
+			evicted = append(evicted, sess)
 		}
 		elem = next
 	}
+	return evicted
 }
 
 func randomHexToken(numBytes int) (string, error) {

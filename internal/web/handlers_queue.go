@@ -319,7 +319,15 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 
 	sortParam := normalizeSortForTab(tab, q.Get("sort"))
 
-	res, err := s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for queue failed")
+		return
+	}
+	defer release()
+
+	cohortSvc := s.cohortForDB(db)
+	res, err := cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 		Tab:          tab,
 		MinLossMinor: minLossRub * 100,
 		Status:       status,
@@ -335,12 +343,12 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activeControlPercent := s.activeControlPercent(r.Context())
+	activeControlPercent := s.activeControlPercentDB(r.Context(), db)
 	noControlMode := activeControlPercent == 0 && res.TabCounts.Control == 0
 	if noControlMode && tab == cohort.TabControl {
 		tab = cohort.TabWork
 		sortParam = normalizeSortForTab(tab, sortParam)
-		res, err = s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+		res, err = cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 			Tab:          tab,
 			MinLossMinor: minLossRub * 100,
 			Status:       status,
@@ -366,10 +374,10 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	limitedDataMode := false
 	var latestAsOf time.Time
 	var accountsTotal int
-	if s.db != nil {
+	if db != nil {
 		var asOfStr string
 		var lm int
-		if err := s.db.QueryRowContext(r.Context(), `
+		if err := db.QueryRowContext(r.Context(), `
 			SELECT as_of, accounts_total, limited_data_mode
 			FROM score_runs
 			WHERE status = 'completed'
@@ -453,6 +461,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
 	q := r.URL.Query()
 
 	tab := strings.TrimSpace(q.Get("tab"))
@@ -472,8 +481,16 @@ func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
 	signal := cohort.NormalizeQueueSignal(q.Get("signal"))
 	sortParam := normalizeSortForTab(tab, q.Get("sort"))
 
-	if tab == cohort.TabControl && s.activeControlPercent(r.Context()) == 0 {
-		if qRes, err := s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for export csv failed")
+		return
+	}
+	defer release()
+
+	cohortSvc := s.cohortForDB(db)
+	if tab == cohort.TabControl && s.activeControlPercentDB(r.Context(), db) == 0 {
+		if qRes, err := cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 			Tab:          cohort.TabWork,
 			MinLossMinor: minLossRub * 100,
 			Page:         1,
@@ -484,7 +501,7 @@ func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	items, err := s.cohortSvc.ListQueueAllForExport(r.Context(), cohort.QueueFilter{
+	items, err := cohortSvc.ListQueueAllForExport(r.Context(), cohort.QueueFilter{
 		Tab:          tab,
 		MinLossMinor: minLossRub * 100,
 		Status:       status,
@@ -571,6 +588,11 @@ func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.recordAudit(r.Context(), sess, "queue_exported", nil, map[string]any{
+		"tab":   tab,
+		"count": len(items),
+	})
+
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="norisk-queue.csv"`)
 	w.Header().Set("Cache-Control", "no-store")
@@ -624,7 +646,15 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 	sortParam := cohort.NormalizeQueueSort(r.URL.Query().Get("sort"))
 	returnURL := sanitizeReturnQueueURL(r.URL.Query().Get("return_to"), minLossRub)
 
-	detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for customer failed")
+		return
+	}
+	defer release()
+
+	cohortSvc := s.cohortForDB(db)
+	detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 	if err != nil {
 		if errors.Is(err, cohort.ErrAccountNotFound) {
 			s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
@@ -635,7 +665,7 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if detail.CanAct && sortParam != "" {
-		if nextID, nextErr := s.cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+		if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
 			detail.NextAccountID = nextID
 		}
 	}
@@ -645,7 +675,7 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		s.recordProductEvent(r, "customer_view")
 	}
 	s.renderPage(w, http.StatusOK, "customer.html", customerPageData{
-		basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
+		basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 		Detail:       detail,
 		MinLossRub:   minLossRub,
 		Sort:         sortParam,
@@ -695,6 +725,13 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	nextPipeline := strings.TrimSpace(r.FormValue("next")) == "1"
 	returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
 
+	if sess.SandboxReadOnly {
+		w.Header().Set("Retry-After", "60")
+		s.renderActionError(w, r, sess, http.StatusTooManyRequests, source, accountID, minLossRub,
+			"Достигнут лимит активных демо-песочниц — включён режим только чтения. Повторите попытку через 60 сек.", true)
+		return
+	}
+
 	if s.cfg.DemoMode && s.cfg.PublicLanding {
 		clientIP := s.clientIP(r)
 		allowedIP, retryIP := s.demoActionIPLimiter.Allow(clientIP)
@@ -722,7 +759,15 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		s.demoActionGlobalLimiter.RecordFailure("global")
 	}
 
-	_, err := s.cohortSvc.RecordAction(r.Context(), cohort.ActionRequest{
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for customer action failed")
+		return
+	}
+	defer release()
+
+	cohortSvc := s.cohortForDB(db)
+	_, err = cohortSvc.RecordAction(r.Context(), cohort.ActionRequest{
 		AccountID:  accountID,
 		OperatorID: sess.OperatorName,
 		Status:     status,
@@ -732,26 +777,26 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		switch {
 		case errors.Is(err, cohort.ErrAccountNotFound):
-			s.renderActionError(w, r, sess, http.StatusNotFound, source, accountID, minLossRub, "Клиент не найден.", false)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusNotFound, source, accountID, minLossRub, "Клиент не найден.", false)
 			return
 		case errors.Is(err, cohort.ErrAccountErased):
-			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "Клиент был обезличен по 152-ФЗ; фиксация действий невозможна.", false)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusConflict, source, accountID, minLossRub, "Клиент был обезличен по 152-ФЗ; фиксация действий невозможна.", false)
 			return
 		case errors.Is(err, cohort.ErrControlCohortForbidden):
 			s.logger.Warn("action rejected for control cohort", "account_id", accountID)
-			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "Действия для клиентов контрольной группы запрещены.", true)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusConflict, source, accountID, minLossRub, "Действия для клиентов контрольной группы запрещены.", true)
 			return
 		case errors.Is(err, cohort.ErrNoActiveAssignment):
-			s.renderActionError(w, r, sess, http.StatusConflict, source, accountID, minLossRub, "У клиента нет активного назначения в рабочей очереди.", true)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusConflict, source, accountID, minLossRub, "У клиента нет активного назначения в рабочей очереди.", true)
 			return
 		case errors.Is(err, cohort.ErrNoteTooLong):
-			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Заметка слишком длинная (максимум 1000 символов).", true)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusBadRequest, source, accountID, minLossRub, "Заметка слишком длинная (максимум 1000 символов).", true)
 			return
 		case errors.Is(err, cohort.ErrInvalidReasonTag):
-			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Недопустимый тег причины.", true)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusBadRequest, source, accountID, minLossRub, "Недопустимый тег причины.", true)
 			return
 		case errors.Is(err, cohort.ErrInvalidActionStatus), errors.Is(err, cohort.ErrInvalidOperator):
-			s.renderActionError(w, r, sess, http.StatusBadRequest, source, accountID, minLossRub, "Некорректный статус действия.", true)
+			s.renderActionErrorDB(w, r, db, sess, http.StatusBadRequest, source, accountID, minLossRub, "Некорректный статус действия.", true)
 			return
 		default:
 			s.logger.Error("record customer action failed", "account_id", accountID, "err", err)
@@ -761,10 +806,14 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	}
 
 	s.logger.Info("customer action recorded", "account_id", accountID, "status", status)
+	s.recordAudit(r.Context(), sess, "customer_action", &accountID, map[string]any{
+		"status":     status,
+		"reason_tag": reasonTag,
+	})
 	s.recordProductEvent(r, "action_logged")
 
 	if nextPipeline {
-		nextID, nextErr := s.cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam)
+		nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam)
 		if nextErr != nil {
 			s.logger.Warn("find next pending after action failed", "account_id", accountID, "err", nextErr)
 		}
@@ -782,7 +831,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	}
 
 	if isHTMX(r) {
-		detail, detailErr := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		detail, detailErr := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if detailErr != nil {
 			s.logger.Error("reload customer after action failed", "account_id", accountID, "err", detailErr)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
@@ -791,7 +840,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 
 		hxTarget := strings.TrimSpace(r.Header.Get("HX-Target"))
 		if source == "queue" || strings.HasPrefix(hxTarget, "queue-row-") {
-			qRes, qErr := s.cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
+			qRes, qErr := cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 				Tab:          tab,
 				MinLossMinor: minLossRub * 100,
 				Status:       filterStatus,
@@ -807,10 +856,10 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				return
 			}
 
-			activeControlPercent := s.activeControlPercent(r.Context())
+			activeControlPercent := s.activeControlPercentDB(r.Context(), db)
 			noControlMode := activeControlPercent == 0 && qRes.TabCounts.Control == 0
 			base := s.baseData(sess, "Очередь", "queue")
-			base.Sidebar = s.loadSidebarStatus(r.Context())
+			base.Sidebar = s.loadSidebarStatusDB(r.Context(), db)
 			if !base.Sidebar.HasRuns {
 				base.Sidebar.HasRuns = true
 			}
@@ -874,7 +923,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		}
 
 		if detail.CanAct && sortParam != "" {
-			if nextID, nextErr := s.cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+			if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
 				detail.NextAccountID = nextID
 			}
 		}
@@ -934,6 +983,29 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	confirm := r.FormValue("confirm")
+
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for erase failed")
+		return
+	}
+	defer release()
+
+	cohortSvc := s.cohortForDB(db)
+
+	if sess.SandboxReadOnly {
+		w.Header().Set("Retry-After", "60")
+		const roMsg = "Достигнут лимит активных демо-песочниц — включён режим только чтения. Повторите попытку через 60 сек."
+		if isHTMX(r) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = fmt.Fprintf(w, `<div id="erase-result" class="alert-error mt-md" role="alert" data-testid="erase-error">%s</div>`, template.HTMLEscapeString(roMsg))
+			return
+		}
+		http.Error(w, roMsg, http.StatusTooManyRequests)
+		return
+	}
+
 	if confirm != "УДАЛИТЬ" {
 		const eraseErrMsg = "Для подтверждения обезличивания введите ровно УДАЛИТЬ."
 		if isHTMX(r) {
@@ -945,7 +1017,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
 		sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 		returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
-		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err != nil {
 			if errors.Is(err, cohort.ErrAccountNotFound) {
 				s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
@@ -957,7 +1029,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		}
 		drafts := buildCustomerDraftVariants(detail)
 		s.renderPage(w, http.StatusBadRequest, "customer.html", customerPageData{
-			basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
+			basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
@@ -971,9 +1043,9 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if s.db != nil {
+	if db != nil {
 		var erasedAt sql.NullString
-		err := s.db.QueryRowContext(r.Context(), `SELECT erased_at FROM accounts WHERE id = ?`, accountID).Scan(&erasedAt)
+		err := db.QueryRowContext(r.Context(), `SELECT erased_at FROM accounts WHERE id = ?`, accountID).Scan(&erasedAt)
 		if errors.Is(err, sql.ErrNoRows) || erasedAt.Valid {
 			if isHTMX(r) {
 				http.NotFound(w, r)
@@ -1005,7 +1077,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
 		sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 		returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
-		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+		detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err != nil {
 			if errors.Is(err, cohort.ErrAccountNotFound) {
 				s.renderErrorPage(w, r, http.StatusNotFound, "Клиент не найден", "Запрошенный клиент не найден или был обезличен.")
@@ -1017,7 +1089,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		}
 		drafts := buildCustomerDraftVariants(detail)
 		s.renderPage(w, http.StatusTooManyRequests, "customer.html", customerPageData{
-			basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
+			basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
@@ -1031,7 +1103,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	origExternalID, err := s.cohortSvc.EraseAccountWithExternalID(r.Context(), accountID)
+	origExternalID, err := cohortSvc.EraseAccountWithExternalID(r.Context(), accountID)
 	if err != nil {
 		if errors.Is(err, cohort.ErrAccountNotFound) {
 			if isHTMX(r) {
@@ -1049,6 +1121,7 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 
 	// Strictly anonymized audit entry per 152-FZ (no PII).
 	s.logger.Info("account erased per 152-FZ", "account_id", accountID)
+	s.recordAudit(r.Context(), sess, "customer_erased", &accountID, nil)
 
 	if isHTMX(r) {
 		w.Header().Set("HX-Redirect", "/queue?erased=1")
@@ -1069,6 +1142,29 @@ func (s *Server) renderActionError(
 	msg string,
 	reloadDetail bool,
 ) {
+	if s.cfg.DemoMode && s.sandboxes != nil && sess.Authenticated {
+		db, release, err := s.requestDB(r.Context(), sess)
+		if err == nil {
+			defer release()
+			s.renderActionErrorDB(w, r, db, sess, status, source, accountID, minLossRub, msg, reloadDetail)
+			return
+		}
+	}
+	s.renderActionErrorDB(w, r, s.db, sess, status, source, accountID, minLossRub, msg, reloadDetail)
+}
+
+func (s *Server) renderActionErrorDB(
+	w http.ResponseWriter,
+	r *http.Request,
+	db *sql.DB,
+	sess Session,
+	status int,
+	source string,
+	accountID int64,
+	minLossRub int64,
+	msg string,
+	reloadDetail bool,
+) {
 	hxTarget := strings.TrimSpace(r.Header.Get("HX-Target"))
 	if (source == "queue" || strings.HasPrefix(hxTarget, "queue-row-")) && isHTMX(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1077,19 +1173,20 @@ func (s *Server) renderActionError(
 		return
 	}
 
-	if reloadDetail {
-		detail, err := s.cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
+	if reloadDetail && db != nil {
+		cohortSvc := s.cohortForDB(db)
+		detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err == nil {
 			sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 			returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
 			if detail.CanAct && sortParam != "" {
-				if nextID, nextErr := s.cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+				if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
 					detail.NextAccountID = nextID
 				}
 			}
 			drafts := buildCustomerDraftVariants(detail)
 			data := customerPageData{
-				basePageData: s.baseDataWithSidebar(r.Context(), sess, "Карточка клиента", "queue"),
+				basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 				Detail:       detail,
 				MinLossRub:   minLossRub,
 				Sort:         sortParam,

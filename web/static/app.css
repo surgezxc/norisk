@@ -466,6 +466,16 @@ textarea {
   min-width: 0;
 }
 
+.sidebar-badge-slot {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.sidebar-badge-slot:empty {
+  display: none;
+}
+
 .ant-menu-badge {
   flex: 0 0 auto;
   min-width: 22px;
@@ -1299,6 +1309,7 @@ textarea:user-invalid {
 
 .inline-form input[type='text'],
 .inline-form input[type='search'],
+.inline-form input[type='password'],
 .inline-form input[type='number'],
 .inline-form input[type='date'],
 .inline-form select,
@@ -5119,6 +5130,54 @@ td.num {
   gap: 2px;
 }
 
+/* Admin RBAC & Audit pages */
+.admin-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ant-space-2);
+  align-items: center;
+}
+
+.admin-user-create-form {
+  align-items: flex-end;
+}
+
+.admin-row-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--ant-space-2);
+  align-items: center;
+}
+
+.admin-row-actions .btn-sm {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.admin-inline-role-form {
+  display: inline-flex;
+  gap: var(--ant-space-1);
+  align-items: center;
+  flex-wrap: nowrap;
+}
+
+.admin-inline-role-form select {
+  width: auto;
+  min-width: 156px;
+  min-height: var(--ant-control-height-sm);
+  height: var(--ant-control-height-sm);
+  padding: 2px 28px 2px 8px;
+  font-size: var(--ant-font-size-sm);
+  line-height: 20px;
+}
+
+.admin-audit-details {
+  min-width: 240px;
+  max-width: 380px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* ==========================================================================
    16. Responsive Breakpoints (Single Consolidated Cascade)
    ========================================================================== */
@@ -5305,22 +5364,26 @@ td.num {
 
   .ant-menu {
     flex-direction: row;
-    align-items: center;
+    flex-wrap: wrap;
+    align-items: stretch;
     padding: 0;
     gap: var(--ant-space-1);
     width: 100%;
   }
 
   .ant-menu a {
-    flex: 1 1 0;
+    flex: 1 1 auto;
+    min-width: 0;
     justify-content: center;
     min-height: 40px;
-    padding: 6px var(--ant-space-2);
+    padding: 6px var(--ant-space-3);
     gap: 6px;
+    white-space: nowrap;
   }
 
   .ant-menu-label {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    min-width: 0;
   }
 
   .customer-grid {
@@ -5465,9 +5528,51 @@ td.num {
     max-width: 130px;
   }
 
+  .ant-sider {
+    padding: 6px var(--ant-space-3);
+  }
+
+  .ant-menu {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--ant-space-1);
+    width: 100%;
+  }
+
+  .ant-menu:has(> a:nth-child(3):last-child) {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+  }
+
+  .ant-menu:has(> a:nth-child(3):last-child) > a {
+    flex: 1 1 auto;
+    width: auto;
+    white-space: nowrap;
+  }
+
   .ant-menu a {
+    flex: initial;
+    width: 100%;
+    min-width: 0;
     font-size: var(--ant-font-size-sm);
+    line-height: 16px;
     min-height: 44px;
+    padding: 6px var(--ant-space-2);
+    gap: 6px;
+    white-space: normal;
+    border: 1px solid transparent;
+  }
+
+  .ant-menu a.active,
+  .ant-menu a[aria-current='page'] {
+    border-color: var(--ant-color-border-secondary);
+  }
+
+  .ant-menu-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-wrap: break-word;
   }
 
   .ant-menu-badge {
@@ -6175,6 +6280,57 @@ td.num {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     padding: 10px 12px;
+  }
+
+  /* Admin RBAC & Audit mobile adaptations */
+  .admin-subnav {
+    width: 100%;
+  }
+
+  .admin-subnav .btn {
+    flex: 1 1 0;
+    min-height: 40px;
+    height: 40px;
+    padding: 0 var(--ant-space-3);
+  }
+
+  .admin-user-create-form {
+    align-items: stretch;
+  }
+
+  .admin-user-create-form input[type='text'],
+  .admin-user-create-form input[type='password'],
+  .admin-user-create-form select {
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .admin-inline-role-form select,
+  .admin-row-actions .btn-sm {
+    min-height: 36px;
+    height: 36px;
+  }
+
+  .admin-audit-details {
+    min-width: 220px;
+    max-width: 280px;
+  }
+}
+
+@media (max-width: 359px) {
+  .ant-menu:has(> a:nth-child(3):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ant-menu:has(> a:nth-child(3):last-child) > a {
+    flex: initial;
+    width: 100%;
+    white-space: normal;
+  }
+
+  .ant-menu:has(> a:nth-child(3):last-child) > a:last-child {
+    grid-column: 1 / -1;
   }
 }
 

@@ -1,0 +1,118 @@
+{{define "content"}}
+<div class="ant-page-header">
+  <div class="ant-page-header-row">
+    <div class="ant-page-header-main">
+      <h1>Доступ и аудит</h1>
+      <p class="page-subtitle">Управление учётными записями операторов, ролями доступа и отзывом сессий.</p>
+    </div>
+    <nav class="admin-subnav" aria-label="Подразделы администрирования">
+      <a class="btn btn-sm btn-primary" href="/admin/users" aria-current="page" data-testid="admin-tab-users">Пользователи</a>
+      <a class="btn btn-sm" href="/admin/audit" data-testid="admin-tab-audit">Журнал аудита</a>
+    </nav>
+  </div>
+</div>
+
+<div class="ant-page-body">
+  {{if .FlashMessage}}
+  <div class="alert-success" role="status" data-testid="admin-flash">{{.FlashMessage}}</div>
+  {{end}}
+  {{if .ErrorMessage}}
+  <div class="alert-error" role="alert" data-testid="admin-error">{{.ErrorMessage}}</div>
+  {{end}}
+
+  <section class="card card-compact">
+    <div class="card-head-plain">
+      <h2>Создать пользователя</h2>
+    </div>
+    <form method="post" action="/admin/users" class="inline-form admin-user-create-form" data-testid="admin-create-user-form">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="field field-inline-sm">
+        <label for="new-username">Логин</label>
+        <input id="new-username" name="username" type="text" maxlength="64" value="{{.UsernameIn}}" required placeholder="operator1">
+      </div>
+      <div class="field field-inline-sm">
+        <label for="new-display-name">Имя оператора</label>
+        <input id="new-display-name" name="display_name" type="text" maxlength="64" value="{{.DisplayIn}}" placeholder="Ирина Волкова">
+      </div>
+      <div class="field field-inline-sm">
+        <label for="new-role">Роль</label>
+        <select id="new-role" name="role">
+          <option value="operator"{{if eq .RoleIn "operator"}} selected{{end}}>Оператор</option>
+          <option value="senior_operator"{{if eq .RoleIn "senior_operator"}} selected{{end}}>Старший оператор</option>
+          <option value="owner"{{if eq .RoleIn "owner"}} selected{{end}}>Владелец</option>
+        </select>
+      </div>
+      <div class="field field-inline-md">
+        <label for="new-password">Пароль (от 10 символов)</label>
+        <input id="new-password" name="password" type="password" minlength="10" required autocomplete="new-password">
+      </div>
+      <button type="submit" class="btn btn-primary" data-testid="admin-create-user-submit">Создать</button>
+    </form>
+  </section>
+
+  <section class="card card-table">
+    <div class="card-head">
+      <h2>Список пользователей</h2>
+      {{if .Users}}<span class="card-head-meta">Всего: {{len .Users}}</span>{{end}}
+    </div>
+    {{if .Users}}
+    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
+    <div class="table-wrapper" tabindex="0" role="region" aria-label="Пользователи системы">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Логин</th>
+            <th scope="col">Имя</th>
+            <th scope="col">Роль</th>
+            <th scope="col">Статус</th>
+            <th scope="col" class="num">Версия сессии</th>
+            <th scope="col">Управление</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Users}}
+          <tr data-testid="admin-user-row-{{.ID}}">
+            <td class="mono">#{{.ID}}</td>
+            <td class="mono">{{.Username}}</td>
+            <td>{{.DisplayName}}</td>
+            <td>{{roleLabelRU .Role}}</td>
+            <td>
+              {{if .IsActive}}
+              <span class="ant-status-dot ant-status-dot-success">Активен</span>
+              {{else}}
+              <span class="ant-status-dot ant-status-dot-default">Отключён</span>
+              {{end}}
+            </td>
+            <td class="num tabular">{{.SessionVersion}}</td>
+            <td>
+              <div class="admin-row-actions">
+                <form method="post" action="/admin/users/{{.ID}}/role" class="admin-inline-role-form">
+                  <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                  <select name="role" aria-label="Роль пользователя {{.Username}}">
+                    <option value="operator"{{if eq .Role "operator"}} selected{{end}}>Оператор</option>
+                    <option value="senior_operator"{{if eq .Role "senior_operator"}} selected{{end}}>Старший оператор</option>
+                    <option value="owner"{{if eq .Role "owner"}} selected{{end}}>Владелец</option>
+                  </select>
+                  <button type="submit" class="btn btn-sm">Сменить роль</button>
+                </form>
+                <form method="post" action="/admin/users/{{.ID}}/toggle">
+                  <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+                  <button type="submit" class="btn btn-sm">{{if .IsActive}}Отключить{{else}}Включить{{end}}</button>
+                </form>
+              </div>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state">
+      <div class="empty-state-title">Пользователи в БД ещё не созданы</div>
+      <p class="empty-state-desc">Сейчас используется только вход по паролю экземпляра. Создайте учётные записи операторов выше или через CLI <code>norisk users add</code>.</p>
+    </div>
+    {{end}}
+  </section>
+</div>
+{{end}}

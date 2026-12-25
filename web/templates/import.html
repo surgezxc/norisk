@@ -176,12 +176,14 @@ WHERE i.status IN (2, 3, 4);</code></pre>
 {{define "import_mode_block"}}
 <div id="import-mode-block" class="field import-mode-block" data-testid="import-queue-mode"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   <span class="field-label">Распределение очереди</span>
-  {{if .HasActiveAssignments}}
+  {{if or .HasActiveAssignments (not .CanChangeControlPercent)}}
   <div class="import-mode-locked" data-testid="import-mode-locked">
     <strong class="import-mode-locked-value">
       {{if eq .ActiveControlPercent 0}}Все в работу (без контроля){{else}}С контрольной группой ({{sub 100 .ActiveControlPercent}}/{{.ActiveControlPercent}}){{end}}
     </strong>
-    <span class="text-sm muted">Активное окно уже открыто — уже назначенные клиенты остаются в своих группах до конца окна.</span>
+    <span class="text-sm muted">
+      {{if .HasActiveAssignments}}Активное окно уже открыто — уже назначенные клиенты остаются в своих группах до конца окна.{{else}}Изменение размера контрольной группы доступно только владельцу.{{end}}
+    </span>
   </div>
   {{else}}
   <div class="ant-segmented ant-segmented-radio" role="radiogroup" aria-label="Распределение очереди">

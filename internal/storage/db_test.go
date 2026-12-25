@@ -55,13 +55,13 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("PRAGMA secure_delete = %d, want 1", secureDelete)
 	}
 
-	// Verify user_version=3 per docs/schema.sql.
+	// Verify user_version=4 per docs/schema.sql.
 	var userVersion int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 3 {
-		t.Fatalf("PRAGMA user_version = %d, want 3", userVersion)
+	if userVersion != 4 {
+		t.Fatalf("PRAGMA user_version = %d, want 4", userVersion)
 	}
 
 	// Verify all domain/meta tables + schema_migrations exist.
@@ -73,6 +73,8 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		"action_logs",
 		"service_events",
 		"app_meta",
+		"users",
+		"audit_log",
 		"erased_external_ids",
 		"account_cohorts",
 		"schema_migrations",
@@ -130,11 +132,11 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("second Migrate() call failed: %v", err)
 	}
 	var migCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 3").Scan(&migCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 4").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migCount != 1 {
-		t.Fatalf("schema_migrations count for version 3 = %d, want 1", migCount)
+		t.Fatalf("schema_migrations count for version 4 = %d, want 1", migCount)
 	}
 
 	// Close and re-open existing file DB to confirm persistence and idempotency.
@@ -518,8 +520,8 @@ func TestMigrateV1ToV2PreservesDataAndBackfillsStickyCohorts(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 3 {
-		t.Fatalf("user_version = %d, want 3", userVersion)
+	if userVersion != 4 {
+		t.Fatalf("user_version = %d, want 4", userVersion)
 	}
 
 	// Verify v3 columns & indexes were created during v1 -> v2 -> v3 upgrade.
@@ -700,8 +702,8 @@ func TestMigrateV2ToV3IdempotentWithPreexistingColumns(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	var uv int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 3 {
-		t.Fatalf("user_version = %d (err=%v), want 3", uv, err)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 4 {
+		t.Fatalf("user_version = %d (err=%v), want 4", uv, err)
 	}
 	// Repeat Migrate idempotently.
 	if err := Migrate(ctx, db); err != nil {

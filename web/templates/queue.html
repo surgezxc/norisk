@@ -219,6 +219,7 @@
         <div class="queue-shown-count text-tertiary text-sm tabular">
           Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
         </div>
+        {{if .CanExportCSV}}
         <a class="btn btn-sm" href="{{.ExportCSVURL}}" data-testid="queue-export-csv">
           <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 3.5v9"/>
@@ -227,6 +228,7 @@
           </svg>
           <span>Экспорт CSV</span>
         </a>
+        {{end}}
         {{end}}
       </div>
     </div>

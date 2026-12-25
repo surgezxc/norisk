@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"norisk/internal/domain"
+	"norisk/internal/storage"
 )
 
 type sessionContextKey struct{}
@@ -82,8 +83,103 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
+		if !s.cfg.DemoMode && sess.UserID > 0 && s.db != nil {
+			user, err := storage.GetUserByID(r.Context(), s.db, sess.UserID)
+			if err != nil {
+				if errors.Is(err, storage.ErrUserNotFound) {
+					s.sessions.Delete(sess.ID)
+					s.clearSessionCookie(w, r)
+					if isUnauthenticatedAPIOrMutating(r) {
+						http.Error(w, "Unauthorized", http.StatusUnauthorized)
+						return
+					}
+					http.Redirect(w, r, "/login", http.StatusSeeOther)
+					return
+				}
+				s.logger.Error("verify active user session failed", "user_id", sess.UserID, "err", err)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if !user.IsActive || user.SessionVersion != sess.SessionVersion {
+				s.sessions.Delete(sess.ID)
+				s.clearSessionCookie(w, r)
+				if isUnauthenticatedAPIOrMutating(r) {
+					http.Error(w, "Unauthorized", http.StatusUnauthorized)
+					return
+				}
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(withSessionContext(r.Context(), sess)))
 	})
+}
+
+// requireRoles enforces server-side RBAC role authorization and logs role_denied to audit_log.
+func (s *Server) requireRoles(allowedRoles ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sess, ok := SessionFromContext(r.Context())
+			if !ok || !sess.Authenticated {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+			if s.cfg.DemoMode {
+				next.ServeHTTP(w, r)
+				return
+			}
+			role := effectiveSessionRole(sess)
+			if slices.Contains(allowedRoles, role) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			s.denyRole(w, r, sess, strings.Join(allowedRoles, ","))
+		})
+	}
+}
+
+// requireAdminOwner restricts /admin/* strictly to authenticated non-demo owners.
+func (s *Server) requireAdminOwner(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := SessionFromContext(r.Context())
+		if !ok || !sess.Authenticated {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		if s.cfg.DemoMode {
+			s.renderForbidden(w, r, "Раздел администрирования недоступен в демо-режиме.")
+			return
+		}
+		if effectiveSessionRole(sess) != storage.RoleOwner {
+			s.denyRole(w, r, sess, storage.RoleOwner)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func effectiveSessionRole(sess Session) string {
+	if sess.Role == "" {
+		return storage.RoleOwner
+	}
+	return sess.Role
+}
+
+func (s *Server) denyRole(w http.ResponseWriter, r *http.Request, sess Session, required string) {
+	s.recordAudit(r.Context(), sess, "role_denied", nil, map[string]any{
+		"path":     r.URL.Path,
+		"method":   r.Method,
+		"required": required,
+	})
+	s.renderForbidden(w, r, "Недостаточно прав для выполнения этого действия.")
+}
+
+func (s *Server) renderForbidden(w http.ResponseWriter, r *http.Request, msg string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead || isHTMX(r) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	s.renderErrorPage(w, r, http.StatusForbidden, "Доступ запрещён", msg)
 }
 
 // requireCSRF enforces Origin/Referer, per-route body limits/media-type guards,
@@ -182,6 +278,22 @@ func (s *Server) requireCSRF(next http.Handler) http.Handler {
 // protected chains requireAuth followed by requireCSRF.
 func (s *Server) protected(h http.Handler) http.Handler {
 	return s.requireAuth(s.requireCSRF(h))
+}
+
+// protectedWithRoles checks auth, Origin/Referer, and RBAC roles BEFORE requireCSRF
+// so unauthorized roles on multipart routes (e.g. POST /import) are rejected before reading body or acquiring importSem.
+func (s *Server) protectedWithRoles(h http.Handler, allowedRoles ...string) http.Handler {
+	return s.requireAuth(s.requireOriginCheck(s.requireRoles(allowedRoles...)(s.requireCSRF(h))))
+}
+
+func (s *Server) requireOriginCheck(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isSafeMethod(r.Method) && !s.validateOriginOrReferer(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) sessionFromRequest(r *http.Request) (Session, bool) {

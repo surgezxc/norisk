@@ -8,10 +8,12 @@ import (
 	"database/sql/driver"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +23,9 @@ import (
 )
 
 const (
-	currentSchemaVersion     = 3
+	currentSchemaVersion     = 4
 	MetaKeyPIIHashSalt       = "pii_hash_salt"
+	MetaKeyPIIHashExtraSalts = "pii_hash_extra_salts"
 	MetaKeySplitSalt         = "split_salt"
 	SettingKeyControlPercent = "control_percent"
 	piiSaltByteLen           = 32
@@ -119,6 +122,74 @@ func OpenInMemory(ctx context.Context) (*sql.DB, error) {
 	return Open(ctx, ":memory:")
 }
 
+// OpenSandbox opens a cloned per-session demo sandbox SQLite database with WAL mode,
+// secure_delete=ON, immediate tx lock, and bounded memory pragmas (cache_size=-512, mmap_size=0).
+func OpenSandbox(ctx context.Context, dbPath string) (*sql.DB, error) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" || isMemoryDSN(trimmed) {
+		return nil, errors.New("sandbox database path must be a file path")
+	}
+
+	registerSQLiteCollations()
+
+	dsn := buildDSN(trimmed, false) + "&_pragma=cache_size(-512)&_pragma=mmap_size(0)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sandbox sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sandbox sqlite: %w", err)
+	}
+	if err := applyPragmas(ctx, db, false); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, "PRAGMA cache_size = -512; PRAGMA mmap_size = 0;"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("set sandbox memory pragmas: %w", err)
+	}
+	return db, nil
+}
+
+// OpenReadOnly opens a SQLite database file in strict read-only mode with bounded memory pragmas.
+func OpenReadOnly(ctx context.Context, dbPath string) (*sql.DB, error) {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" || isMemoryDSN(trimmed) {
+		return nil, errors.New("read-only database path must be a file path")
+	}
+
+	registerSQLiteCollations()
+
+	sep := "?"
+	if strings.Contains(trimmed, "?") {
+		sep = "&"
+	}
+	dsn := trimmed + sep + strings.Join([]string{
+		"mode=ro",
+		"_pragma=query_only(1)",
+		"_pragma=foreign_keys(1)",
+		"_pragma=busy_timeout(5000)",
+		"_pragma=cache_size(-512)",
+		"_pragma=mmap_size(0)",
+	}, "&")
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping read-only sqlite: %w", err)
+	}
+	return db, nil
+}
+
 // BeginImmediate starts a write transaction using SQLite BEGIN IMMEDIATE
 // (enabled via _txlock=immediate on connections opened by Open).
 func BeginImmediate(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
@@ -154,6 +225,77 @@ func GetPIIHashSaltTx(ctx context.Context, tx *sql.Tx) (string, error) {
 		return "", fmt.Errorf("reload %s: %w", MetaKeyPIIHashSalt, err)
 	}
 	return salt, nil
+}
+
+// GetPIIHashExtraSaltsTx returns any historical PII hash salts preserved across 152-FZ backup/restore.
+func GetPIIHashExtraSaltsTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM app_meta WHERE key = ?`, MetaKeyPIIHashExtraSalts).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("query %s: %w", MetaKeyPIIHashExtraSalts, err)
+	}
+	return ParseExtraSaltsJSON(raw)
+}
+
+// ParseExtraSaltsJSON decodes a JSON array of non-empty deduplicated salts.
+func ParseExtraSaltsJSON(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", MetaKeyPIIHashExtraSalts, err)
+	}
+	seen := make(map[string]struct{}, len(list))
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// SavePIIHashExtraSaltsTx stores deduplicated extra salts (excluding primarySalt) in app_meta.
+func SavePIIHashExtraSaltsTx(ctx context.Context, tx *sql.Tx, primarySalt string, extraSalts []string) error {
+	seen := make(map[string]struct{}, len(extraSalts))
+	filtered := make([]string, 0, len(extraSalts))
+	for _, s := range extraSalts {
+		if s == "" || s == primarySalt {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			filtered = append(filtered, s)
+		}
+	}
+	sort.Strings(filtered)
+	if len(filtered) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM app_meta WHERE key = ?`, MetaKeyPIIHashExtraSalts); err != nil {
+			return fmt.Errorf("clear %s: %w", MetaKeyPIIHashExtraSalts, err)
+		}
+		return nil
+	}
+	raw, err := json.Marshal(filtered)
+	if err != nil {
+		return fmt.Errorf("marshal %s: %w", MetaKeyPIIHashExtraSalts, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR REPLACE INTO app_meta (key, value)
+		VALUES (?, ?)
+	`, MetaKeyPIIHashExtraSalts, string(raw)); err != nil {
+		return fmt.Errorf("save %s: %w", MetaKeyPIIHashExtraSalts, err)
+	}
+	return nil
 }
 
 // Migrate applies the embedded schema idempotently using schema_migrations and PRAGMA user_version.
@@ -241,6 +383,11 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		if maxVersion < 3 {
 			if err := migrateV2ToV3Tx(ctx, tx, now); err != nil {
 				return fmt.Errorf("migrate v2 to v3: %w", err)
+			}
+		}
+		if maxVersion < 4 {
+			if err := migrateV3ToV4Tx(ctx, tx, now); err != nil {
+				return fmt.Errorf("migrate v3 to v4: %w", err)
 			}
 		}
 	}
@@ -387,6 +534,62 @@ func migrateV2ToV3Tx(ctx context.Context, tx *sql.Tx, now string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 3;`); err != nil {
 		return fmt.Errorf("set user_version=3: %w", err)
+	}
+	return nil
+}
+
+// migrateV3ToV4Tx upgrades an existing v3 SQLite database idempotently to schema v4 (users + append-only audit_log).
+func migrateV3ToV4Tx(ctx context.Context, tx *sql.Tx, now string) error {
+	if _, err := tx.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS users (
+			id              INTEGER PRIMARY KEY AUTOINCREMENT,
+			username        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+			display_name    TEXT    NOT NULL,
+			role            TEXT    NOT NULL CHECK (role IN ('owner', 'senior_operator', 'operator')),
+			password_hash   TEXT    NOT NULL,
+			session_version INTEGER NOT NULL DEFAULT 1,
+			is_active       INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+			created_at      TEXT    NOT NULL,
+			updated_at      TEXT    NOT NULL
+		);
+
+		CREATE TABLE IF NOT EXISTS audit_log (
+			id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			actor_user_id INTEGER REFERENCES users(id),
+			actor_name    TEXT    NOT NULL,
+			actor_role    TEXT    NOT NULL DEFAULT '',
+			event_type    TEXT    NOT NULL,
+			account_id    INTEGER,
+			details_json  TEXT    NOT NULL DEFAULT '{}',
+			created_at    TEXT    NOT NULL
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
+			ON audit_log (created_at DESC, id DESC);
+
+		CREATE INDEX IF NOT EXISTS idx_audit_log_event_type
+			ON audit_log (event_type, created_at DESC);
+
+		CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_update
+			BEFORE UPDATE ON audit_log
+		BEGIN
+			SELECT RAISE(ABORT, 'audit_log is append-only');
+		END;
+
+		CREATE TRIGGER IF NOT EXISTS trg_audit_log_no_delete
+			BEFORE DELETE ON audit_log
+		BEGIN
+			SELECT RAISE(ABORT, 'audit_log is append-only');
+		END;
+	`); err != nil {
+		return fmt.Errorf("create v4 auth & audit tables: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?)`, now); err != nil {
+		return fmt.Errorf("record schema migration v4: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 4;`); err != nil {
+		return fmt.Errorf("set user_version=4: %w", err)
 	}
 	return nil
 }

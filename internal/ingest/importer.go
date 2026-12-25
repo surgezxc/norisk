@@ -54,6 +54,15 @@ type ConfirmRequest struct {
 	SessionID    string
 }
 
+// ImportSnapshotRequest describes a pre-parsed snapshot import (e.g. from BILLmanager connector).
+type ImportSnapshotRequest struct {
+	Source         string
+	AsOf           time.Time
+	SessionID      string
+	ConfirmDrop    bool
+	ControlPercent *int
+}
+
 // ImportResult summarizes the outcome of a snapshot import run.
 type ImportResult struct {
 	RunID              int64
@@ -189,6 +198,31 @@ func (imp *Importer) ConfirmPending(ctx context.Context, req ConfirmRequest) (Im
 	return imp.importSnapshot(ctx, entry.Snapshot, entry.Source, entry.AsOf, req.SessionID, true, &baseRunID, cloneIntPtr(entry.ControlPercent))
 }
 
+// ImportSnapshot atomically ingests a pre-parsed snapshot using the full diff/scoring/guardrail pipeline.
+func (imp *Importer) ImportSnapshot(ctx context.Context, snap *domain.ParsedSnapshot, req ImportSnapshotRequest) (*ImportResult, error) {
+	if snap == nil {
+		return nil, errors.New("snapshot must not be nil")
+	}
+	source := req.Source
+	if source == "" {
+		source = domain.RunSourceCSV
+	}
+	asOf := req.AsOf
+	if asOf.IsZero() {
+		asOf = imp.now().UTC()
+	} else {
+		asOf = asOf.UTC()
+	}
+	if req.ControlPercent != nil && (*req.ControlPercent < 0 || *req.ControlPercent > 50) {
+		return nil, fmt.Errorf("invalid control_percent %d: must be between 0 and 50", *req.ControlPercent)
+	}
+	res, err := imp.importSnapshot(ctx, snap, source, asOf, req.SessionID, req.ConfirmDrop, nil, cloneIntPtr(req.ControlPercent))
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 type existingServiceRow struct {
 	ID          int64
 	AccountID   int64
@@ -275,6 +309,19 @@ func (imp *Importer) importSnapshot(
 	if err != nil {
 		return ImportResult{}, err
 	}
+	extraSalts, err := storage.GetPIIHashExtraSaltsTx(ctx, tx)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	salts := make([]string, 0, 1+len(extraSalts))
+	if salt != "" {
+		salts = append(salts, salt)
+	}
+	for _, es := range extraSalts {
+		if es != "" && es != salt {
+			salts = append(salts, es)
+		}
+	}
 	erasedHashes, err := loadErasedExternalIDHashesTx(ctx, tx)
 	if err != nil {
 		return ImportResult{}, err
@@ -283,7 +330,14 @@ func (imp *Importer) importSnapshot(
 	filteredServicesByID := make(map[string]domain.ParsedService, len(snap.ServicesByID))
 	for _, acc := range snap.Accounts {
 		if len(erasedHashes) > 0 {
-			if _, erased := erasedHashes[storage.HashExternalID(salt, acc.ExternalID)]; erased {
+			erased := false
+			for _, s := range salts {
+				if _, ok := erasedHashes[storage.HashExternalID(s, acc.ExternalID)]; ok {
+					erased = true
+					break
+				}
+			}
+			if erased {
 				continue
 			}
 		}

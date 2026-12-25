@@ -5,12 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"norisk/internal/anonymize"
 	"norisk/internal/backtest"
+	"norisk/internal/billmanager"
+	"norisk/internal/cohort"
+	"norisk/internal/ingest"
+	"norisk/internal/notify"
 	"norisk/internal/storage"
 )
 
@@ -519,4 +529,383 @@ func floatPtrEqual(a, b *float64) bool {
 	}
 	return *a == *b
 }
+
+func TestRunAnonymizeNewFlagsAndWarnings(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "in.csv")
+	outPath := filepath.Join(dir, "out.csv")
+
+	var sb strings.Builder
+	sb.WriteString("account_id,service_id,price,payment_term,status,expires_at\n")
+	for i := 1; i <= 6; i++ {
+		sb.WriteString(fmt.Sprintf("a%d,s%d,%d.00,month,active,2026-12-10\n", i, i, 990+i*10))
+	}
+	if err := os.WriteFile(inPath, []byte(sb.String()), 0o600); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	t.Setenv(anonymize.EnvAnonymizeSalt, strings.Repeat("0123456789abcdef", 4))
+	var stdout, stderr bytes.Buffer
+	err := runAnonymize([]string{
+		"--in", inPath,
+		"--out", outPath,
+		"--date-mode", "month",
+		"--quantize-step", "100",
+		"--k-min", "5",
+		"--strict-k",
+	}, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runAnonymize new flags failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "k_min=5") || !strings.Contains(stdout.String(), "k_violations=") {
+		t.Fatalf("expected k_min stats in stdout, got: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning:") || !strings.Contains(stderr.String(), "50") {
+		t.Fatalf("expected <50 accounts warning in stderr, got: %s", stderr.String())
+	}
+}
+
+func TestRunBackupAndRestoreCLI(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "prod.db")
+	keyPath := filepath.Join(dir, "backup.key")
+	backupPath := filepath.Join(dir, "prod-2026-12-01.nrbk")
+	tombPath := filepath.Join(dir, "prod.tombstones.enc")
+
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	imp := ingest.NewImporter(db, ingest.Options{}, nil)
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader("account_id,service_id,display_name,price,status,expires_at\nc1,s1,Иван,100.00,active,2026-12-10\n"),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		_ = db.Close()
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	_ = db.Close()
+
+	var stdout, stderr bytes.Buffer
+	if err := runBackup(ctx, []string{
+		"--db", dbPath,
+		"--out", backupPath,
+		"--key-file", keyPath,
+		"--init-key",
+		"--tombstones-out", tombPath,
+		"--retention-days", "7",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("runBackup failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "integrity_ok=true") || !strings.Contains(stdout.String(), "key_initialized=true") {
+		t.Fatalf("unexpected backup stdout: %s", stdout.String())
+	}
+
+	// Erase customer after backup, then restore with --force.
+	db, err = storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	if err := cohort.NewService(db).EraseAccount(ctx, 1); err != nil {
+		_ = db.Close()
+		t.Fatalf("EraseAccount: %v", err)
+	}
+	_ = db.Close()
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := runRestore(ctx, []string{
+		"--in", backupPath,
+		"--db", dbPath,
+		"--key-file", keyPath,
+		"--tombstones", tombPath,
+		"--force",
+	}, &stdout, &stderr); err != nil {
+		t.Fatalf("runRestore failed: %v (stderr=%s)", err, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "integrity_ok=true") || !strings.Contains(stdout.String(), "replayed_erased=1") {
+		t.Fatalf("unexpected restore stdout: %s", stdout.String())
+	}
+
+	// Help checks.
+	for _, fn := range []func(context.Context, []string, io.Writer, io.Writer) error{runBackup, runRestore} {
+		stdout.Reset()
+		stderr.Reset()
+		if err := fn(ctx, []string{"--help"}, &stdout, &stderr); err != nil {
+			t.Fatalf("--help failed: %v", err)
+		}
+	}
+}
+
+func TestRunSyncBillmanagerCLI(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "sync.db")
+
+	const secretTok = "cli_secret_bm_token_999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Form.Get("func") == "account" {
+			_, _ = io.WriteString(w, `{"doc":{"elem":[{"id":"acc1","name":"Иван Иванов","balance":"-100.00"}]}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"doc":{"elem":[{"id":"svc1","account":"acc1","pricelist":"VPS","status":"active","cost":"1000.00","period":"month","expiredate":"2026-12-03","autoprolong":"0"}]}}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("NORISK_BILLMANAGER_URL", srv.URL)
+	t.Setenv("NORISK_BILLMANAGER_TOKEN", secretTok)
+	t.Setenv("NORISK_DEMO_MODE", "false")
+
+	// Dry-run.
+	var stdout, stderr bytes.Buffer
+	if err := runSyncBillmanagerWithClient(ctx, []string{
+		"--db", dbPath,
+		"--as-of", "2026-12-01",
+		"--dry-run",
+	}, &stdout, &stderr, srv.Client()); err != nil {
+		t.Fatalf("dry-run sync failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "status=dry_run") || !strings.Contains(stdout.String(), "accounts=1") {
+		t.Fatalf("unexpected dry-run output: %s", stdout.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), secretTok) || strings.Contains(stdout.String()+stderr.String(), "Иван") {
+		t.Fatal("sync-billmanager dry-run leaked token or PII")
+	}
+
+	// Real sync.
+	stdout.Reset()
+	stderr.Reset()
+	if err := runSyncBillmanagerWithClient(ctx, []string{
+		"--db", dbPath,
+		"--as-of", "2026-12-01",
+		"--control-percent", "30",
+		"--min-loss-rub", "500",
+	}, &stdout, &stderr, srv.Client()); err != nil {
+		t.Fatalf("real sync failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "status=completed") || !strings.Contains(stdout.String(), "limited_data=false") {
+		t.Fatalf("unexpected sync output: %s", stdout.String())
+	}
+
+	// Demo mode rejection.
+	t.Setenv("NORISK_DEMO_MODE", "true")
+	if err := runSyncBillmanagerWithClient(ctx, []string{"--db", dbPath}, &stdout, &stderr, srv.Client()); !errors.Is(err, billmanager.ErrSyncDisabledInDemo) {
+		t.Fatalf("expected ErrSyncDisabledInDemo, got: %v", err)
+	}
+
+	// Regression: omitting --control-percent preserves existing DB control_percent=0 (does not reset to 30%),
+	// and env defaults NORISK_MIN_LOSS_RUB / NORISK_VIP_LOSS_RUB / NORISK_SCORING_PRESET are respected.
+	t.Setenv("NORISK_DEMO_MODE", "false")
+	t.Setenv("NORISK_MIN_LOSS_RUB", "0")
+	t.Setenv("NORISK_VIP_LOSS_RUB", "500")
+	t.Setenv("NORISK_SCORING_PRESET", "money")
+	dbZeroPath := filepath.Join(dir, "sync_zero.db")
+	dbZero, err := storage.Open(ctx, dbZeroPath)
+	if err != nil {
+		t.Fatalf("open sync_zero.db: %v", err)
+	}
+	if err := storage.SetControlPercent(ctx, dbZero, 0); err != nil {
+		_ = dbZero.Close()
+		t.Fatalf("SetControlPercent(0): %v", err)
+	}
+	_ = dbZero.Close()
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := runSyncBillmanagerWithClient(ctx, []string{
+		"--db", dbZeroPath,
+		"--as-of", "2026-12-01",
+	}, &stdout, &stderr, srv.Client()); err != nil {
+		t.Fatalf("sync without --control-percent failed: %v", err)
+	}
+	dbZero, err = storage.Open(ctx, dbZeroPath)
+	if err != nil {
+		t.Fatalf("reopen sync_zero.db: %v", err)
+	}
+	defer func() { _ = dbZero.Close() }()
+	gotPct, err := storage.GetControlPercent(ctx, dbZero, 30)
+	if err != nil || gotPct != 0 {
+		t.Fatalf("control_percent after sync without --control-percent = (%d, %v), want 0", gotPct, err)
+	}
+	var cohort string
+	if err := dbZero.QueryRowContext(ctx, `SELECT cohort FROM work_assignments WHERE is_active = 1 LIMIT 1`).Scan(&cohort); err != nil || cohort != "vip_work" {
+		t.Fatalf("expected vip_work from NORISK_VIP_LOSS_RUB=500, got cohort=%q err=%v", cohort, err)
+	}
+}
+
+func TestRunDigestCLI(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "digest.db")
+
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	imp := ingest.NewImporter(db, ingest.Options{ControlPercent: 0}, nil)
+	if _, err := imp.ImportCSV(ctx, ingest.ImportRequest{
+		Reader: strings.NewReader("account_id,service_id,display_name,price,status,expires_at,auto_prolong\na1,s1,Петр Секретный,2000.00,active,2026-12-02,false\n"),
+		AsOf:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		_ = db.Close()
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	_ = db.Close()
+
+	// Dry-run outputs text + JSON without PII or network calls.
+	var stdout, stderr bytes.Buffer
+	if err := runDigestWithClient(ctx, []string{
+		"--db", dbPath,
+		"--top", "5",
+		"--dry-run",
+		"--public-origin", "https://norisk.example.com",
+	}, &stdout, &stderr, nil, ""); err != nil {
+		t.Fatalf("digest --dry-run failed: %v", err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "NoRisk дайджест") || !strings.Contains(out, "https://norisk.example.com/customers/1") {
+		t.Fatalf("unexpected digest dry-run output:\n%s", out)
+	}
+	if strings.Contains(out, "Петр") || strings.Contains(out, "Секретный") {
+		t.Fatalf("digest dry-run leaked PII:\n%s", out)
+	}
+
+	// Real delivery to mock webhook + deduplication.
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer whSrv.Close()
+
+	t.Setenv("NORISK_DEMO_MODE", "false")
+	t.Setenv("NORISK_NOTIFY_WEBHOOK_URL", whSrv.URL)
+	t.Setenv("NORISK_NOTIFY_WEBHOOK_SECRET", "wh_sec")
+
+	stdout.Reset()
+	if err := runDigestWithClient(ctx, []string{"--db", dbPath}, &stdout, &stderr, whSrv.Client(), ""); err != nil {
+		t.Fatalf("digest send failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "sent_webhook=true") || !strings.Contains(stdout.String(), "skipped_duplicate=false") {
+		t.Fatalf("unexpected digest send output: %s", stdout.String())
+	}
+
+	stdout.Reset()
+	if err := runDigestWithClient(ctx, []string{"--db", dbPath}, &stdout, &stderr, whSrv.Client(), ""); err != nil {
+		t.Fatalf("digest dedup failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "skipped_duplicate=true") {
+		t.Fatalf("expected skipped_duplicate=true, got: %s", stdout.String())
+	}
+
+	// Demo mode blocks digest sending.
+	t.Setenv("NORISK_DEMO_MODE", "true")
+	if err := runDigestWithClient(ctx, []string{"--db", dbPath, "--force"}, &stdout, &stderr, whSrv.Client(), ""); !errors.Is(err, notify.ErrDigestDisabledInDemo) {
+		t.Fatalf("expected ErrDigestDisabledInDemo, got: %v", err)
+	}
+
+	// NORISK_NOTIFY_ALLOW_PRIVATE_NET validation and default=false SSRF blocking.
+	t.Setenv("NORISK_DEMO_MODE", "false")
+	t.Setenv("NORISK_NOTIFY_ALLOW_PRIVATE_NET", "not-a-bool")
+	if err := runDigestWithClient(ctx, []string{"--db", dbPath, "--force"}, &stdout, &stderr, nil, ""); err == nil || !strings.Contains(err.Error(), "NORISK_NOTIFY_ALLOW_PRIVATE_NET") {
+		t.Fatalf("expected invalid NORISK_NOTIFY_ALLOW_PRIVATE_NET error, got: %v", err)
+	}
+}
+
+func TestRunUsersCLI(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "users.db")
+
+	const pass1 = "SuperSecretCLI#10"
+	const pass2 = "AnotherSecretCLI#20"
+
+	// Validation checks.
+	var stdout, stderr bytes.Buffer
+	if err := runUsers(ctx, []string{"add", "--db", dbPath, "--username", "alice", "--role", "badrole", "--password", pass1}, &stdout, &stderr); err == nil {
+		t.Fatal("expected error for invalid role")
+	}
+	if err := runUsers(ctx, []string{"add", "--db", dbPath, "--username", "alice", "--role", "operator", "--password", "short"}, &stdout, &stderr); err == nil {
+		t.Fatal("expected error for short password")
+	}
+	if err := runUsers(ctx, []string{"add", "--db", dbPath, "--username", "", "--role", "operator", "--password", pass1}, &stdout, &stderr); err == nil {
+		t.Fatal("expected error for empty username")
+	}
+
+	// Add via --password and --password-env.
+	t.Setenv("TEST_NORISK_PW", pass2)
+	stdout.Reset()
+	stderr.Reset()
+	if err := runUsers(ctx, []string{"add", "--db", dbPath, "--username", "alice", "--display-name", "Алиса", "--role", "operator", "--password", pass1}, &stdout, &stderr); err != nil {
+		t.Fatalf("users add alice: %v (stderr=%s)", err, stderr.String())
+	}
+	if strings.Contains(stdout.String(), pass1) || strings.Contains(stderr.String(), pass1) {
+		t.Fatal("users add leaked password to output")
+	}
+	if err := runUsers(ctx, []string{"add", "--db", dbPath, "--username", "bob", "--role", "owner", "--password-env", "TEST_NORISK_PW"}, &stdout, &stderr); err != nil {
+		t.Fatalf("users add bob: %v", err)
+	}
+	if strings.Contains(stdout.String(), pass2) || strings.Contains(stderr.String(), pass2) {
+		t.Fatal("users add leaked env password to output")
+	}
+
+	// List users (must not leak password hashes).
+	stdout.Reset()
+	if err := runUsers(ctx, []string{"list", "--db", dbPath}, &stdout, &stderr); err != nil {
+		t.Fatalf("users list: %v", err)
+	}
+	listOut := stdout.String()
+	if !strings.Contains(listOut, "username=alice") || !strings.Contains(listOut, "username=bob") || strings.Contains(listOut, "pbkdf2_sha256") {
+		t.Fatalf("unexpected users list output:\n%s", listOut)
+	}
+
+	// set-role, reset-password, disable, enable.
+	if err := runUsers(ctx, []string{"set-role", "--db", dbPath, "--username", "alice", "--role", "senior_operator"}, &stdout, &stderr); err != nil {
+		t.Fatalf("users set-role: %v", err)
+	}
+	if err := runUsers(ctx, []string{"reset-password", "--db", dbPath, "--username", "alice", "--password", pass2}, &stdout, &stderr); err != nil {
+		t.Fatalf("users reset-password: %v", err)
+	}
+	if err := runUsers(ctx, []string{"disable", "--db", dbPath, "--username", "alice"}, &stdout, &stderr); err != nil {
+		t.Fatalf("users disable: %v", err)
+	}
+	if err := runUsers(ctx, []string{"enable", "--db", dbPath, "--username", "alice"}, &stdout, &stderr); err != nil {
+		t.Fatalf("users enable: %v", err)
+	}
+	if strings.Contains(stdout.String(), pass1) || strings.Contains(stdout.String(), pass2) {
+		t.Fatal("users subcommands leaked passwords to stdout")
+	}
+
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	u, err := storage.GetUserByUsername(ctx, db, "alice")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	if u.Role != storage.RoleSeniorOperator || !u.IsActive || u.SessionVersion != 5 || !storage.VerifyPassword(pass2, u.PasswordHash) {
+		t.Fatalf("unexpected user state after CLI mutations: %+v", u)
+	}
+
+	entries, err := storage.ListAuditLog(ctx, db, 20)
+	if err != nil {
+		t.Fatalf("ListAuditLog: %v", err)
+	}
+	if len(entries) != 6 {
+		t.Fatalf("audit_log entries = %d, want 6", len(entries))
+	}
+	for _, e := range entries {
+		if e.ActorName != "cli" || e.ActorRole != storage.RoleOwner {
+			t.Errorf("unexpected cli audit actor: %+v", e)
+		}
+		if strings.Contains(e.DetailsJSON, pass1) || strings.Contains(e.DetailsJSON, pass2) {
+			t.Errorf("audit_log leaked password: %+v", e)
+		}
+	}
+}
+
+
 

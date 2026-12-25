@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -243,7 +244,7 @@ func (d landingPageData) FeedbackView() feedbackResultView {
 
 func (s *Server) handleRootPublicOrIndex(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := s.sessionFromRequest(r); ok && sess.Authenticated {
-		s.handleIndex(w, r)
+		s.requireAuth(http.HandlerFunc(s.handleIndex)).ServeHTTP(w, r)
 		return
 	}
 	s.handleLandingGet(w, r)
@@ -302,7 +303,7 @@ func (s *Server) handleLandingGet(w http.ResponseWriter, r *http.Request) {
 		FeedbackURL:           s.cfg.FeedbackURL,
 		FeedbackSuccess:       r.URL.Query().Get("feedback") == "ok",
 		DefaultControlPercent: s.defaultControlPercent(),
-		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
+		SelectedQueueMode:     queueModeFromControlPercent(s.defaultControlPercent()),
 		Preview:               getDemoLandingPreview(),
 		FAQItems:              landingFAQItems,
 	})
@@ -403,6 +404,7 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 		"Disallow: /report\n" +
 		"Disallow: /login\n" +
 		"Disallow: /logout\n" +
+		"Disallow: /admin/\n" +
 		"Disallow: /demo/\n" +
 		"Disallow: /feedback\n"
 
@@ -513,8 +515,8 @@ func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("- Скоринг и приоритет: оценка 0–100 по 5 факторам риска, сортировка очереди по оценке потерь MRR в рублях и явный статус «без оценки» при нехватке данных.\n")
 	b.WriteString("- Формат данных: единый CSV или раздельный импорт услуг и клиентов из BILLmanager 6 (UTF-8 и Windows-1251, разделитель `,` или `;`), включая 5-колоночный режим «Только сроки и статусы».\n")
 	b.WriteString("- Контроль эффекта: замороженная контрольная группа 70/30 (или режим 100/0 без контроля), отчёт по уникальным клиентам (ITT) и предохранитель при пропаже более 20% активных услуг.\n")
-	b.WriteString("- Безопасность и 152-ФЗ: один бинарник на Go + SQLite WAL, установка on-prem в контур провайдера или на выделенный сервер в РФ, отсутствие внешних сетевых запросов и автоотправки писем, обезличивание ПДн по запросу.\n")
-	b.WriteString("- Проверка до старта: бесплатная проверка формата CSV в браузере и офлайн-бэктест на обезличенной истории (`norisk backtest`), далее 30-дневный пилот по договору.\n\n")
+	b.WriteString("- Безопасность и 152-ФЗ: один бинарник на Go + SQLite WAL, установка в контур провайдера или на выделенный сервер в РФ, отсутствие внешних сетевых запросов и автоотправки писем, обезличивание ПДн по запросу.\n")
+	b.WriteString("- Песочница и проверка до старта: изолированная интерактивная песочница для каждой сессии на синтетических данных, бесплатная проверка формата CSV в браузере и офлайн-бэктест на обезличенной истории (`norisk backtest`), далее 30-дневный пилот по договору.\n\n")
 	b.WriteString("## Для кого\n")
 	b.WriteString("- Малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с помесячной и регулярной подпиской.\n")
 	b.WriteString("- Команды поддержки и удержания, которым нужна приоритизированная очередь потерь в рублях без собственного отдела аналитики.\n\n")
@@ -761,7 +763,11 @@ var (
 )
 
 func (s *Server) demoSnapshotProgress(ctx context.Context) (totalRuns int, completed int, latestAsOf string, err error) {
-	err = s.db.QueryRowContext(ctx, `
+	return s.demoSnapshotProgressDB(ctx, s.db)
+}
+
+func (s *Server) demoSnapshotProgressDB(ctx context.Context, db *sql.DB) (totalRuns int, completed int, latestAsOf string, err error) {
+	err = db.QueryRowContext(ctx, `
 		SELECT
 			COUNT(1),
 			COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0),
@@ -772,14 +778,18 @@ func (s *Server) demoSnapshotProgress(ctx context.Context) (totalRuns int, compl
 }
 
 func (s *Server) ensureDemoSeeded(ctx context.Context, sessionID string) error {
+	return s.ensureDemoSeededDB(ctx, s.db, sessionID)
+}
+
+func (s *Server) ensureDemoSeededDB(ctx context.Context, db *sql.DB, sessionID string) error {
 	s.demoSeedMu.Lock()
 	defer s.demoSeedMu.Unlock()
 
-	if s.db == nil {
+	if db == nil {
 		return errors.New("database is not initialized")
 	}
 
-	totalRuns, completed, _, err := s.demoSnapshotProgress(ctx)
+	totalRuns, completed, _, err := s.demoSnapshotProgressDB(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -787,20 +797,20 @@ func (s *Server) ensureDemoSeeded(ctx context.Context, sessionID string) error {
 		return nil
 	}
 
-	pct := s.activeControlPercent(ctx)
+	pct := s.activeControlPercentDB(ctx, db)
 	if totalRuns > 0 {
-		if err := s.resetDemoTablesWithControlTx(ctx, &pct); err != nil {
+		if err := s.resetDemoTablesWithControlTxDB(ctx, db, &pct); err != nil {
 			return err
 		}
 		if s.pendingStore != nil {
-			s.pendingStore.Clear()
+			s.pendingStore.DeleteBySession(sessionID)
 		}
 	} else {
-		if err := storage.SetControlPercent(ctx, s.db, pct); err != nil {
+		if err := storage.SetControlPercent(ctx, db, pct); err != nil {
 			return err
 		}
 	}
-	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
+	res1, err := s.importDemoSnapshotDB(ctx, db, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
 	if err != nil {
 		return err
 	}
@@ -818,53 +828,12 @@ func (e *demoCooldownError) Error() string {
 	return fmt.Sprintf("demo destructive operation cooldown active (%s)", e.retryAfter)
 }
 
-func (s *Server) ensureDemoSeededWithMode(ctx context.Context, r *http.Request, sessionID string, controlPercent int) error {
-	s.demoSeedMu.Lock()
-	defer s.demoSeedMu.Unlock()
-
-	if s.db == nil {
-		return errors.New("database is not initialized")
-	}
-
-	totalRuns, completed, _, err := s.demoSnapshotProgress(ctx)
-	if err != nil {
-		return err
-	}
-
-	currentPct := s.activeControlPercent(ctx)
-	if completed >= 1 && currentPct == controlPercent {
-		return nil
-	}
-
-	if totalRuns > 0 {
-		if currentPct != controlPercent {
-			if allowed, retryAfter := s.allowDemoDestructiveOp(r); !allowed {
-				return &demoCooldownError{retryAfter: retryAfter}
-			}
-		}
-		if err := s.resetDemoTablesWithControlTx(ctx, &controlPercent); err != nil {
-			return err
-		}
-		if s.pendingStore != nil {
-			s.pendingStore.Clear()
-		}
-	} else {
-		if err := storage.SetControlPercent(ctx, s.db, controlPercent); err != nil {
-			return err
-		}
-	}
-	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &controlPercent)
-	if err != nil {
-		return err
-	}
-	if res1.Status != domain.RunStatusCompleted {
-		return errors.New("demo snapshot 1 did not complete")
-	}
-	return nil
+func (s *Server) resetDemoTablesWithControlTx(ctx context.Context, controlPercent *int) error {
+	return s.resetDemoTablesWithControlTxDB(ctx, s.db, controlPercent)
 }
 
-func (s *Server) resetDemoTablesWithControlTx(ctx context.Context, controlPercent *int) error {
-	tx, err := storage.BeginImmediate(ctx, s.db)
+func (s *Server) resetDemoTablesWithControlTxDB(ctx context.Context, db *sql.DB, controlPercent *int) error {
+	tx, err := storage.BeginImmediate(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -902,12 +871,12 @@ func (s *Server) resetDemoTablesWithControlTx(ctx context.Context, controlPercen
 	return nil
 }
 
-func (s *Server) importDemoSnapshot(ctx context.Context, assetPath string, asOf time.Time, sessionID string, controlPercent *int) (ingest.ImportResult, error) {
+func (s *Server) importDemoSnapshotDB(ctx context.Context, db *sql.DB, assetPath string, asOf time.Time, sessionID string, controlPercent *int) (ingest.ImportResult, error) {
 	raw, err := webassets.FS.ReadFile(assetPath)
 	if err != nil {
 		return ingest.ImportResult{}, err
 	}
-	return s.importer.ImportCSV(ctx, ingest.ImportRequest{
+	return s.importerForDB(db).ImportCSV(ctx, ingest.ImportRequest{
 		Reader:         bytes.NewReader(raw),
 		Source:         domain.RunSourceDemo,
 		AsOf:           asOf,
@@ -918,18 +887,18 @@ func (s *Server) importDemoSnapshot(ctx context.Context, assetPath string, asOf 
 	})
 }
 
-func (s *Server) importDemoBothSnapshots(ctx context.Context, sessionID string, controlPercent *int) (ingest.ImportResult, ingest.ImportResult, error) {
-	res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, controlPercent)
+func (s *Server) importDemoBothSnapshotsDB(ctx context.Context, db *sql.DB, sessionID string, controlPercent *int) (ingest.ImportResult, ingest.ImportResult, error) {
+	res1, err := s.importDemoSnapshotDB(ctx, db, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, controlPercent)
 	if err != nil {
 		return ingest.ImportResult{}, ingest.ImportResult{}, err
 	}
 	if res1.Status != domain.RunStatusCompleted {
 		return ingest.ImportResult{}, ingest.ImportResult{}, errors.New("demo snapshot 1 did not complete")
 	}
-	if err := s.seedDemoManagerActions(ctx); err != nil {
+	if err := s.seedDemoManagerActionsDB(ctx, db); err != nil {
 		return res1, ingest.ImportResult{}, err
 	}
-	res2, err := s.importDemoSnapshot(ctx, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
+	res2, err := s.importDemoSnapshotDB(ctx, db, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
 	if err != nil {
 		return res1, ingest.ImportResult{}, err
 	}
@@ -944,7 +913,11 @@ func (s *Server) importDemoBothSnapshots(ctx context.Context, sessionID string, 
 // any user-recorded actions, then imports demo/snapshot_2.csv. Idempotent when Day 8
 // is already loaded. Caller must hold s.demoSeedMu.
 func (s *Server) advanceDemoToDay8(ctx context.Context, sessionID string) (advanced bool, res ingest.ImportResult, err error) {
-	totalRuns, completed, latestAsOf, err := s.demoSnapshotProgress(ctx)
+	return s.advanceDemoToDay8DB(ctx, s.db, sessionID)
+}
+
+func (s *Server) advanceDemoToDay8DB(ctx context.Context, db *sql.DB, sessionID string) (advanced bool, res ingest.ImportResult, err error) {
+	totalRuns, completed, latestAsOf, err := s.demoSnapshotProgressDB(ctx, db)
 	if err != nil {
 		return false, ingest.ImportResult{}, err
 	}
@@ -952,20 +925,20 @@ func (s *Server) advanceDemoToDay8(ctx context.Context, sessionID string) (advan
 		return false, ingest.ImportResult{}, nil
 	}
 	if completed == 0 {
-		pct := s.activeControlPercent(ctx)
+		pct := s.activeControlPercentDB(ctx, db)
 		if totalRuns > 0 {
-			if err := s.resetDemoTablesWithControlTx(ctx, &pct); err != nil {
+			if err := s.resetDemoTablesWithControlTxDB(ctx, db, &pct); err != nil {
 				return false, ingest.ImportResult{}, err
 			}
 			if s.pendingStore != nil {
-				s.pendingStore.Clear()
+				s.pendingStore.DeleteBySession(sessionID)
 			}
 		} else {
-			if err := storage.SetControlPercent(ctx, s.db, pct); err != nil {
+			if err := storage.SetControlPercent(ctx, db, pct); err != nil {
 				return false, ingest.ImportResult{}, err
 			}
 		}
-		res1, err := s.importDemoSnapshot(ctx, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
+		res1, err := s.importDemoSnapshotDB(ctx, db, "demo/snapshot_1.csv", demoSnap1AsOf, sessionID, &pct)
 		if err != nil {
 			return false, ingest.ImportResult{}, err
 		}
@@ -974,10 +947,10 @@ func (s *Server) advanceDemoToDay8(ctx context.Context, sessionID string) (advan
 		}
 	}
 
-	if err := s.seedDemoManagerActions(ctx); err != nil {
+	if err := s.seedDemoManagerActionsDB(ctx, db); err != nil {
 		return false, ingest.ImportResult{}, err
 	}
-	res2, err := s.importDemoSnapshot(ctx, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
+	res2, err := s.importDemoSnapshotDB(ctx, db, "demo/snapshot_2.csv", demoSnap2AsOf, sessionID, nil)
 	if err != nil {
 		return false, res2, err
 	}
@@ -987,17 +960,17 @@ func (s *Server) advanceDemoToDay8(ctx context.Context, sessionID string) (advan
 	return true, res2, nil
 }
 
-// seedDemoManagerActions inserts deterministic manager actions dated 2026-12-02..2026-12-06
+// seedDemoManagerActionsDB inserts deterministic manager actions dated 2026-12-02..2026-12-06
 // for work/vip_work accounts that do not yet have any action_logs entries.
 // Control-cohort accounts are strictly excluded.
-func (s *Server) seedDemoManagerActions(ctx context.Context) error {
+func (s *Server) seedDemoManagerActionsDB(ctx context.Context, db *sql.DB) error {
 	type workRow struct {
 		accountID         int64
 		externalID        string
 		expectedLossMinor int64
 		hasAction         bool
 	}
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, `
 		SELECT a.id, a.external_id, wa.expected_loss_minor,
 		       EXISTS (SELECT 1 FROM action_logs al WHERE al.assignment_id = wa.id) AS has_action
 		FROM work_assignments wa
@@ -1035,7 +1008,7 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 		expiresAt  time.Time
 	}
 	prevByAcc := make(map[int64][]prevSvc, len(workAccounts))
-	svcRows, err := s.db.QueryContext(ctx, `
+	svcRows, err := db.QueryContext(ctx, `
 		SELECT s.account_id, s.external_id, s.expires_at
 		FROM services s
 		JOIN work_assignments wa ON wa.account_id = s.account_id AND wa.is_active = 1
@@ -1207,7 +1180,7 @@ func (s *Server) seedDemoManagerActions(ctx context.Context) error {
 			continue
 		}
 		actionTime := time.Date(2026, 12, 2+(idx%5), 10+(idx%8), (idx*7)%60, 0, 0, time.UTC)
-		svc := cohort.NewService(s.db).WithClock(func() time.Time { return actionTime })
+		svc := cohort.NewService(db).WithClock(func() time.Time { return actionTime })
 		if _, err := svc.RecordAction(ctx, cohort.ActionRequest{
 			AccountID:  act.row.accountID,
 			OperatorID: demoTeamOperatorName,
@@ -1280,43 +1253,78 @@ func (s *Server) handleDemoStartPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rawMode := strings.TrimSpace(r.PostFormValue("queue_mode"))
-	cooldownRedirect := false
+	desiredPct := s.defaultControlPercent()
+	hasExplicitMode := false
 	if rawMode != "" {
-		desiredPct, modeOK := s.parseQueueMode(rawMode)
+		parsedPct, modeOK := s.parseQueueMode(rawMode)
 		if !modeOK {
 			http.Error(w, "Bad Request", http.StatusBadRequest)
 			return
 		}
-		if err := s.ensureDemoSeededWithMode(r.Context(), r, sess.ID, desiredPct); err != nil {
-			var cooldownErr *demoCooldownError
-			if errors.As(err, &cooldownErr) {
-				if s.logger != nil {
-					s.logger.Warn("demo start mode change cooldown active, redirecting into active demo",
-						"retry_after_sec", retryAfterSeconds(cooldownErr.retryAfter))
-				}
-				cooldownRedirect = true
-			} else {
-				s.logger.Error("demo start seed with mode failed", "err", err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-				return
-			}
-		}
-	} else {
-		if err := s.ensureDemoSeeded(r.Context(), sess.ID); err != nil {
-			s.logger.Error("demo start seed failed", "err", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
+		desiredPct = parsedPct
+		hasExplicitMode = true
 	}
 
-	if !sess.Authenticated {
-		authSess, err := s.sessions.RotateToAuthenticated(sess.ID, defaultDemoOperatorName)
+	cooldownRedirect := false
+	s.demoDestructiveMu.Lock()
+	if hasExplicitMode && desiredPct != s.lastDemoStartMode {
+		if s.cfg.DemoMode && s.cfg.PublicLanding && s.cfg.DemoDestructiveCooldown > 0 && s.demoDestructiveGlobalLimiter != nil {
+			if allowed, retryAfter := s.demoDestructiveGlobalLimiter.Allow("global"); !allowed {
+				if s.logger != nil {
+					s.logger.Warn("demo start mode change cooldown active, redirecting into active demo",
+						"retry_after_sec", retryAfterSeconds(retryAfter))
+				}
+				cooldownRedirect = true
+				desiredPct = s.lastDemoStartMode
+			} else {
+				s.demoDestructiveGlobalLimiter.RecordFailure("global")
+				s.lastDemoStartMode = desiredPct
+			}
+		} else {
+			s.lastDemoStartMode = desiredPct
+		}
+	}
+	s.demoDestructiveMu.Unlock()
+
+	tplName := templateNameForDemo(s.cfg.DemoAutoSeed, desiredPct)
+	if !s.cfg.DemoAutoSeed {
+		// /demo/start from public landing always provisions a seeded Day 1 sandbox for the chosen mode.
+		tplName = templateNameForDemo(true, desiredPct)
+	}
+
+	sandboxMissing := sess.Authenticated && !sess.SandboxReadOnly && (sess.SandboxID == "" || (s.sandboxes != nil && !s.sandboxes.Exists(sess.SandboxID)))
+	if !sess.Authenticated || sandboxMissing {
+		authMeta := s.newDemoAuthMeta(defaultDemoOperatorName, tplName, s.clientIP(r))
+		authSess, err := s.sessions.RotateToAuthenticatedWithMeta(sess.ID, authMeta)
 		if err != nil {
+			if authMeta.SandboxID != "" && s.sandboxes != nil {
+				s.sandboxes.Delete(authMeta.SandboxID)
+			}
 			s.logger.Error("rotate session on demo start failed", "err", err)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
 		s.setSessionCookie(w, r, authSess)
+	} else if !cooldownRedirect && hasExplicitMode && !sess.SandboxReadOnly && s.sandboxes != nil {
+		unlockOp := s.sandboxes.LockOp(sess.SandboxID)
+		err := s.sandboxes.ResetSandbox(r.Context(), sess.SandboxID, tplName)
+		unlockOp()
+		if errors.Is(err, ErrSandboxNotFound) {
+			authMeta := s.newDemoAuthMeta(defaultDemoOperatorName, tplName, s.clientIP(r))
+			authSess, rotErr := s.sessions.RotateToAuthenticatedWithMeta(sess.ID, authMeta)
+			if rotErr != nil {
+				if authMeta.SandboxID != "" && s.sandboxes != nil {
+					s.sandboxes.Delete(authMeta.SandboxID)
+				}
+				s.logger.Error("rotate session on expired demo start failed", "err", rotErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			s.setSessionCookie(w, r, authSess)
+		} else if err != nil {
+			s.handleSandboxAcquireError(w, r, sess, err, "reset demo sandbox on demo start failed")
+			return
+		}
 	}
 
 	s.recordProductEvent(r, "demo_start")
@@ -1509,7 +1517,7 @@ func (s *Server) renderFeedbackError(
 		MessageInput:          messageInput,
 		ConsentChecked:        consentChecked,
 		DefaultControlPercent: s.defaultControlPercent(),
-		SelectedQueueMode:     queueModeFromControlPercent(s.activeControlPercent(r.Context())),
+		SelectedQueueMode:     queueModeFromControlPercent(s.defaultControlPercent()),
 		Preview:               getDemoLandingPreview(),
 		FAQItems:              landingFAQItems,
 	})

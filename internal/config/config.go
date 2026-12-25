@@ -15,14 +15,18 @@ import (
 )
 
 const (
-	DefaultAddr           = ":8080"
-	DefaultDBPath         = "./data/norisk.db"
-	DefaultControlPercent = 30
-	DefaultMinLossRub     = 0
-	DefaultVIPLossRub     = 0
-	DefaultWindowDays     = 30
-	DefaultTimezone       = "Europe/Moscow"
-	MaxLossRub            = math.MaxInt64 / 100
+	DefaultAddr                    = ":8080"
+	DefaultDBPath                  = "./data/norisk.db"
+	DefaultControlPercent          = 30
+	DefaultMinLossRub              = 0
+	DefaultVIPLossRub              = 0
+	DefaultWindowDays              = 30
+	DefaultTimezone                = "Europe/Moscow"
+	DefaultDemoDestructiveCooldown = 60 * time.Second
+	DefaultDemoMaxSandboxes        = 40
+	DefaultDemoSandboxTTL          = 20 * time.Minute
+	DefaultDemoSandboxOpenPool     = 10
+	MaxLossRub                     = math.MaxInt64 / 100
 )
 
 // Config holds runtime settings loaded from environment variables.
@@ -30,6 +34,7 @@ type Config struct {
 	Addr           string
 	DBPath         string
 	AdminPassword  string
+	AuthUsersOnly  bool
 	DemoMode       bool
 	ControlPercent int
 	MinLossRub     int64
@@ -44,6 +49,9 @@ type Config struct {
 	PublicLanding           bool
 	DemoAutoSeed            bool
 	DemoDestructiveCooldown time.Duration
+	DemoMaxSandboxes        int
+	DemoSandboxTTL          time.Duration
+	DemoSandboxOpenPool     int
 	FeedbackURL             string
 	BillingAccountURL       string
 	OperatorName            string
@@ -88,14 +96,18 @@ func LoadFromEnv() (Config, error) {
 // Load parses and validates configuration using the provided lookup function.
 func Load(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
-		Addr:           DefaultAddr,
-		DBPath:         DefaultDBPath,
-		ControlPercent: DefaultControlPercent,
-		MinLossRub:     DefaultMinLossRub,
-		VIPLossRub:     DefaultVIPLossRub,
-		WindowDays:     DefaultWindowDays,
-		ScoringPreset:  domain.PresetBalanced,
-		Timezone:       DefaultTimezone,
+		Addr:                    DefaultAddr,
+		DBPath:                  DefaultDBPath,
+		ControlPercent:          DefaultControlPercent,
+		MinLossRub:              DefaultMinLossRub,
+		VIPLossRub:              DefaultVIPLossRub,
+		WindowDays:              DefaultWindowDays,
+		ScoringPreset:           domain.PresetBalanced,
+		Timezone:                DefaultTimezone,
+		DemoDestructiveCooldown: DefaultDemoDestructiveCooldown,
+		DemoMaxSandboxes:        DefaultDemoMaxSandboxes,
+		DemoSandboxTTL:          DefaultDemoSandboxTTL,
+		DemoSandboxOpenPool:     DefaultDemoSandboxOpenPool,
 	}
 
 	if v, ok := lookup("NORISK_ADDR"); ok && strings.TrimSpace(v) != "" {
@@ -112,6 +124,10 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 
 	var err error
 	if cfg.DemoMode, err = parseBoolEnv(lookup, "NORISK_DEMO_MODE", false); err != nil {
+		return Config{}, err
+	}
+
+	if cfg.AuthUsersOnly, err = parseBoolEnv(lookup, "NORISK_AUTH_USERS_ONLY", false); err != nil {
 		return Config{}, err
 	}
 
@@ -201,6 +217,28 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		cfg.DemoDestructiveCooldown = d
 	}
 
+	if cfg.DemoMaxSandboxes, err = parseIntEnv(lookup, "NORISK_DEMO_MAX_SANDBOXES", DefaultDemoMaxSandboxes); err != nil {
+		return Config{}, err
+	}
+	if cfg.DemoMaxSandboxes < 1 {
+		return Config{}, fmt.Errorf("NORISK_DEMO_MAX_SANDBOXES must be >= 1, got %d", cfg.DemoMaxSandboxes)
+	}
+
+	if v, ok := lookup("NORISK_DEMO_SANDBOX_TTL"); ok && strings.TrimSpace(v) != "" {
+		d, err := time.ParseDuration(strings.TrimSpace(v))
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("NORISK_DEMO_SANDBOX_TTL must be a positive duration: %q", strings.TrimSpace(v))
+		}
+		cfg.DemoSandboxTTL = d
+	}
+
+	if cfg.DemoSandboxOpenPool, err = parseIntEnv(lookup, "NORISK_DEMO_SANDBOX_OPEN_POOL", DefaultDemoSandboxOpenPool); err != nil {
+		return Config{}, err
+	}
+	if cfg.DemoSandboxOpenPool < 2 {
+		return Config{}, fmt.Errorf("NORISK_DEMO_SANDBOX_OPEN_POOL must be >= 2, got %d", cfg.DemoSandboxOpenPool)
+	}
+
 	if v, ok := lookup("NORISK_FEEDBACK_URL"); ok {
 		trimmed := strings.TrimSpace(v)
 		if trimmed != "" {
@@ -241,8 +279,8 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		cfg.OperatorEmail = strings.TrimSpace(v)
 	}
 
-	if !cfg.DemoMode && strings.TrimSpace(cfg.AdminPassword) == "" {
-		return Config{}, errors.New("NORISK_ADMIN_PASSWORD must be set when NORISK_DEMO_MODE is false")
+	if !cfg.DemoMode && !cfg.AuthUsersOnly && strings.TrimSpace(cfg.AdminPassword) == "" {
+		return Config{}, errors.New("NORISK_ADMIN_PASSWORD must be set when NORISK_DEMO_MODE is false (or set NORISK_AUTH_USERS_ONLY=true)")
 	}
 
 	return cfg, nil

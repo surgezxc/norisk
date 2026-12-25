@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -142,8 +143,10 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 
 	// AutoSeed initialized 70/30 Day 1 (51 work, 23 control assignments, 1 completed run).
 	var ctrlInitial, runsInitial int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlInitial)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsInitial)
+	withDemoTemplateDB(t, srv, sandboxTplAB7030, func(tplDB *sql.DB) {
+		_ = tplDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlInitial)
+		_ = tplDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsInitial)
+	})
 	if ctrlInitial != 23 || runsInitial != 1 {
 		t.Fatalf("expected 23 initial control assignments and 1 run (Day 1), got ctrl=%d runs=%d", ctrlInitial, runsInitial)
 	}
@@ -167,9 +170,11 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 	}
 
 	var workAll, ctrlAll, runsAll int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAll)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAll)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAll)
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAll)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAll)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAll)
+	})
 	if workAll != 74 || ctrlAll != 0 || runsAll != 1 {
 		t.Fatalf("after /demo/start all_work: work=%d control=%d runs=%d, want 74/0/1", workAll, ctrlAll, runsAll)
 	}
@@ -194,7 +199,10 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 	if strings.Contains(repAllHTML, `data-testid="row-control"`) {
 		t.Fatalf("100/0 demo report must not contain row-control")
 	}
-	rep100, err := srv.reportSvc.BuildReport(context.Background(), report.Filter{WindowDays: 30, NoControlMode: true})
+	var rep100 report.Report
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		rep100, err = srv.reportForDB(sbDB).BuildReport(context.Background(), report.Filter{WindowDays: 30, NoControlMode: true})
+	})
 	if err != nil {
 		t.Fatalf("BuildReport 100/0: %v", err)
 	}
@@ -217,9 +225,11 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 		t.Fatalf("POST /demo/load step=all (ab_70_30) = %d; body=%s", loadAllAB.Code, loadAllAB.Body.String())
 	}
 	var workAB, ctrlAB, runsAB int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAB)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAB)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAB)
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workAB)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlAB)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAB)
+	})
 	if workAB != 51 || ctrlAB != 23 || runsAB != 2 {
 		t.Fatalf("after switching back to ab_70_30: work=%d control=%d runs=%d, want 51/23/2", workAB, ctrlAB, runsAB)
 	}
@@ -239,10 +249,12 @@ func TestQueueModeSelection_DemoStartLoadAndReset(t *testing.T) {
 		t.Fatalf("unexpected reset message: %s", resetRec.Body.String())
 	}
 	var workReset, ctrlReset, runsReset, actionsReset int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workReset)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlReset)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsReset)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsReset)
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort IN ('work', 'vip_work') AND is_active = 1`).Scan(&workReset)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM work_assignments WHERE cohort = 'control' AND is_active = 1`).Scan(&ctrlReset)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsReset)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsReset)
+	})
 	if workReset != 74 || ctrlReset != 0 || runsReset != 1 || actionsReset != 0 {
 		t.Fatalf("after /demo/reset all_work: work=%d control=%d runs=%d actions=%d, want 74/0/1/0", workReset, ctrlReset, runsReset, actionsReset)
 	}
@@ -385,9 +397,11 @@ func TestDemoLoadConcurrentMalformedFormAndConfirmDropOOB(t *testing.T) {
 		}
 
 		// Simulate DB query error on SELECT COUNT(1) FROM score_runs -> 500 (not silent continue).
-		if _, err := srv.db.Exec(`DROP TABLE score_runs`); err != nil {
-			t.Fatalf("drop score_runs: %v", err)
-		}
+		withSessionSandboxDB(t, srv, cookie, func(sbDB *sql.DB) {
+			if _, err := sbDB.Exec(`DROP TABLE score_runs`); err != nil {
+				t.Fatalf("drop score_runs: %v", err)
+			}
+		})
 		errRec := postForm(t, srv, cookie, csrf, "/demo/load", url.Values{"step": {"1"}}, true, "import-result")
 		if errRec.Code != http.StatusInternalServerError {
 			t.Fatalf("POST /demo/load with broken score_runs = %d, want 500", errRec.Code)

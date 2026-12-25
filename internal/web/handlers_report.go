@@ -35,9 +35,18 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	minLossRub := parseMinLossRub(q.Get("min_loss"), s.cfg.MinLossRub)
-	activeControlPercent := s.activeControlPercent(r.Context())
 
-	rep, err := s.reportSvc.BuildReport(r.Context(), report.Filter{
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for report failed")
+		return
+	}
+	defer release()
+
+	activeControlPercent := s.activeControlPercentDB(r.Context(), db)
+	reportSvc := s.reportForDB(db)
+
+	rep, err := reportSvc.BuildReport(r.Context(), report.Filter{
 		WindowDays:    windowDays,
 		MinLossMinor:  minLossRub * 100,
 		NoControlMode: activeControlPercent == 0,
@@ -50,7 +59,7 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 
 	noControlMode := activeControlPercent == 0 && rep.Control.AssignedTotal == 0
 	if activeControlPercent == 0 && rep.Control.AssignedTotal > 0 {
-		rep, err = s.reportSvc.BuildReport(r.Context(), report.Filter{
+		rep, err = reportSvc.BuildReport(r.Context(), report.Filter{
 			WindowDays:    windowDays,
 			MinLossMinor:  minLossRub * 100,
 			NoControlMode: false,
@@ -65,7 +74,7 @@ func (s *Server) handleReportGet(w http.ResponseWriter, r *http.Request) {
 	isReportHTMX := isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "report-body"
 	base := s.baseData(sess, "Отчёт", "report")
 	if !isReportHTMX {
-		base = s.baseDataWithSidebar(r.Context(), sess, "Отчёт", "report")
+		base = s.baseDataWithSidebarDB(r.Context(), db, sess, "Отчёт", "report")
 	}
 
 	data := reportPageData{

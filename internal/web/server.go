@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -47,6 +48,8 @@ const (
 	loginGetIPWindow         = 5 * time.Minute
 	demoLoginIPLimit         = 20
 	demoLoginIPWindow        = 5 * time.Minute
+	demoSandboxCreateIPLimit = 20
+	demoSandboxCreateWindow  = 5 * time.Minute
 	demoActionIPLimit        = 60
 	demoActionIPWindow       = 5 * time.Minute
 	demoActionSessLimit      = 60
@@ -63,9 +66,12 @@ type Server struct {
 	cfg                          config.Config
 	db                           *sql.DB
 	sessions                     *SessionStore
+	sandboxes                    *SandboxManager
 	loginLimiter                 *loginRateLimiter
+	loginUserLimiter             *loginRateLimiter
 	loginGetIPLimiter            *loginRateLimiter
 	demoLoginIPLimiter           *loginRateLimiter
+	demoSandboxCreateIPLimiter   *loginRateLimiter
 	demoActionIPLimiter          *loginRateLimiter
 	demoActionSessLimiter        *loginRateLimiter
 	demoActionGlobalLimiter      *loginRateLimiter
@@ -77,9 +83,11 @@ type Server struct {
 	landingIPLimiter             *loginRateLimiter
 	demoDestructiveGlobalLimiter *loginRateLimiter
 	demoDestructiveMu            sync.Mutex
+	lastDemoStartMode            int
 	importSem                    chan struct{}
 	location                     *time.Location
 	loginFailDelay               time.Duration
+	dummyVerifyIterations        int
 	eventWriteTimeout            time.Duration
 	demoSeedMu                   sync.Mutex
 	pendingStore                 *ingest.PendingStore
@@ -108,13 +116,20 @@ type sidebarStatus struct {
 }
 
 type basePageData struct {
-	Title           string
-	ActiveNav       string
-	Authenticated   bool
-	OperatorName    string
-	CSRFToken       string
-	DemoMode        bool
-	PublicLanding   bool
+	Title                   string
+	ActiveNav               string
+	Authenticated           bool
+	OperatorName            string
+	Role                    string
+	IsOwner                 bool
+	CanImport               bool
+	CanExportCSV            bool
+	CanErase                bool
+	CanChangeControlPercent bool
+	SandboxReadOnly         bool
+	CSRFToken               string
+	DemoMode                bool
+	PublicLanding           bool
 	IsLanding       bool
 	NoIndex         bool
 	Sidebar         sidebarStatus
@@ -173,9 +188,11 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		db:                        db,
 		sessions:                  NewSessionStore(DefaultSessionTTL),
 		loginLimiter:              newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
+		loginUserLimiter:          newLoginRateLimiter(defaultLoginMaxFailures, defaultLoginRateWindow, defaultLoginMaxTrackedIPs),
 		loginGetIPLimiter:         newLoginRateLimiter(loginGetIPLimit, loginGetIPWindow, 4096),
-		demoLoginIPLimiter:        newLoginRateLimiter(demoLoginIPLimit, demoLoginIPWindow, 4096),
-		demoActionIPLimiter:       newLoginRateLimiter(demoActionIPLimit, demoActionIPWindow, 4096),
+		demoLoginIPLimiter:         newLoginRateLimiter(demoLoginIPLimit, demoLoginIPWindow, 4096),
+		demoSandboxCreateIPLimiter: newLoginRateLimiter(demoSandboxCreateIPLimit, demoSandboxCreateWindow, 4096),
+		demoActionIPLimiter:        newLoginRateLimiter(demoActionIPLimit, demoActionIPWindow, 4096),
 		demoActionSessLimiter:     newLoginRateLimiter(demoActionSessLimit, demoActionSessWindow, 4096),
 		demoActionGlobalLimiter:   newLoginRateLimiter(demoActionGlobalLimit, demoActionGlobalWindow, 1),
 		productEventGlobalLimiter: newLoginRateLimiter(productEventGlobalLimit, productEventGlobalWindow, 1),
@@ -187,7 +204,8 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		importSem:                 make(chan struct{}, maxConcurrentImports),
 		location:                  loc,
 		loginFailDelay:            defaultLoginFailDelay,
-		eventWriteTimeout:     productEventWriteTimeout,
+		dummyVerifyIterations:     storage.DefaultPBKDF2Iterations,
+		eventWriteTimeout:         productEventWriteTimeout,
 		pendingStore:          pendingStore,
 		importer:              importer,
 		cohortSvc:             cohort.NewService(db).WithLogger(logger).WithScoringPreset(cfg.ScoringPreset),
@@ -198,6 +216,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		retentionStopCh:       make(chan struct{}),
 		retentionDoneCh:       make(chan struct{}),
 	}
+	s.lastDemoStartMode = s.defaultControlPercent()
 
 	if cfg.DemoMode && cfg.PublicLanding && cfg.DemoDestructiveCooldown > 0 {
 		s.demoDestructiveGlobalLimiter = newLoginRateLimiter(1, cfg.DemoDestructiveCooldown, 1)
@@ -232,11 +251,18 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	}
 	s.startRetentionCleanup(retentionCleanupInterval)
 
-	if cfg.DemoMode && cfg.DemoAutoSeed {
-		if err := s.ensureDemoSeeded(context.Background(), "autoseed"); err != nil {
+	if cfg.DemoMode {
+		sbMgr, sbErr := newSandboxManager(context.Background(), cfg, logger)
+		if sbErr != nil {
 			s.Close()
-			return nil, fmt.Errorf("demo autoseed: %w", err)
+			return nil, fmt.Errorf("init demo sandbox manager: %w", sbErr)
 		}
+		s.sandboxes = sbMgr
+		s.sessions.WithOnEvict(func(ev Session) {
+			if ev.SandboxID != "" && s.sandboxes != nil {
+				s.sandboxes.Delete(ev.SandboxID)
+			}
+		})
 	}
 
 	mux := http.NewServeMux()
@@ -266,20 +292,26 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		mux.Handle("GET /{$}", s.protected(http.HandlerFunc(s.handleIndex)))
 	}
 
-	mux.Handle("GET /import", s.protected(http.HandlerFunc(s.handleImportGet)))
-	mux.Handle("POST /import", s.protected(http.HandlerFunc(s.handleImportPost)))
+	mux.Handle("GET /import", s.protected(s.requireRoles(storage.RoleOwner, storage.RoleSeniorOperator)(http.HandlerFunc(s.handleImportGet))))
+	mux.Handle("POST /import", s.protectedWithRoles(http.HandlerFunc(s.handleImportPost), storage.RoleOwner, storage.RoleSeniorOperator))
 	mux.Handle("POST /demo/load", s.protected(http.HandlerFunc(s.handleDemoLoadPost)))
 	mux.Handle("POST /demo/advance", s.protected(http.HandlerFunc(s.handleDemoAdvancePost)))
 	mux.Handle("POST /demo/reset", s.protected(http.HandlerFunc(s.handleDemoResetPost)))
 	mux.Handle("GET /demo/template.csv", s.protected(http.HandlerFunc(s.handleDemoTemplateGet)))
 
 	mux.Handle("GET /queue", s.protected(http.HandlerFunc(s.handleQueueGet)))
-	mux.Handle("GET /queue/export.csv", s.protected(http.HandlerFunc(s.handleQueueExportCSV)))
+	mux.Handle("GET /queue/export.csv", s.protected(s.requireRoles(storage.RoleOwner, storage.RoleSeniorOperator)(http.HandlerFunc(s.handleQueueExportCSV))))
 	mux.Handle("GET /customers/{id}", s.protected(http.HandlerFunc(s.handleCustomerGet)))
 	mux.Handle("POST /customers/{id}/actions", s.protected(http.HandlerFunc(s.handleCustomerActionPost)))
-	mux.Handle("POST /customers/{id}/erase", s.protected(http.HandlerFunc(s.handleCustomerErasePost)))
+	mux.Handle("POST /customers/{id}/erase", s.protected(s.requireRoles(storage.RoleOwner)(http.HandlerFunc(s.handleCustomerErasePost))))
 
 	mux.Handle("GET /report", s.protected(http.HandlerFunc(s.handleReportGet)))
+
+	mux.Handle("GET /admin/users", s.protected(s.requireAdminOwner(http.HandlerFunc(s.handleAdminUsersGet))))
+	mux.Handle("POST /admin/users", s.protected(s.requireAdminOwner(http.HandlerFunc(s.handleAdminUsersPost))))
+	mux.Handle("POST /admin/users/{id}/role", s.protected(s.requireAdminOwner(http.HandlerFunc(s.handleAdminUserRolePost))))
+	mux.Handle("POST /admin/users/{id}/toggle", s.protected(s.requireAdminOwner(http.HandlerFunc(s.handleAdminUserTogglePost))))
+	mux.Handle("GET /admin/audit", s.protected(s.requireAdminOwner(http.HandlerFunc(s.handleAdminAuditGet))))
 
 	s.handler = s.securityHeadersMiddleware(mux)
 	return s, nil
@@ -312,11 +344,20 @@ func (s *Server) Close() {
 	if s.loginLimiter != nil {
 		s.loginLimiter.Close()
 	}
+	if s.loginUserLimiter != nil {
+		s.loginUserLimiter.Close()
+	}
+	if s.sandboxes != nil {
+		s.sandboxes.Close()
+	}
 	if s.loginGetIPLimiter != nil {
 		s.loginGetIPLimiter.Close()
 	}
 	if s.demoLoginIPLimiter != nil {
 		s.demoLoginIPLimiter.Close()
+	}
+	if s.demoSandboxCreateIPLimiter != nil {
+		s.demoSandboxCreateIPLimiter.Close()
 	}
 	if s.demoActionIPLimiter != nil {
 		s.demoActionIPLimiter.Close()
@@ -392,32 +433,61 @@ func (s *Server) startRetentionCleanup(interval time.Duration) {
 }
 
 func (s *Server) baseData(sess Session, title, activeNav string) basePageData {
+	role := effectiveSessionRole(sess)
+	isOwner := role == storage.RoleOwner
+	canImport := s.cfg.DemoMode || isOwner || role == storage.RoleSeniorOperator
+	canExport := s.cfg.DemoMode || isOwner || role == storage.RoleSeniorOperator
+	canErase := s.cfg.DemoMode || isOwner
+	canChangeControl := s.cfg.DemoMode || isOwner
 	return basePageData{
-		Title:         title,
-		ActiveNav:     activeNav,
-		Authenticated: sess.Authenticated,
-		OperatorName:  sess.OperatorName,
-		CSRFToken:     sess.CSRFToken,
-		DemoMode:      s.cfg.DemoMode,
-		PublicLanding: s.cfg.PublicLanding,
-		NoIndex:       true,
+		Title:                   title,
+		ActiveNav:               activeNav,
+		Authenticated:           sess.Authenticated,
+		OperatorName:            sess.OperatorName,
+		Role:                    role,
+		IsOwner:                 isOwner,
+		CanImport:               canImport,
+		CanExportCSV:            canExport,
+		CanErase:                canErase,
+		CanChangeControlPercent: canChangeControl,
+		SandboxReadOnly:         sess.SandboxReadOnly,
+		CSRFToken:               sess.CSRFToken,
+		DemoMode:                s.cfg.DemoMode,
+		PublicLanding:           s.cfg.PublicLanding,
+		NoIndex:                 true,
 	}
 }
 
 func (s *Server) baseDataWithSidebar(ctx context.Context, sess Session, title, activeNav string) basePageData {
+	if s.cfg.DemoMode && s.sandboxes != nil && sess.Authenticated {
+		db, release, err := s.requestDB(ctx, sess)
+		if err == nil {
+			defer release()
+			return s.baseDataWithSidebarDB(ctx, db, sess, title, activeNav)
+		}
+	}
+	return s.baseDataWithSidebarDB(ctx, s.db, sess, title, activeNav)
+}
+
+func (s *Server) baseDataWithSidebarDB(ctx context.Context, db *sql.DB, sess Session, title, activeNav string) basePageData {
 	data := s.baseData(sess, title, activeNav)
 	if sess.Authenticated {
-		data.Sidebar = s.loadSidebarStatus(ctx)
+		data.Sidebar = s.loadSidebarStatusDB(ctx, db)
 	}
 	return data
 }
 
 func (s *Server) loadSidebarStatus(ctx context.Context) sidebarStatus {
+	return s.loadSidebarStatusDB(ctx, s.db)
+}
+
+func (s *Server) loadSidebarStatusDB(ctx context.Context, db *sql.DB) sidebarStatus {
 	var st sidebarStatus
-	if s.db == nil || s.cohortSvc == nil {
+	if db == nil {
 		return st
 	}
-	sum, err := s.cohortSvc.LoadSidebarSummary(ctx, s.cfg.MinLossMinor())
+	svc := s.cohortForDB(db)
+	sum, err := svc.LoadSidebarSummary(ctx, s.cfg.MinLossMinor())
 	if err != nil || !sum.HasRuns {
 		return st
 	}
@@ -428,7 +498,7 @@ func (s *Server) loadSidebarStatus(ctx context.Context) sidebarStatus {
 	st.WorkHandled = sum.WorkHandled
 	st.WorkPending = sum.WorkPending
 	st.ControlCount = sum.ControlCount
-	st.ControlPercent = s.activeControlPercent(ctx)
+	st.ControlPercent = s.activeControlPercentDB(ctx, db)
 	st.NoControlMode = st.ControlPercent == 0 && st.ControlCount == 0
 	return st
 }
@@ -533,6 +603,8 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	operatorName := strings.TrimSpace(r.PostFormValue("operator_name"))
+	var authMeta AuthSessionMeta
+
 	if s.cfg.DemoMode {
 		if operatorName == "" {
 			operatorName = defaultDemoOperatorName
@@ -549,9 +621,19 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("Слишком много попыток входа в демо. Повторите попытку через %d сек.", secs))
 			return
 		}
+		tplName := templateNameForDemo(s.cfg.DemoAutoSeed, s.defaultControlPercent())
+		authMeta = s.newDemoAuthMeta(operatorName, tplName, s.clientIP(r))
 	} else {
 		clientIP := s.clientIP(r)
-		if allowed, retryAfter := s.loginLimiter.Allow(clientIP); !allowed {
+		opHash := sha256.Sum256([]byte(strings.ToLower(operatorName)))
+		ipUserKey := clientIP + "\x00" + hex.EncodeToString(opHash[:])
+		allowedIP, retryIP := s.loginLimiter.Allow(clientIP)
+		allowedUser, retryUser := s.loginUserLimiter.Allow(ipUserKey)
+		if !allowedIP || !allowedUser {
+			retryAfter := retryIP
+			if !allowedUser && retryUser > retryAfter {
+				retryAfter = retryUser
+			}
 			secs := retryAfterSeconds(retryAfter)
 			w.Header().Set("Retry-After", strconv.Itoa(secs))
 			s.logger.Warn("login rate limited", "retry_after_sec", secs)
@@ -561,22 +643,109 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		}
 
 		password := r.PostFormValue("password")
-		gotHash := sha256.Sum256([]byte(password))
-		wantHash := sha256.Sum256([]byte(s.cfg.AdminPassword))
-		passwordOK := subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1
 		nameOK := operatorName != "" && utf8.RuneCountInString(operatorName) <= maxOperatorNameRunes
-		if !passwordOK || !nameOK {
-			failures := s.loginLimiter.RecordFailure(clientIP)
-			s.logger.Warn("login failed", "reason", "invalid_credentials", "failures_in_window", failures)
-			s.sleepLoginFailDelay(r.Context())
-			s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Неверные учётные данные или не указано имя оператора.")
-			return
+
+		var (
+			foundUser storage.User
+			userFound bool
+		)
+		if nameOK && s.db != nil {
+			u, uErr := storage.GetUserByUsername(r.Context(), s.db, operatorName)
+			if uErr == nil {
+				foundUser = u
+				userFound = true
+			} else if !errors.Is(uErr, storage.ErrUserNotFound) {
+				s.logger.Error("lookup user on login failed", "err", uErr)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
 		}
-		s.loginLimiter.Reset(clientIP)
+
+		if userFound {
+			pwOK := storage.VerifyPassword(password, foundUser.PasswordHash)
+			if !foundUser.IsActive || !pwOK {
+				failures := s.loginLimiter.RecordFailure(clientIP)
+				s.loginUserLimiter.RecordFailure(ipUserKey)
+				s.logger.Warn("login failed", "reason", "invalid_credentials", "failures_in_window", failures)
+				s.recordAuditRaw(r.Context(), &foundUser.ID, foundUser.Username, foundUser.Role, "login_failed", nil, map[string]any{
+					"reason": "invalid_credentials",
+				})
+				s.sleepLoginFailDelay(r.Context())
+				s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Неверные учётные данные или не указано имя оператора.")
+				return
+			}
+			s.loginLimiter.Reset(clientIP)
+			s.loginUserLimiter.Reset(ipUserKey)
+			displayName := strings.TrimSpace(foundUser.DisplayName)
+			if displayName == "" {
+				displayName = foundUser.Username
+			}
+			authMeta = AuthSessionMeta{
+				Username:       foundUser.Username,
+				OperatorName:   displayName,
+				UserID:         foundUser.ID,
+				Role:           foundUser.Role,
+				SessionVersion: foundUser.SessionVersion,
+			}
+			s.recordAuditRaw(r.Context(), &foundUser.ID, foundUser.Username, foundUser.Role, "login_success", nil, map[string]any{
+				"auth_mode": "db",
+			})
+		} else {
+			// Fail-closed: legacy NORISK_ADMIN_PASSWORD fallback is ONLY allowed when users table is completely empty (totalUsers == 0).
+			var totalUsers int
+			var cntErr error
+			if s.db != nil {
+				totalUsers, cntErr = storage.CountUsers(r.Context(), s.db)
+			}
+			if cntErr != nil || totalUsers > 0 {
+				if cntErr != nil {
+					s.logger.Error("count users on login failed", "err", cntErr)
+				}
+				s.dummyPasswordVerify(password)
+				failures := s.loginLimiter.RecordFailure(clientIP)
+				s.loginUserLimiter.RecordFailure(ipUserKey)
+				s.logger.Warn("login failed", "reason", "invalid_credentials", "failures_in_window", failures)
+				s.recordAuditRaw(r.Context(), nil, "unknown", "", "login_failed", nil, map[string]any{
+					"reason": "invalid_credentials",
+				})
+				s.sleepLoginFailDelay(r.Context())
+				s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Неверные учётные данные или не указано имя оператора.")
+				return
+			}
+
+			gotHash := sha256.Sum256([]byte(password))
+			wantHash := sha256.Sum256([]byte(s.cfg.AdminPassword))
+			passwordOK := s.cfg.AdminPassword != "" && subtle.ConstantTimeCompare(gotHash[:], wantHash[:]) == 1
+			if !passwordOK || !nameOK {
+				failures := s.loginLimiter.RecordFailure(clientIP)
+				s.loginUserLimiter.RecordFailure(ipUserKey)
+				s.logger.Warn("login failed", "reason", "invalid_credentials", "failures_in_window", failures)
+				s.recordAuditRaw(r.Context(), nil, "unknown", "", "login_failed", nil, map[string]any{
+					"reason": "invalid_credentials",
+				})
+				s.sleepLoginFailDelay(r.Context())
+				s.renderLoginStatus(w, http.StatusUnauthorized, preSess.CSRFToken, operatorName, "Неверные учётные данные или не указано имя оператора.")
+				return
+			}
+			s.loginLimiter.Reset(clientIP)
+			s.loginUserLimiter.Reset(ipUserKey)
+			authMeta = AuthSessionMeta{
+				Username:     "legacy_owner",
+				OperatorName: operatorName,
+				UserID:       0,
+				Role:         storage.RoleOwner,
+			}
+			s.recordAuditRaw(r.Context(), nil, "legacy_owner", storage.RoleOwner, "login_success", nil, map[string]any{
+				"auth_mode": "legacy",
+			})
+		}
 	}
 
-	authSess, err := s.sessions.RotateToAuthenticated(preSess.ID, operatorName)
+	authSess, err := s.sessions.RotateToAuthenticatedWithMeta(preSess.ID, authMeta)
 	if err != nil {
+		if authMeta.SandboxID != "" && s.sandboxes != nil {
+			s.sandboxes.Delete(authMeta.SandboxID)
+		}
 		s.logger.Error("rotate session on login failed", "err", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
@@ -588,7 +757,11 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := SessionFromContext(r.Context()); ok {
+		s.recordAudit(r.Context(), sess, "logout", nil, nil)
 		s.pendingStore.DeleteBySession(sess.ID)
+		if sess.SandboxID != "" && s.sandboxes != nil {
+			s.sandboxes.Delete(sess.SandboxID)
+		}
 		s.sessions.Delete(sess.ID)
 	}
 	s.clearSessionCookie(w, r)
@@ -596,10 +769,21 @@ func (s *Server) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	sess, _ := SessionFromContext(r.Context())
+	if !s.cfg.DemoMode && effectiveSessionRole(sess) == storage.RoleOperator {
+		http.Redirect(w, r, "/queue", http.StatusSeeOther)
+		return
+	}
 	target := "/import"
-	if s.db != nil {
+	db, release, err := s.requestDB(r.Context(), sess)
+	if err != nil {
+		s.handleSandboxAcquireError(w, r, sess, err, "acquire db for index failed")
+		return
+	}
+	defer release()
+	if db != nil {
 		var completed int
-		if err := s.db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completed); err == nil && completed > 0 {
+		if err := db.QueryRowContext(r.Context(), `SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completed); err == nil && completed > 0 {
 			target = "/queue"
 		}
 	}
@@ -616,6 +800,14 @@ func (s *Server) ensurePreAuthSession(w http.ResponseWriter, r *http.Request) (S
 	}
 	s.setSessionCookie(w, r, sess)
 	return sess, nil
+}
+
+func (s *Server) dummyPasswordVerify(password string) {
+	if s.dummyVerifyIterations > 0 && s.dummyVerifyIterations != storage.DefaultPBKDF2Iterations {
+		storage.DummyPasswordVerifyWithIterations(password, s.dummyVerifyIterations)
+		return
+	}
+	storage.DummyPasswordVerify(password)
 }
 
 func (s *Server) sleepLoginFailDelay(ctx context.Context) {
@@ -693,10 +885,14 @@ func parseMinLossRub(raw string, defaultVal int64) int64 {
 }
 
 func (s *Server) activeControlPercent(ctx context.Context) int {
-	if s.db == nil {
+	return s.activeControlPercentDB(ctx, s.db)
+}
+
+func (s *Server) activeControlPercentDB(ctx context.Context, db *sql.DB) int {
+	if db == nil {
 		return s.cfg.ControlPercent
 	}
-	pct, err := storage.GetControlPercent(ctx, s.db, s.cfg.ControlPercent)
+	pct, err := storage.GetControlPercent(ctx, db, s.cfg.ControlPercent)
 	if err != nil {
 		s.logger.Warn("load active control_percent failed", "err", err)
 		return s.cfg.ControlPercent
@@ -705,14 +901,199 @@ func (s *Server) activeControlPercent(ctx context.Context) int {
 }
 
 func (s *Server) hasActiveAssignments(ctx context.Context) bool {
-	if s.db == nil {
+	return s.hasActiveAssignmentsDB(ctx, s.db)
+}
+
+func (s *Server) hasActiveAssignmentsDB(ctx context.Context, db *sql.DB) bool {
+	if db == nil {
 		return false
 	}
 	var cnt int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM work_assignments WHERE is_active = 1`).Scan(&cnt); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM work_assignments WHERE is_active = 1`).Scan(&cnt); err != nil {
 		return false
 	}
 	return cnt > 0
+}
+
+func (s *Server) requestDB(ctx context.Context, sess Session) (*sql.DB, func(), error) {
+	if !s.cfg.DemoMode || s.sandboxes == nil {
+		return s.db, func() {}, nil
+	}
+	if sess.SandboxReadOnly {
+		tpl := sess.SandboxTemplate
+		if tpl == "" {
+			tpl = templateNameForDemo(s.cfg.DemoAutoSeed, s.defaultControlPercent())
+		}
+		roDB, err := s.sandboxes.ReadOnlyDB(ctx, tpl)
+		if err != nil {
+			return nil, nil, err
+		}
+		return roDB, func() {}, nil
+	}
+	if sess.SandboxID != "" {
+		return s.sandboxes.AcquireDB(ctx, sess.SandboxID)
+	}
+	if !sess.Authenticated {
+		return s.db, func() {}, nil
+	}
+	return nil, nil, ErrSandboxNotFound
+}
+
+func (s *Server) handleSandboxExpired(w http.ResponseWriter, r *http.Request, sess Session) {
+	if sess.ID != "" {
+		s.sessions.Delete(sess.ID)
+	}
+	s.clearSessionCookie(w, r)
+	if isUnauthenticatedAPIOrMutating(r) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if s.cfg.PublicLanding {
+		http.Redirect(w, r, "/landing", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) handleSandboxAcquireError(w http.ResponseWriter, r *http.Request, sess Session, err error, logMsg string) {
+	if errors.Is(err, ErrSandboxNotFound) {
+		s.handleSandboxExpired(w, r, sess)
+		return
+	}
+	if errors.Is(err, ErrSandboxBusy) {
+		w.Header().Set("Retry-After", "5")
+		if s.logger != nil {
+			s.logger.Warn("demo sandbox busy", "err", err)
+		}
+		http.Error(w, "Песочница временно занята. Повторите попытку через 5 сек.", http.StatusTooManyRequests)
+		return
+	}
+	if s.logger != nil {
+		s.logger.Error(logMsg, "err", err)
+	}
+	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+}
+
+func (s *Server) newDemoAuthMeta(operatorName, templateName, clientIP string) AuthSessionMeta {
+	if s.sandboxes == nil {
+		return AuthSessionMeta{
+			OperatorName: operatorName,
+			Role:         storage.RoleOwner,
+		}
+	}
+	roFallback := func() AuthSessionMeta {
+		roTpl := templateName
+		if roTpl == sandboxTplEmpty {
+			roTpl = sandboxTplAB7030
+		}
+		return AuthSessionMeta{
+			OperatorName:    operatorName,
+			Role:            storage.RoleOwner,
+			SandboxReadOnly: true,
+			SandboxTemplate: roTpl,
+		}
+	}
+	if s.demoSandboxCreateIPLimiter != nil && clientIP != "" {
+		if allowed, retryAfter := s.demoSandboxCreateIPLimiter.AllowAndRecord(clientIP); !allowed {
+			if s.logger != nil {
+				s.logger.Warn("demo sandbox creation IP rate limit reached, entering read-only fallback",
+					"retry_after_sec", retryAfterSeconds(retryAfter))
+			}
+			return roFallback()
+		}
+	}
+	sbID, err := s.sandboxes.CreateSandboxForIP(templateName, clientIP)
+	if err != nil {
+		if errors.Is(err, ErrSandboxLimitReached) || errors.Is(err, ErrSandboxIPLimitReached) {
+			if s.logger != nil {
+				s.logger.Warn("demo sandbox limit reached, entering read-only fallback", "reason", err)
+			}
+			return roFallback()
+		}
+		if s.logger != nil {
+			s.logger.Error("create demo sandbox failed, using read-only fallback", "err", err)
+		}
+		return AuthSessionMeta{
+			OperatorName:    operatorName,
+			Role:            storage.RoleOwner,
+			SandboxReadOnly: true,
+			SandboxTemplate: templateName,
+		}
+	}
+	return AuthSessionMeta{
+		OperatorName:    operatorName,
+		Role:            storage.RoleOwner,
+		SandboxID:       sbID,
+		SandboxTemplate: templateName,
+	}
+}
+
+func (s *Server) importerForDB(db *sql.DB) *ingest.Importer {
+	if db == s.db && s.importer != nil {
+		return s.importer
+	}
+	return ingest.NewImporter(db, ingest.Options{
+		ControlPercent: s.cfg.ControlPercent,
+		MinLossMinor:   s.cfg.MinLossMinor(),
+		VIPLossMinor:   s.cfg.VIPLossMinor(),
+		WindowDays:     s.cfg.WindowDays,
+		Currency:       domain.DefaultCurrency,
+		ScoringPreset:  s.cfg.ScoringPreset,
+	}, s.pendingStore)
+}
+
+func (s *Server) cohortForDB(db *sql.DB) *cohort.Service {
+	if db == s.db && s.cohortSvc != nil {
+		return s.cohortSvc
+	}
+	return cohort.NewService(db).WithLogger(s.logger).WithScoringPreset(s.cfg.ScoringPreset)
+}
+
+func (s *Server) reportForDB(db *sql.DB) *report.Service {
+	if db == s.db && s.reportSvc != nil {
+		return s.reportSvc
+	}
+	return report.NewService(db)
+}
+
+func (s *Server) recordAudit(ctx context.Context, sess Session, eventType string, accountID *int64, details any) {
+	if s.cfg.DemoMode || s.db == nil {
+		return
+	}
+	var actorUserID *int64
+	actorName := "legacy_owner"
+	if sess.UserID > 0 {
+		uid := sess.UserID
+		actorUserID = &uid
+		if strings.TrimSpace(sess.Username) != "" {
+			actorName = sess.Username
+		} else {
+			actorName = fmt.Sprintf("user_%d", uid)
+		}
+	}
+	s.recordAuditRaw(ctx, actorUserID, actorName, effectiveSessionRole(sess), eventType, accountID, details)
+}
+
+func (s *Server) recordAuditRaw(ctx context.Context, actorUserID *int64, actorName, actorRole, eventType string, accountID *int64, details any) {
+	if s.cfg.DemoMode || s.db == nil {
+		return
+	}
+	detailsJSON := "{}"
+	if details != nil {
+		if b, err := json.Marshal(details); err == nil {
+			detailsJSON = string(b)
+		}
+	}
+	if err := storage.AppendAuditLog(ctx, s.db, storage.AuditEntry{
+		ActorUserID: actorUserID,
+		ActorName:   actorName,
+		ActorRole:   actorRole,
+		EventType:   eventType,
+		AccountID:   accountID,
+		DetailsJSON: detailsJSON,
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("append audit_log failed", "event_type", eventType, "err", err)
+	}
 }
 
 func (s *Server) defaultControlPercent() int {
@@ -773,6 +1154,8 @@ func parseTemplates(assets fs.FS, loc *time.Location) (map[string]*template.Temp
 		"queue.html",
 		"customer.html",
 		"report.html",
+		"admin_users.html",
+		"admin_audit.html",
 		"error.html",
 	}
 	out := make(map[string]*template.Template, len(pages))
@@ -966,6 +1349,54 @@ func templateFuncs(loc *time.Location) template.FuncMap {
 				return "Вкл"
 			}
 			return "Выкл"
+		},
+		"roleLabelRU": func(role string) string {
+			switch role {
+			case storage.RoleOwner:
+				return "Владелец"
+			case storage.RoleSeniorOperator:
+				return "Старший оператор"
+			case storage.RoleOperator:
+				return "Оператор"
+			default:
+				return role
+			}
+		},
+		"auditEventRU": func(ev string) string {
+			switch ev {
+			case "login_success":
+				return "Успешный вход"
+			case "login_failed":
+				return "Неудачный вход"
+			case "logout":
+				return "Выход"
+			case "import_completed":
+				return "Импорт завершён"
+			case "import_awaiting_confirm":
+				return "Импорт ждёт подтверждения"
+			case "customer_action":
+				return "Действие по клиенту"
+			case "customer_erased":
+				return "Обезличивание (152-ФЗ)"
+			case "queue_exported":
+				return "Экспорт очереди CSV"
+			case "user_created":
+				return "Создан пользователь"
+			case "user_updated":
+				return "Обновлён пользователь"
+			case "user_disabled":
+				return "Отключён пользователь"
+			case "role_denied":
+				return "Отказ по роли"
+			default:
+				return ev
+			}
+		},
+		"formatAccountIDPtr": func(id *int64) string {
+			if id == nil || *id <= 0 {
+				return "—"
+			}
+			return strconv.FormatInt(*id, 10)
 		},
 		"add": func(a, b int) int { return a + b },
 		"sub": func(a, b int) int { return a - b },

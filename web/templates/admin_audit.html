@@ -1,0 +1,59 @@
+{{define "content"}}
+<div class="ant-page-header">
+  <div class="ant-page-header-row">
+    <div class="ant-page-header-main">
+      <h1>Журнал аудита</h1>
+      <p class="page-subtitle">Неизменяемый журнал событий безопасности и действий (только добавление записей) без персональных данных (152-ФЗ).</p>
+    </div>
+    <nav class="admin-subnav" aria-label="Подразделы администрирования">
+      <a class="btn btn-sm" href="/admin/users" data-testid="admin-tab-users">Пользователи</a>
+      <a class="btn btn-sm btn-primary" href="/admin/audit" aria-current="page" data-testid="admin-tab-audit">Журнал аудита</a>
+    </nav>
+  </div>
+</div>
+
+<div class="ant-page-body">
+  <section class="card card-table">
+    <div class="card-head">
+      <h2>Последние записи аудита</h2>
+      {{if .Entries}}<span class="card-head-meta">Показано: {{len .Entries}}</span>{{end}}
+    </div>
+    {{if .Entries}}
+    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
+    <div class="table-wrapper" tabindex="0" role="region" aria-label="Журнал аудита безопасности">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">ID</th>
+            <th scope="col">Время</th>
+            <th scope="col">Событие</th>
+            <th scope="col">Актор</th>
+            <th scope="col">Роль</th>
+            <th scope="col">Клиент ID</th>
+            <th scope="col">Детали</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Entries}}
+          <tr>
+            <td class="mono">#{{.ID}}</td>
+            <td class="mono nowrap">{{formatDateTimeRU .CreatedAt}}</td>
+            <td>{{auditEventRU .EventType}} <span class="mono muted text-sm">({{.EventType}})</span></td>
+            <td class="mono">{{.ActorName}}</td>
+            <td>{{if .ActorRole}}{{roleLabelRU .ActorRole}}{{else}}—{{end}}</td>
+            <td class="mono">{{formatAccountIDPtr .AccountID}}</td>
+            <td class="mono text-sm admin-audit-details">{{.DetailsJSON}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-state">
+      <div class="empty-state-title">Записей аудита пока нет</div>
+      <p class="empty-state-desc">События входа, импорта, экспорта, обезличивания и смены ролей фиксируются автоматически.</p>
+    </div>
+    {{end}}
+  </section>
+</div>
+{{end}}

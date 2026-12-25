@@ -242,7 +242,17 @@ func TestDemoSeedManagerActionsBreakdown(t *testing.T) {
 			}
 			defer srv.Close()
 
-			qDay1, err := srv.cohortSvc.ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1, PageSize: cohort.MaxPageSize})
+			sbID, err := srv.sandboxes.CreateSandbox(templateNameForDemo(true, tc.controlPercent))
+			if err != nil {
+				t.Fatalf("CreateSandbox: %v", err)
+			}
+			sbDB, release, err := srv.sandboxes.AcquireDB(ctx, sbID)
+			if err != nil {
+				t.Fatalf("AcquireDB: %v", err)
+			}
+			defer release()
+
+			qDay1, err := srv.cohortForDB(sbDB).ListQueue(ctx, cohort.QueueFilter{Tab: cohort.TabWork, Page: 1, PageSize: cohort.MaxPageSize})
 			if err != nil {
 				t.Fatalf("ListQueue Day 1: %v", err)
 			}
@@ -260,14 +270,14 @@ func TestDemoSeedManagerActionsBreakdown(t *testing.T) {
 			}
 
 			srv.demoSeedMu.Lock()
-			adv, _, err := srv.advanceDemoToDay8(ctx, "test-advance")
+			adv, _, err := srv.advanceDemoToDay8DB(ctx, sbDB, "test-advance")
 			srv.demoSeedMu.Unlock()
 			if err != nil || !adv {
 				t.Fatalf("advanceDemoToDay8: adv=%v err=%v", adv, err)
 			}
 
 			var ctrlActions int
-			if err := db.QueryRow(`
+			if err := sbDB.QueryRow(`
 				SELECT COUNT(1) FROM action_logs al
 				JOIN work_assignments wa ON wa.id = al.assignment_id
 				WHERE wa.cohort = 'control'
@@ -278,7 +288,7 @@ func TestDemoSeedManagerActionsBreakdown(t *testing.T) {
 				t.Fatalf("control action_logs = %d, want 0", ctrlActions)
 			}
 
-			rep, err := srv.reportSvc.BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: tc.controlPercent == 0})
+			rep, err := srv.reportForDB(sbDB).BuildReport(ctx, report.Filter{WindowDays: 30, NoControlMode: tc.controlPercent == 0})
 			if err != nil {
 				t.Fatalf("BuildReport: %v", err)
 			}

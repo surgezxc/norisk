@@ -91,11 +91,13 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 	srv.loginFailDelay = 0
 	defer srv.Close()
 
-	// AutoSeed populated clean Day 1 (Snapshot 1) on startup.
+	// AutoSeed populated clean Day 1 (Snapshot 1) reference template on startup.
 	var completedRuns int
-	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completedRuns); err != nil {
-		t.Fatalf("query score_runs: %v", err)
-	}
+	withDemoTemplateDB(t, srv, sandboxTplAB7030, func(tplDB *sql.DB) {
+		if err := tplDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&completedRuns); err != nil {
+			t.Fatalf("query score_runs: %v", err)
+		}
+	})
 	if completedRuns != 1 {
 		t.Fatalf("expected 1 auto-seeded completed score_run (Day 1), got %d", completedRuns)
 	}
@@ -190,9 +192,11 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 
 	// Re-checking demo_start must NOT duplicate runs when Day 1 is already seeded in same mode.
 	var runsAfterStart int
-	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterStart); err != nil {
-		t.Fatalf("query runs after start: %v", err)
-	}
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		if err := sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterStart); err != nil {
+			t.Fatalf("query runs after start: %v", err)
+		}
+	})
 	if runsAfterStart != 1 {
 		t.Fatalf("completed runs after /demo/start = %d, want 1", runsAfterStart)
 	}
@@ -206,18 +210,20 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("Day 1 /queue must not contain 'Снижен' badges")
 	}
 	var coldWorkCount int
-	if err := db.QueryRow(`
-		SELECT COUNT(1) FROM accounts a
-		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
-		WHERE wa.cohort IN ('work', 'vip_work') AND COALESCE(a.risk_score, 0) < 70
-	`).Scan(&coldWorkCount); err != nil {
-		t.Fatalf("count cold work accounts on Day 1: %v", err)
-	}
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		if err := sbDB.QueryRow(`
+			SELECT COUNT(1) FROM accounts a
+			JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
+			WHERE wa.cohort IN ('work', 'vip_work') AND COALESCE(a.risk_score, 0) < 70
+		`).Scan(&coldWorkCount); err != nil {
+			t.Fatalf("count cold work accounts on Day 1: %v", err)
+		}
+	})
 	if coldWorkCount != 0 {
 		t.Fatalf("Day 1 cold work accounts = %d, want 0", coldWorkCount)
 	}
 
-	acc001ID := lookupAccountID(t, db, "demo_001")
+	acc001ID := lookupSandboxAccountID(t, srv, authCookie, "demo_001")
 	const userNote = "Личный контакт пользователя с демо"
 	actRec := postForm(t, srv, authCookie, authSess.CSRFToken, "/customers/"+strconv.FormatInt(acc001ID, 10)+"/actions", url.Values{
 		"status": {"contacted"},
@@ -249,32 +255,35 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Fatalf("duplicate POST /demo/advance = %d loc=%q, want 303 /report", advDupRec.Code, advDupRec.Header().Get("Location"))
 	}
 	var runsAfterAdvance int
-	if err := db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterAdvance); err != nil {
-		t.Fatalf("query runs after advance: %v", err)
-	}
+	var demo001Logs int
+	var demo001LastNote string
+	var controlLogs int
+	var repStruct report.Report
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		if err := sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterAdvance); err != nil {
+			t.Fatalf("query runs after advance: %v", err)
+		}
+		if err := sbDB.QueryRow(`SELECT COUNT(1), COALESCE(MAX(note), '') FROM action_logs WHERE account_id = ?`, acc001ID).Scan(&demo001Logs, &demo001LastNote); err != nil {
+			t.Fatalf("query demo_001 action_logs: %v", err)
+		}
+		if err := sbDB.QueryRow(`
+			SELECT COUNT(1) FROM action_logs al
+			JOIN work_assignments wa ON wa.id = al.assignment_id
+			WHERE wa.cohort = 'control'
+		`).Scan(&controlLogs); err != nil {
+			t.Fatalf("query control action_logs: %v", err)
+		}
+	})
 	if runsAfterAdvance != 2 {
 		t.Fatalf("completed runs after /demo/advance = %d, want 2", runsAfterAdvance)
 	}
 
 	// User's click/note on demo_001 was preserved (1 action_log row, not overwritten).
-	var demo001Logs int
-	var demo001LastNote string
-	if err := db.QueryRow(`SELECT COUNT(1), COALESCE(MAX(note), '') FROM action_logs WHERE account_id = ?`, acc001ID).Scan(&demo001Logs, &demo001LastNote); err != nil {
-		t.Fatalf("query demo_001 action_logs: %v", err)
-	}
 	if demo001Logs != 1 || demo001LastNote != userNote {
 		t.Fatalf("demo_001 action_logs overwritten: count=%d note=%q, want 1 / %q", demo001Logs, demo001LastNote, userNote)
 	}
 
 	// Control cohort MUST have strictly 0 action_logs entries.
-	var controlLogs int
-	if err := db.QueryRow(`
-		SELECT COUNT(1) FROM action_logs al
-		JOIN work_assignments wa ON wa.id = al.assignment_id
-		WHERE wa.cohort = 'control'
-	`).Scan(&controlLogs); err != nil {
-		t.Fatalf("query control action_logs: %v", err)
-	}
 	if controlLogs != 0 {
 		t.Fatalf("control cohort action_logs = %d, want 0", controlLogs)
 	}
@@ -294,7 +303,9 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 		t.Errorf("GET /report must not show low-sample-warning on 70/30 demo dataset")
 	}
 
-	repStruct, err := srv.reportSvc.BuildReport(context.Background(), report.Filter{WindowDays: 30, MinLossMinor: 0})
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		repStruct, err = srv.reportForDB(sbDB).BuildReport(context.Background(), report.Filter{WindowDays: 30, MinLossMinor: 0})
+	})
 	if err != nil {
 		t.Fatalf("BuildReport: %v", err)
 	}
@@ -434,8 +445,10 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 	}
 
 	var runsAfterReset, actionsAfterReset, eventsAfterReset, feedbackAfterReset int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReset)
-	_ = db.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsAfterReset)
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReset)
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM action_logs`).Scan(&actionsAfterReset)
+	})
 	_ = db.QueryRow(`SELECT COUNT(1) FROM product_events`).Scan(&eventsAfterReset)
 	_ = db.QueryRow(`SELECT COUNT(1) FROM feedback_entries`).Scan(&feedbackAfterReset)
 
@@ -453,14 +466,16 @@ func TestPublicLandingFlowDemoStartFeedbackResetAndReferrer(t *testing.T) {
 	}
 
 	// Edge case: if DB has 0 completed runs, ensureDemoSeeded cleanly seeds Day 1.
-	if err := srv.resetDemoTablesWithControlTx(context.Background(), nil); err != nil {
-		t.Fatalf("reset demo tables for empty DB simulation: %v", err)
-	}
-	if err := srv.ensureDemoSeeded(context.Background(), "reseed-test"); err != nil {
-		t.Fatalf("ensureDemoSeeded on empty DB: %v", err)
-	}
 	var runsAfterReseed int
-	_ = db.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReseed)
+	withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+		if err := srv.resetDemoTablesWithControlTxDB(context.Background(), sbDB, nil); err != nil {
+			t.Fatalf("reset demo tables for empty DB simulation: %v", err)
+		}
+		if err := srv.ensureDemoSeededDB(context.Background(), sbDB, "reseed-test"); err != nil {
+			t.Fatalf("ensureDemoSeeded on empty DB: %v", err)
+		}
+		_ = sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs WHERE status = 'completed'`).Scan(&runsAfterReseed)
+	})
 	if runsAfterReseed != 1 {
 		t.Fatalf("expected 1 run after empty DB reseed, got %d", runsAfterReseed)
 	}
@@ -1379,9 +1394,12 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 		if startBlockedRec.Code != http.StatusSeeOther || startBlockedRec.Header().Get("Location") != "/queue?cooldown=1" {
 			t.Fatalf("soft-cooldown /demo/start = %d loc=%q, want 303 /queue?cooldown=1", startBlockedRec.Code, startBlockedRec.Header().Get("Location"))
 		}
-		if gotPct := srv.activeControlPercent(ctx); gotPct != 0 {
-			t.Fatalf("activeControlPercent after cooldown /demo/start = %d, want 0", gotPct)
-		}
+		blockedCookie := extractCookie(t, startBlockedRec.Result(), SessionCookieName)
+		withSessionSandboxDB(t, srv, blockedCookie, func(sbDB *sql.DB) {
+			if gotPct := srv.activeControlPercentDB(ctx, sbDB); gotPct != 0 {
+				t.Fatalf("activeControlPercent after cooldown /demo/start = %d, want 0", gotPct)
+			}
+		})
 
 		// 4. POST /demo/reset from another IP during cooldown -> 429 + Retry-After.
 		resetReq := httptest.NewRequest(http.MethodPost, "http://example.local/demo/reset", strings.NewReader(url.Values{
@@ -1400,7 +1418,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 		}
 
 		// 5. POST /customers/{id}/erase during cooldown -> 429 + Retry-After, and account is NOT erased.
-		accID := lookupAccountID(t, db, "demo_001")
+		accID := lookupSandboxAccountID(t, srv, authCookie, "demo_001")
 		eraseReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("http://example.local/customers/%d/erase", accID), strings.NewReader(url.Values{
 			"_csrf":   {authSess.CSRFToken},
 			"confirm": {"УДАЛИТЬ"},
@@ -1417,18 +1435,22 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 			t.Fatalf("blocked /erase = %d Retry-After=%q, want 429 + Retry-After", eraseRec.Code, eraseRec.Header().Get("Retry-After"))
 		}
 		var erasedAt sql.NullString
-		if err := db.QueryRowContext(ctx, `SELECT erased_at FROM accounts WHERE id = ?`, accID).Scan(&erasedAt); err != nil {
-			t.Fatalf("query erased_at: %v", err)
-		}
+		withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+			if err := sbDB.QueryRowContext(ctx, `SELECT erased_at FROM accounts WHERE id = ?`, accID).Scan(&erasedAt); err != nil {
+				t.Fatalf("query erased_at: %v", err)
+			}
+		})
 		if erasedAt.Valid {
 			t.Fatal("account was erased despite active cooldown")
 		}
 
 		// 6. POST /demo/load (step=1 and step=all) during cooldown -> 429 + Retry-After, DB is NOT reset.
 		var runsBefore int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs`).Scan(&runsBefore); err != nil {
-			t.Fatalf("count score_runs before blocked /demo/load: %v", err)
-		}
+		withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+			if err := sbDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs`).Scan(&runsBefore); err != nil {
+				t.Fatalf("count score_runs before blocked /demo/load: %v", err)
+			}
+		})
 		for _, step := range []string{"1", "all"} {
 			loadReq := httptest.NewRequest(http.MethodPost, "http://example.local/demo/load", strings.NewReader(url.Values{
 				"_csrf":      {authSess.CSRFToken},
@@ -1446,17 +1468,19 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 			if loadRec.Code != http.StatusTooManyRequests || loadRec.Header().Get("Retry-After") == "" {
 				t.Fatalf("blocked /demo/load step=%s = %d Retry-After=%q, want 429 + Retry-After", step, loadRec.Code, loadRec.Header().Get("Retry-After"))
 			}
-			if gotPct := srv.activeControlPercent(ctx); gotPct != 0 {
-				t.Fatalf("activeControlPercent after blocked /demo/load step=%s = %d, want 0", step, gotPct)
-			}
-			var runsAfter int
-			if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs`).Scan(&runsAfter); err != nil {
-				t.Fatalf("count score_runs after blocked /demo/load step=%s: %v", step, err)
-			}
-			if runsAfter != runsBefore {
-				t.Fatalf("score_runs count changed after blocked /demo/load step=%s: %d -> %d", step, runsBefore, runsAfter)
-			}
-			if stillID := lookupAccountID(t, db, "demo_001"); stillID != accID {
+			withSessionSandboxDB(t, srv, authCookie, func(sbDB *sql.DB) {
+				if gotPct := srv.activeControlPercentDB(ctx, sbDB); gotPct != 0 {
+					t.Fatalf("activeControlPercent after blocked /demo/load step=%s = %d, want 0", step, gotPct)
+				}
+				var runsAfter int
+				if err := sbDB.QueryRowContext(ctx, `SELECT COUNT(1) FROM score_runs`).Scan(&runsAfter); err != nil {
+					t.Fatalf("count score_runs after blocked /demo/load step=%s: %v", step, err)
+				}
+				if runsAfter != runsBefore {
+					t.Fatalf("score_runs count changed after blocked /demo/load step=%s: %d -> %d", step, runsBefore, runsAfter)
+				}
+			})
+			if stillID := lookupSandboxAccountID(t, srv, authCookie, "demo_001"); stillID != accID {
 				t.Fatalf("account id changed after blocked /demo/load step=%s: %d -> %d", step, accID, stillID)
 			}
 		}
@@ -1538,7 +1562,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 				defer srv.Close()
 
 				cookie, csrf, _ := loginViaHTTP(t, srv, "", "")
-				origID := lookupAccountID(t, db, "demo_001")
+				origID := lookupSandboxAccountID(t, srv, cookie, "demo_001")
 
 				// First reload on existing autoseeded DB succeeds and consumes cooldown.
 				firstLoad := postForm(t, srv, cookie, csrf, "/demo/load", url.Values{
@@ -1548,7 +1572,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 				if firstLoad.Code != http.StatusOK {
 					t.Fatalf("first /demo/load step=%s = %d, want 200; body=%s", step, firstLoad.Code, firstLoad.Body.String())
 				}
-				reloadedID := lookupAccountID(t, db, "demo_001")
+				reloadedID := lookupSandboxAccountID(t, srv, cookie, "demo_001")
 				if reloadedID == origID {
 					t.Fatalf("expected /demo/load step=%s to reset and reseed accounts", step)
 				}
@@ -1561,10 +1585,12 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 				if secondLoad.Code != http.StatusTooManyRequests || secondLoad.Header().Get("Retry-After") == "" {
 					t.Fatalf("second /demo/load step=%s = %d Retry-After=%q, want 429 + Retry-After", step, secondLoad.Code, secondLoad.Header().Get("Retry-After"))
 				}
-				if gotPct := srv.activeControlPercent(ctx); gotPct != 0 {
-					t.Fatalf("activeControlPercent after blocked /demo/load step=%s = %d, want 0", step, gotPct)
-				}
-				if afterID := lookupAccountID(t, db, "demo_001"); afterID != reloadedID {
+				withSessionSandboxDB(t, srv, cookie, func(sbDB *sql.DB) {
+					if gotPct := srv.activeControlPercentDB(ctx, sbDB); gotPct != 0 {
+						t.Fatalf("activeControlPercent after blocked /demo/load step=%s = %d, want 0", step, gotPct)
+					}
+				})
+				if afterID := lookupSandboxAccountID(t, srv, cookie, "demo_001"); afterID != reloadedID {
 					t.Fatalf("account id changed after blocked /demo/load step=%s: %d -> %d", step, reloadedID, afterID)
 				}
 			})
@@ -1596,7 +1622,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 		defer srv.Close()
 
 		cookie, csrf, _ := loginViaHTTP(t, srv, "", "")
-		accID := lookupAccountID(t, db, "demo_001")
+		accID := lookupSandboxAccountID(t, srv, cookie, "demo_001")
 
 		// Invalid confirm returns 400 and does NOT consume cooldown.
 		badErase := postForm(t, srv, cookie, csrf, fmt.Sprintf("/customers/%d/erase", accID), url.Values{
@@ -1663,6 +1689,7 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 
 		start := make(chan struct{})
 		codes := make([]int, 2)
+		respCookies := make([]*http.Cookie, 2)
 		var wg sync.WaitGroup
 		sendStart := func(idx int, clientIP string, cookie *http.Cookie, csrf string) {
 			defer wg.Done()
@@ -1679,6 +1706,9 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, req)
 			codes[idx] = rec.Code
+			if rec.Code == http.StatusSeeOther {
+				respCookies[idx] = extractCookie(t, rec.Result(), SessionCookieName)
+			}
 		}
 		wg.Add(2)
 		go sendStart(0, "198.51.100.71", c1, csrf1)
@@ -1690,9 +1720,11 @@ func TestDemoDestructiveCooldownAndInsecureCookieWarning(t *testing.T) {
 			if code != http.StatusSeeOther {
 				t.Fatalf("concurrent POST /demo/start[%d] = %d, want 303 (codes=%v)", i, code, codes)
 			}
-		}
-		if gotPct := srv.activeControlPercent(ctx); gotPct != 0 {
-			t.Fatalf("activeControlPercent = %d, want 0", gotPct)
+			withSessionSandboxDB(t, srv, respCookies[i], func(sbDB *sql.DB) {
+				if gotPct := srv.activeControlPercentDB(ctx, sbDB); gotPct != 0 {
+					t.Fatalf("session[%d] activeControlPercent = %d, want 0", i, gotPct)
+				}
+			})
 		}
 	})
 }

@@ -178,6 +178,46 @@ func lookupAccountID(t *testing.T, db *sql.DB, externalID string) int64 {
 	return id
 }
 
+func withSessionSandboxDB(t *testing.T, srv *Server, cookie *http.Cookie, fn func(db *sql.DB)) {
+	t.Helper()
+	if srv == nil || srv.sandboxes == nil || cookie == nil {
+		fn(srv.db)
+		return
+	}
+	sess, ok := srv.sessions.Get(cookie.Value)
+	if !ok {
+		t.Fatalf("session not found for cookie")
+	}
+	db, release, err := srv.requestDB(context.Background(), sess)
+	if err != nil {
+		t.Fatalf("requestDB: %v", err)
+	}
+	defer release()
+	fn(db)
+}
+
+func lookupSandboxAccountID(t *testing.T, srv *Server, cookie *http.Cookie, externalID string) int64 {
+	t.Helper()
+	var id int64
+	withSessionSandboxDB(t, srv, cookie, func(db *sql.DB) {
+		id = lookupAccountID(t, db, externalID)
+	})
+	return id
+}
+
+func withDemoTemplateDB(t *testing.T, srv *Server, tplName string, fn func(db *sql.DB)) {
+	t.Helper()
+	if srv == nil || srv.sandboxes == nil {
+		fn(srv.db)
+		return
+	}
+	db, err := srv.sandboxes.ReadOnlyDB(context.Background(), tplName)
+	if err != nil {
+		t.Fatalf("ReadOnlyDB(%s): %v", tplName, err)
+	}
+	fn(db)
+}
+
 func TestDemoFullLifecycle(t *testing.T) {
 	cfg := config.Config{
 		Addr:           ":8080",
@@ -312,8 +352,8 @@ func TestDemoFullLifecycle(t *testing.T) {
 	}
 
 	// 6. Customer card + actions: contacted -> undone -> contacted on demo_001, quick skipped on demo_002.
-	acc001ID := lookupAccountID(t, srv.db, "demo_001")
-	acc002ID := lookupAccountID(t, srv.db, "demo_002")
+	acc001ID := lookupSandboxAccountID(t, srv, cookie, "demo_001")
+	acc002ID := lookupSandboxAccountID(t, srv, cookie, "demo_002")
 
 	cardRec := getPage(t, srv, cookie, fmt.Sprintf("/customers/%d", acc001ID), false, "")
 	if cardRec.Code != http.StatusOK {
@@ -396,9 +436,11 @@ func TestDemoFullLifecycle(t *testing.T) {
 		t.Fatalf("duplicate step=2 response = %d body=%s", dupStep2.Code, dupStep2.Body.String())
 	}
 	var runsCount int
-	if err := srv.db.QueryRow(`SELECT COUNT(1) FROM score_runs`).Scan(&runsCount); err != nil {
-		t.Fatalf("count score_runs: %v", err)
-	}
+	withSessionSandboxDB(t, srv, cookie, func(sbDB *sql.DB) {
+		if err := sbDB.QueryRow(`SELECT COUNT(1) FROM score_runs`).Scan(&runsCount); err != nil {
+			t.Fatalf("count score_runs: %v", err)
+		}
+	})
 	if runsCount != 2 {
 		t.Fatalf("score_runs count after duplicate step=2 = %d, want 2", runsCount)
 	}
@@ -430,22 +472,24 @@ func TestDemoFullLifecycle(t *testing.T) {
 	if resetRec.Code != http.StatusOK || !strings.Contains(resetRec.Body.String(), "Данные песочницы очищены") {
 		t.Fatalf("POST /demo/reset failed: status=%d body=%s", resetRec.Code, resetRec.Body.String())
 	}
-	for _, tbl := range []string{"service_events", "action_logs", "work_assignments", "services", "accounts", "score_runs", "erased_external_ids"} {
-		var cnt int
-		if err := srv.db.QueryRow("SELECT COUNT(1) FROM " + tbl).Scan(&cnt); err != nil {
-			t.Fatalf("count %s: %v", tbl, err)
+	withSessionSandboxDB(t, srv, cookie, func(sbDB *sql.DB) {
+		for _, tbl := range []string{"service_events", "action_logs", "work_assignments", "services", "accounts", "score_runs", "erased_external_ids"} {
+			var cnt int
+			if err := sbDB.QueryRow("SELECT COUNT(1) FROM " + tbl).Scan(&cnt); err != nil {
+				t.Fatalf("count %s: %v", tbl, err)
+			}
+			if cnt != 0 {
+				t.Errorf("table %s has %d rows after demo reset, want 0", tbl, cnt)
+			}
 		}
-		if cnt != 0 {
-			t.Errorf("table %s has %d rows after demo reset, want 0", tbl, cnt)
+		var saltLen int
+		if err := sbDB.QueryRow(`SELECT LENGTH(value) FROM app_meta WHERE key = ?`, storage.MetaKeyPIIHashSalt).Scan(&saltLen); err != nil {
+			t.Fatalf("query app_meta salt after demo reset: %v", err)
 		}
-	}
-	var saltLen int
-	if err := srv.db.QueryRow(`SELECT LENGTH(value) FROM app_meta WHERE key = ?`, storage.MetaKeyPIIHashSalt).Scan(&saltLen); err != nil {
-		t.Fatalf("query app_meta salt after demo reset: %v", err)
-	}
-	if saltLen != 64 {
-		t.Errorf("app_meta pii_hash_salt length = %d after demo reset, want 64", saltLen)
-	}
+		if saltLen != 64 {
+			t.Errorf("app_meta pii_hash_salt length = %d after demo reset, want 64", saltLen)
+		}
+	})
 }
 
 func TestImportValidation422AndZeroPIILeak(t *testing.T) {
