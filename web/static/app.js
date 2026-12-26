@@ -532,4 +532,59 @@
       restorePendingFocus(target.id);
     }
   });
+
+  // Accessible form validation sync (:user-invalid <-> aria-invalid + aria-describedby).
+  const supportsUserInvalid = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('selector(:user-invalid)');
+  const interactedFields = new WeakSet();
+
+  function linkFieldError(el, shown) {
+    const errorId = el.getAttribute('data-error');
+    if (!errorId) return;
+    const ids = (el.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter(function (id) { return id && id !== errorId; });
+    if (shown) ids.push(errorId);
+    if (ids.length) el.setAttribute('aria-describedby', ids.join(' '));
+    else el.removeAttribute('aria-describedby');
+  }
+
+  function syncFieldValidation(el, forceInvalid) {
+    if (!(el instanceof Element) || !el.hasAttribute('data-error') || !el.validity) return;
+    const invalid = forceInvalid
+      ? !el.validity.valid
+      : supportsUserInvalid
+        ? el.matches(':user-invalid')
+        : interactedFields.has(el) && !el.validity.valid;
+    el.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    linkFieldError(el, invalid);
+  }
+
+  document.querySelectorAll('[data-error]').forEach(function (el) {
+    if (!el.hasAttribute('aria-invalid')) el.setAttribute('aria-invalid', 'false');
+  });
+
+  document.addEventListener('blur', function (event) {
+    if (!(event.target instanceof Element) || !event.target.hasAttribute('data-error')) return;
+    interactedFields.add(event.target);
+    syncFieldValidation(event.target, false);
+  }, true);
+
+  document.addEventListener('input', function (event) {
+    if (!(event.target instanceof Element) || !event.target.hasAttribute('data-error')) return;
+    if (event.target.getAttribute('aria-invalid') === 'true' || interactedFields.has(event.target)) {
+      syncFieldValidation(event.target, false);
+    }
+  });
+
+  document.addEventListener('change', function (event) {
+    if (!(event.target instanceof Element) || !event.target.hasAttribute('data-error')) return;
+    interactedFields.add(event.target);
+    syncFieldValidation(event.target, false);
+  });
+
+  document.addEventListener('invalid', function (event) {
+    if (!(event.target instanceof Element) || !event.target.hasAttribute('data-error')) return;
+    interactedFields.add(event.target);
+    syncFieldValidation(event.target, true);
+  }, true);
 })();

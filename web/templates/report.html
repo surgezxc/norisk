@@ -31,12 +31,10 @@
 
   <details class="help-disclosure">
     <summary class="help-disclosure-summary">
-      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5"/>
-        <path d="M10 9v4.5"/>
-        <path d="M10 6.5h.01"/>
-      </svg>
       <span>Словарь показателей отчёта</span>
+      <svg class="icon icon-sm help-disclosure-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m5.5 7.5 4.5 5 4.5-5"/>
+      </svg>
     </summary>
     <div class="help-disclosure-body">
       <div class="help-grid">
@@ -286,14 +284,14 @@
     <div class="card-head">
       <h2>{{if .NoControlMode}}Итоги по рабочей группе{{else}}Сравнение рабочей и контрольной групп{{end}}</h2>
     </div>
-    <div class="table-scroll-hint table-scroll-hint-wide" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="{{if .NoControlMode}}Итоги по рабочей группе{{else}}Сравнение рабочей и контрольной групп{{end}}" class="table-wrapper table-sticky-col">
       <table class="table-report" data-testid="itt-table">
+        <caption class="visually-hidden">{{if .NoControlMode}}Итоги по рабочей группе{{else}}Сравнение рабочей и контрольной групп{{end}}</caption>
         <thead>
           <tr>
             <th scope="col">Группа</th>
             <th scope="col" class="num">Назначено</th>
-            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">С&nbsp;исходом</th>
             <th scope="col" class="num">Продлили</th>
             <th scope="col" class="num">Ушли</th>
             <th scope="col" class="num">Смешанные</th>
@@ -339,14 +337,14 @@
     <div class="card-head">
       <h2>Разбивка рабочей группы по статусу контакта</h2>
     </div>
-    <div class="table-scroll-hint table-scroll-hint-wide" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Разбивка рабочей группы по статусу контакта" class="table-wrapper table-sticky-col">
       <table class="table-report" data-testid="work-breakdown-table">
+        <caption class="visually-hidden">Разбивка рабочей группы по статусу контакта</caption>
         <thead>
           <tr>
             <th scope="col">Статус контакта</th>
             <th scope="col" class="num">Назначено</th>
-            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">С&nbsp;исходом</th>
             <th scope="col" class="num">Продлили</th>
             <th scope="col" class="num">Ушли</th>
             <th scope="col" class="num">Смешанные</th>
@@ -404,14 +402,14 @@
       <h2>VIP-клиенты</h2>
       {{if not .NoControlMode}}<span class="card-head-meta">Вне общего сравнения</span>{{end}}
     </div>
-    <div class="table-scroll-hint table-scroll-hint-wide" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div tabindex="0" role="region" aria-label="Показатели VIP-клиентов" class="table-wrapper table-sticky-col">
       <table class="table-report">
+        <caption class="visually-hidden">Показатели VIP-клиентов</caption>
         <thead>
           <tr>
             <th scope="col">Группа</th>
             <th scope="col" class="num">Назначено</th>
-            <th scope="col" class="num">С исходом</th>
+            <th scope="col" class="num">С&nbsp;исходом</th>
             <th scope="col" class="num">Продлили</th>
             <th scope="col" class="num">Ушли</th>
             <th scope="col" class="num">Смешанные</th>
@@ -446,6 +444,7 @@
     </div>
     <div tabindex="0" role="region" aria-label="Причины обращений и потерь" class="table-wrapper">
       <table class="table-report" data-testid="reason-breakdown-table">
+        <caption class="visually-hidden">Причины обращений и фактических потерь</caption>
         <thead>
           <tr>
             <th scope="col">Причина</th>

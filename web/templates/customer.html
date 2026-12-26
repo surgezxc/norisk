@@ -94,7 +94,7 @@
             {{formatMoneyPtr .Detail.ExpectedLossMinor .Detail.Currency}}
           </div>
           {{if .Detail.NearestPaymentMinor}}
-          <span class="ant-stat-footer">Ближайший платёж: {{formatMoneyPtr .Detail.NearestPaymentMinor .Detail.Currency}}</span>
+          <span class="ant-stat-footer">Ближайший платёж: <span class="nowrap">{{formatMoneyPtr .Detail.NearestPaymentMinor .Detail.Currency}}</span></span>
           {{end}}
         </div>
 
@@ -135,9 +135,9 @@
           {{if .Detail.Services}}<span class="card-head-meta">{{len .Detail.Services}} усл.</span>{{end}}
         </div>
         {{if .Detail.Services}}
-        <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
         <div tabindex="0" role="region" aria-label="Таблица услуг клиента" class="table-wrapper">
           <table class="table-compact">
+            <caption class="visually-hidden">Услуги клиента и оценка риска</caption>
             <thead>
               <tr>
                 <th scope="col">Услуга / тариф</th>
@@ -300,7 +300,8 @@
         {{if .ReturnURL}}<input type="hidden" name="return_to" value="{{.ReturnURL}}">{{end}}
         <div class="field field-inline-md">
           <label for="erase-confirm">Введите <code>УДАЛИТЬ</code> для подтверждения</label>
-          <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="УДАЛИТЬ" required data-testid="erase-confirm-input">
+          <input id="erase-confirm" name="confirm" type="text" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="УДАЛИТЬ" required data-error="erase-confirm-error" data-testid="erase-confirm-input">
+          <span id="erase-confirm-error" class="field-error-msg">Введите слово УДАЛИТЬ для подтверждения.</span>
         </div>
         <button type="submit" class="btn btn-danger-outline" data-testid="erase-submit">
           <span class="spinner htmx-indicator" aria-hidden="true"></span>
@@ -316,6 +317,14 @@
   </div>
   {{end}}
 </div>
+{{end}}
+
+{{define "customer_action_htmx"}}
+{{template "action_panel" .}}
+{{if and .Authenticated (not .IsLanding)}}
+{{template "sidebar_status_oob" .}}
+{{template "sidebar_queue_badge_oob" .}}
+{{end}}
 {{end}}
 
 {{define "action_panel"}}
@@ -339,7 +348,20 @@
   {{end}}
 
   {{if .Detail.CanAct}}
+  {{$isHandled := or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}}
   <div class="stack-sm">
+    {{if $isHandled}}
+    <div class="action-next-bar">
+      {{if .Detail.NextAccountID}}
+      <a class="btn btn-primary btn-lg btn-block" href="{{.NextCustomerURL}}" data-testid="next-in-queue-link">
+        Следующий в очереди →
+      </a>
+      {{else}}
+      <span class="action-next-done" data-testid="next-in-queue-empty">Очередь завершена</span>
+      {{end}}
+    </div>
+    {{end}}
+
     <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
           hx-post="/customers/{{.Detail.AccountID}}/actions"
           hx-target="#action-panel" hx-swap="outerHTML"
@@ -370,26 +392,50 @@
         <input id="action-note" name="note" type="text" maxlength="1000" placeholder="Например: отправили счёт в тикет">
       </div>
 
-      <button type="submit" name="status" value="contacted" class="btn btn-primary btn-lg btn-block" data-testid="mark-contacted-btn">
-        <span>Отметить контакт</span>
-      </button>
+      {{if not $isHandled}}
+        {{if .Detail.NextAccountID}}
+        <button type="submit" name="status" value="contacted"
+                formaction="/customers/{{.Detail.AccountID}}/actions?next=1"
+                hx-post="/customers/{{.Detail.AccountID}}/actions?next=1"
+                hx-include="closest form"
+                hx-target="#action-panel" hx-swap="outerHTML"
+                hx-disabled-elt="#action-panel button[type='submit']"
+                class="btn btn-primary btn-lg btn-block" data-testid="mark-contacted-next-btn">
+          <span>Отметить и к следующему →</span>
+        </button>
 
-      <button type="submit" name="status" value="contacted"
-              formaction="/customers/{{.Detail.AccountID}}/actions?next=1"
-              hx-post="/customers/{{.Detail.AccountID}}/actions?next=1"
-              hx-include="closest form"
-              hx-target="#action-panel" hx-swap="outerHTML"
-              hx-disabled-elt="#action-panel button[type='submit']"
-              class="btn btn-block" data-testid="mark-contacted-next-btn">
-        <span>Отметить и к следующему →</span>
-      </button>
+        <button type="submit" name="status" value="contacted" class="btn btn-block" data-testid="mark-contacted-btn">
+          <span>Отметить контакт</span>
+        </button>
 
-      <div class="action-secondary-row">
-        <button type="submit" name="status" value="skipped" class="btn btn-sm btn-block" data-testid="mark-skipped-btn">Пропустить</button>
+        <div class="action-secondary-grid action-secondary-grid-next">
+          <button type="submit" name="status" value="skipped" class="btn btn-sm" data-testid="mark-skipped-btn">Пропустить</button>
+          <a class="btn btn-sm btn-next-link" href="{{.NextCustomerURL}}" data-testid="next-in-queue-link">Следующий в очереди →</a>
+        </div>
+        {{else}}
+        <button type="submit" name="status" value="contacted" class="btn btn-primary btn-lg btn-block" data-testid="mark-contacted-btn">
+          <span>Отметить контакт</span>
+        </button>
+
+        <div class="action-secondary-row">
+          <button type="submit" name="status" value="skipped" class="btn btn-sm btn-block" data-testid="mark-skipped-btn">Пропустить</button>
+        </div>
+
+        <div class="action-next-bar">
+          <span class="action-next-done" data-testid="next-in-queue-empty">Очередь завершена</span>
+        </div>
+        {{end}}
+      {{else}}
+      <div class="action-secondary-grid">
+        <button type="submit" name="status" value="contacted" class="btn btn-sm" data-testid="mark-contacted-btn">
+          <span>Отметить контакт</span>
+        </button>
+        <button type="submit" name="status" value="skipped" class="btn btn-sm" data-testid="mark-skipped-btn">Пропустить</button>
       </div>
+      {{end}}
     </form>
 
-    {{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}}
+    {{if $isHandled}}
     <form method="post" action="/customers/{{.Detail.AccountID}}/actions"
           hx-post="/customers/{{.Detail.AccountID}}/actions"
           hx-target="#action-panel" hx-swap="outerHTML"
@@ -399,19 +445,9 @@
       <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
       {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
       {{if .ReturnURL}}<input type="hidden" name="return_to" value="{{.ReturnURL}}">{{end}}
-      <button type="submit" class="btn btn-sm btn-block" data-testid="mark-undone-btn">Отменить отметку</button>
+      <button type="submit" class="btn btn-sm btn-ghost-muted btn-block" data-testid="mark-undone-btn">Отменить отметку</button>
     </form>
     {{end}}
-
-    <div class="action-next-bar">
-      {{if .Detail.NextAccountID}}
-      <a class="btn btn-block btn-next-link{{if or (eq .Detail.ActionStatus "contacted") (eq .Detail.ActionStatus "skipped")}} btn-next-ready{{end}}" href="{{.NextCustomerURL}}" data-testid="next-in-queue-link">
-        Следующий в очереди →
-      </a>
-      {{else}}
-      <span class="action-next-done" data-testid="next-in-queue-empty">Очередь завершена</span>
-      {{end}}
-    </div>
   </div>
   {{end}}
 

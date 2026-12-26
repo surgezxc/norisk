@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -837,13 +838,22 @@ func (s *Server) renderLoginStatus(w http.ResponseWriter, status int, csrfToken,
 	})
 }
 
-func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status int, heading, msg string) {
-	sess, _ := SessionFromContext(r.Context())
-	s.renderPage(w, status, "error.html", errorPageData{
-		basePageData: s.baseDataWithSidebar(r.Context(), sess, heading, ""),
+func (s *Server) buildErrorPageData(ctx context.Context, sess Session, heading, msg string) errorPageData {
+	return errorPageData{
+		basePageData: s.baseDataWithSidebar(ctx, sess, heading, ""),
 		Heading:      heading,
 		Error:        msg,
-	})
+	}
+}
+
+func (s *Server) renderErrorPage(w http.ResponseWriter, r *http.Request, status int, heading, msg string) {
+	ctx := context.Background()
+	var sess Session
+	if r != nil {
+		ctx = r.Context()
+		sess, _ = SessionFromContext(ctx)
+	}
+	s.renderPage(w, status, "error.html", s.buildErrorPageData(ctx, sess, heading, msg))
 }
 
 func (s *Server) renderPage(w http.ResponseWriter, status int, name string, data any) {
@@ -1135,7 +1145,7 @@ func staticAssetHashes(assets fs.FS, names ...string) map[string]string {
 }
 
 func parseTemplates(assets fs.FS, loc *time.Location) (map[string]*template.Template, error) {
-	hashes := staticAssetHashes(assets, "app.css", "app.js", "htmx.min.js")
+	hashes := staticAssetHashes(assets, "app.css", "app.js", "htmx.min.js", "churn-calc.js", "csv-validator.js")
 	funcs := templateFuncs(loc)
 	funcs["assetURL"] = func(name string) string {
 		if h, ok := hashes[name]; ok && h != "" {
@@ -1398,8 +1408,60 @@ func templateFuncs(loc *time.Location) template.FuncMap {
 			}
 			return strconv.FormatInt(*id, 10)
 		},
+		"formatAuditDetails": formatAuditDetails,
 		"add": func(a, b int) int { return a + b },
 		"sub": func(a, b int) int { return a - b },
+	}
+}
+
+func formatAuditDetails(detailsJSON string) string {
+	raw := strings.TrimSpace(detailsJSON)
+	if raw == "" || raw == "{}" {
+		return "—"
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return raw
+	}
+	if len(obj) == 0 {
+		return "—"
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+": "+formatAuditDetailValue(obj[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func formatAuditDetailValue(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return "null"
+	case string:
+		if val == "" {
+			return `""`
+		}
+		return val
+	case json.Number:
+		return val.String()
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	default:
+		b, err := json.Marshal(val)
+		if err != nil {
+			return fmt.Sprint(val)
+		}
+		return string(b)
 	}
 }
 

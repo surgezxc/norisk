@@ -2,23 +2,19 @@
 <div class="landing-page">
   {{template "legal_topbar" .}}
 
-  <section class="legal-page-band" aria-labelledby="csv-check-title">
+  <section class="csv-tool-band" aria-labelledby="csv-check-title">
     <div class="landing-container legal-page-container">
-      <article class="card legal-doc">
+      <div class="csv-tool-workspace">
         <header class="legal-doc-head">
-          <p class="legal-doc-eyebrow">152-ФЗ — локальная проверка в браузере без отправки на сервер</p>
           <h1 id="csv-check-title">Локальный валидатор CSV BILLmanager 6</h1>
           <p class="legal-doc-lead">
-            Проверьте формат выгрузки услуг и клиентов до запуска пилота: кодировку (UTF-8 / Windows-1251), разделитель, обязательные колонки, даты, цены, дубликаты <code>service_id</code> и 5-колоночный режим «Только сроки и статусы».
+            Проверьте формат выгрузки услуг и клиентов до запуска пилота локально в браузере (152-ФЗ): кодировку UTF-8 или Windows-1251, разделитель, обязательные колонки, даты, цены, дубликаты <code>service_id</code> и 5-колоночный режим «Только сроки и статусы».
           </p>
         </header>
 
-        <div class="alert-info" role="note">
-          <div class="alert-title">Файл не покидает ваш браузер</div>
-          <p>
-            Разбор CSV выполняется целиком в оперативной памяти браузера через <code>File.arrayBuffer()</code>. Сетевые запросы не отправляются, содержимое ячеек (email, телефоны, ФИО, домены) не сохраняется и не выводится на экран.
-          </p>
-        </div>
+        <p class="csv-tool-privacy-note" role="note">
+          <strong>Файл не покидает ваш браузер.</strong> Разбор выполняется целиком в оперативной памяти через <code>File.arrayBuffer()</code>: сетевые запросы не отправляются, содержимое ячеек (email, телефоны, ФИО, домены) не сохраняется и не выводится на экран.
+        </p>
 
         <section class="legal-section" aria-labelledby="csv-templates-title">
           <h2 id="csv-templates-title">Чистые синтетические шаблоны BILLmanager 6 (UTF-8)</h2>
@@ -54,12 +50,15 @@
             </div>
           </div>
 
-          <div class="field field-inline-sm">
-            <label for="csv-check-unit">Единицы цены и баланса в файле</label>
-            <select id="csv-check-unit">
-              <option value="rub" selected>Рубли (по умолчанию)</option>
-              <option value="minor">Копейки</option>
-            </select>
+          <div class="csv-controls-row">
+            <div class="field field-inline-sm">
+              <label for="csv-check-unit">Единицы цены и баланса в файле</label>
+              <select id="csv-check-unit">
+                <option value="rub" selected>Рубли (по умолчанию)</option>
+                <option value="minor">Копейки</option>
+              </select>
+            </div>
+            <button type="button" id="csv-clear-btn" class="btn" data-testid="csv-clear-btn" hidden>Очистить файл</button>
           </div>
 
           <details class="csv-clients-disclosure">
@@ -85,8 +84,9 @@
                 <section class="legal-section" aria-labelledby="csv-errors-heading">
                   <h2 id="csv-errors-heading">Найденные ошибки</h2>
                   <div class="card card-table">
-                    <div class="table-wrapper" tabindex="0">
+                    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="csv-errors-heading">
                       <table class="comparison-table" data-testid="csv-errors-table">
+                        <caption class="visually-hidden">Найденные ошибки формата CSV</caption>
                         <thead>
                           <tr>
                             <th scope="col">Строка</th>
@@ -115,15 +115,15 @@
           </ul>
         </section>
 
-        <div class="actions-row">
+        <div class="actions-row csv-tool-footer-actions">
           <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}" class="btn btn-primary">Обсудить пилот или формат выгрузки</a>
-          <a href="{{if .Authenticated}}/landing#calculator{{else}}/#calculator{{end}}" class="btn">Калькулятор потерь</a>
+          <a href="{{if .Authenticated}}/landing#calculator{{else}}/#calculator{{end}}" class="landing-hero-text-link">Калькулятор потерь</a>
         </div>
-      </article>
+      </div>
     </div>
   </section>
 
   {{template "landing_footer" .}}
 </div>
-<script src="/static/csv-validator.js" defer></script>
+<script src="{{assetURL "csv-validator.js"}}" defer></script>
 {{end}}

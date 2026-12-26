@@ -57,9 +57,9 @@
         </div>
       </div>
 
-      <details class="mt-sm" data-testid="split-csv-details">
-        <summary class="text-sm muted">Выгрузка из BILLmanager двумя файлами? Добавить файл клиентов (опционально)</summary>
-        <div class="field mt-sm">
+      <details class="csv-clients-disclosure" data-testid="split-csv-details">
+        <summary class="csv-clients-summary">Выгрузка из BILLmanager двумя файлами? Добавить файл клиентов (опционально)</summary>
+        <div class="field">
           <label for="clients-csv-file">CSV-файл клиентов (clients.csv)</label>
           <input id="clients-csv-file" name="clients_file" type="file" accept=".csv,text/csv" data-file-meta="clients-csv-meta">
           <div id="clients-csv-meta" class="file-selected-meta" aria-live="polite"></div>
@@ -98,12 +98,10 @@
 
   <details class="help-disclosure">
     <summary class="help-disclosure-summary">
-      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5"/>
-        <path d="M10 9v4.5"/>
-        <path d="M10 6.5h.01"/>
-      </svg>
       <span>Справка по колонкам CSV и выгрузке из BILLmanager</span>
+      <svg class="icon icon-sm help-disclosure-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m5.5 7.5 4.5 5 4.5-5"/>
+      </svg>
     </summary>
     <div class="help-disclosure-body">
       <div class="help-grid">
@@ -298,6 +296,10 @@ WHERE i.status IN (2, 3, 4);</code></pre>
 {{if .DemoMode}}{{template "demo_card" .}}{{else}}{{template "import_mode_block" .}}{{end}}
 {{template "import_result" .ImportResult}}
 {{template "runs_history" .}}
+{{if and .Authenticated (not .IsLanding)}}
+{{template "sidebar_status_oob" .}}
+{{template "sidebar_queue_badge_oob" .}}
+{{end}}
 {{end}}
 
 {{define "import_result"}}
@@ -413,9 +415,9 @@ WHERE i.status IN (2, 3, 4);</code></pre>
     {{if .Runs}}<span class="card-head-meta">Показано: {{len .Runs}}</span>{{end}}
   </div>
   {{if .Runs}}
-  <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
   <div tabindex="0" role="region" aria-label="История последних прогонов импорта" class="table-wrapper">
     <table>
+      <caption class="visually-hidden">История последних прогонов импорта</caption>
       <thead>
         <tr>
           <th scope="col">#</th>

@@ -5,9 +5,9 @@
       <h1>Журнал аудита</h1>
       <p class="page-subtitle">Неизменяемый журнал событий безопасности и действий (только добавление записей) без персональных данных (152-ФЗ).</p>
     </div>
-    <nav class="admin-subnav" aria-label="Подразделы администрирования">
-      <a class="btn btn-sm" href="/admin/users" data-testid="admin-tab-users">Пользователи</a>
-      <a class="btn btn-sm btn-primary" href="/admin/audit" aria-current="page" data-testid="admin-tab-audit">Журнал аудита</a>
+    <nav class="ant-segmented admin-subnav" aria-label="Подразделы администрирования">
+      <a class="ant-segmented-item" href="/admin/users" data-testid="admin-tab-users">Пользователи</a>
+      <a class="ant-segmented-item active" href="/admin/audit" aria-current="page" data-testid="admin-tab-audit">Журнал аудита</a>
     </nav>
   </div>
 </div>
@@ -19,9 +19,9 @@
       {{if .Entries}}<span class="card-head-meta">Показано: {{len .Entries}}</span>{{end}}
     </div>
     {{if .Entries}}
-    <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
     <div class="table-wrapper" tabindex="0" role="region" aria-label="Журнал аудита безопасности">
       <table>
+        <caption class="visually-hidden">Журнал аудита безопасности</caption>
         <thead>
           <tr>
             <th scope="col">ID</th>
@@ -42,7 +42,7 @@
             <td class="mono">{{.ActorName}}</td>
             <td>{{if .ActorRole}}{{roleLabelRU .ActorRole}}{{else}}—{{end}}</td>
             <td class="mono">{{formatAccountIDPtr .AccountID}}</td>
-            <td class="mono text-sm admin-audit-details">{{.DetailsJSON}}</td>
+            <td class="mono text-sm admin-audit-details">{{formatAuditDetails .DetailsJSON}}</td>
           </tr>
           {{end}}
         </tbody>

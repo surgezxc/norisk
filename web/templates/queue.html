@@ -61,12 +61,10 @@
 
   <details class="help-disclosure">
     <summary class="help-disclosure-summary">
-      <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="10" cy="10" r="7.5"/>
-        <path d="M10 9v4.5"/>
-        <path d="M10 6.5h.01"/>
-      </svg>
       <span>Как работает скоринг 0–100 и распределение очереди</span>
+      <svg class="icon icon-sm help-disclosure-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m5.5 7.5 4.5 5 4.5-5"/>
+      </svg>
     </summary>
     <div class="help-disclosure-body">
       <div class="help-grid">
@@ -220,6 +218,7 @@
           Показано: <strong>{{len .Rows}}</strong> из <strong>{{.Queue.TotalCount}}</strong>
         </div>
         {{if .CanExportCSV}}
+        {{if gt .Queue.TotalCount 0}}
         <a class="btn btn-sm" href="{{.ExportCSVURL}}" data-testid="queue-export-csv">
           <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M10 3.5v9"/>
@@ -228,6 +227,16 @@
           </svg>
           <span>Экспорт CSV</span>
         </a>
+        {{else}}
+        <span class="btn btn-sm btn-disabled" role="link" aria-disabled="true" title="Нет клиентов для экспорта" data-testid="queue-export-csv">
+          <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3.5v9"/>
+            <path d="m6.5 9.5 3.5 3.5 3.5-3.5"/>
+            <path d="M4 15.5h12"/>
+          </svg>
+          <span>Экспорт CSV</span>
+        </span>
+        {{end}}
         {{end}}
         {{end}}
       </div>
@@ -414,9 +423,10 @@
     {{if .Queue.Items}}
     <div tabindex="0" role="region" aria-label="Таблица очереди клиентов" class="table-wrapper queue-table-wrap">
       <table class="queue-table">
+        <caption class="visually-hidden">Очередь клиентов по риску оттока</caption>
         <thead>
           <tr>
-            <th scope="col" class="th-sortable{{if ne (.ColumnSortDir "client") ""}} is-sorted{{end}}" aria-sort="{{.ColumnAriaSort "client"}}">
+            <th scope="col" class="th-sortable{{if ne (.ColumnSortDir "client") ""}} is-sorted{{end}}"{{if ne (.ColumnSortDir "client") ""}} aria-sort="{{.ColumnAriaSort "client"}}"{{end}}>
               <a class="th-sort-link{{if ne (.ColumnSortDir "client") ""}} is-sorted{{end}}"
                  href="{{.ColumnSortURL "client"}}"
                  hx-get="{{.ColumnSortURL "client"}}"
@@ -436,7 +446,7 @@
             </th>
             <th scope="col">Когорта</th>
             {{if ne .Tab "no_score"}}
-            <th scope="col" class="num th-sortable{{if ne (.ColumnSortDir "risk") ""}} is-sorted{{end}}" aria-sort="{{.ColumnAriaSort "risk"}}">
+            <th scope="col" class="num th-sortable{{if ne (.ColumnSortDir "risk") ""}} is-sorted{{end}}"{{if ne (.ColumnSortDir "risk") ""}} aria-sort="{{.ColumnAriaSort "risk"}}"{{end}}>
               <a class="th-sort-link{{if ne (.ColumnSortDir "risk") ""}} is-sorted{{end}}"
                  href="{{.ColumnSortURL "risk"}}"
                  hx-get="{{.ColumnSortURL "risk"}}"
@@ -454,7 +464,7 @@
                 </span>
               </a>
             </th>
-            <th scope="col" class="num th-sortable{{if ne (.ColumnSortDir "loss") ""}} is-sorted{{end}}" aria-sort="{{.ColumnAriaSort "loss"}}">
+            <th scope="col" class="num th-sortable{{if ne (.ColumnSortDir "loss") ""}} is-sorted{{end}}"{{if ne (.ColumnSortDir "loss") ""}} aria-sort="{{.ColumnAriaSort "loss"}}"{{end}}>
               <a class="th-sort-link{{if ne (.ColumnSortDir "loss") ""}} is-sorted{{end}}"
                  href="{{.ColumnSortURL "loss"}}"
                  hx-get="{{.ColumnSortURL "loss"}}"
@@ -478,7 +488,7 @@
             {{end}}
             <th scope="col">Причина риска</th>
             {{if eq .Tab "work"}}
-            <th scope="col" class="th-sortable{{if ne (.ColumnSortDir "status") ""}} is-sorted{{end}}" aria-sort="{{.ColumnAriaSort "status"}}">
+            <th scope="col" class="th-sortable{{if ne (.ColumnSortDir "status") ""}} is-sorted{{end}}"{{if ne (.ColumnSortDir "status") ""}} aria-sort="{{.ColumnAriaSort "status"}}"{{end}}>
               <a class="th-sort-link{{if ne (.ColumnSortDir "status") ""}} is-sorted{{end}}"
                  href="{{.ColumnSortURL "status"}}"
                  hx-get="{{.ColumnSortURL "status"}}"
@@ -535,17 +545,42 @@
     {{end}}
     {{else if .HasRuns}}
     <div class="empty-state" data-testid="queue-empty">
-      <div class="empty-state-title">
-        {{if eq .Tab "work"}}Нет клиентов по текущему фильтру{{else if eq .Tab "control"}}Контрольная группа пуста{{else if eq .Tab "low_risk"}}Нет клиентов с низким риском{{else}}Клиентов без оценки нет{{end}}
-      </div>
+      {{if .HasActiveFilters}}
+      <div class="empty-state-title">Нет клиентов по текущему фильтру</div>
       <p class="empty-state-desc">
-        {{if eq .Tab "work"}}Все клиенты в очереди отработаны или не соответствуют выбранному фильтру.{{else if eq .Tab "control"}}В контрольной группе нет клиентов по выбранному фильтру.{{else if eq .Tab "low_risk"}}В последнем снимке нет клиентов с оценкой риска ниже 70 по выбранному порогу потерь.{{else}}У всех клиентов из последнего снимка достаточно данных для расчёта риска.{{end}}
+        {{if eq .Tab "work"}}По выбранным условиям поиска, сигнала, статуса или порога потерь клиенты не найдены.{{else if eq .Tab "control"}}В контрольной группе нет клиентов по выбранным фильтрам.{{else if eq .Tab "low_risk"}}Среди клиентов с низким риском нет совпадений по выбранному фильтру.{{else}}Среди клиентов без оценки нет совпадений по выбранному фильтру.{{end}}
       </p>
-      {{if ne .Tab "no_score"}}
       <a class="btn"
          href="/queue?tab={{.Tab}}&min_loss=0{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
          hx-get="/queue?tab={{.Tab}}&min_loss=0{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
          hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Сбросить фильтры</a>
+      {{else}}
+      <div class="empty-state-title">
+        {{if eq .Tab "work"}}В рабочей очереди сейчас нет клиентов{{else if eq .Tab "control"}}В контрольной группе сейчас нет клиентов{{else if eq .Tab "low_risk"}}Клиентов с низким риском нет{{else}}Клиентов без оценки нет{{end}}
+      </div>
+      <p class="empty-state-desc">
+        {{if eq .Tab "work"}}В последнем снимке нет клиентов с высоким риском (≥ 70), назначенных в работу. Проверьте спокойных клиентов или итоги в отчёте.{{else if eq .Tab "control"}}В последнем снимке нет клиентов, распределённых в контрольную группу.{{else if eq .Tab "low_risk"}}В последнем снимке нет клиентов с оценкой риска ниже 70.{{else}}У всех клиентов из последнего снимка достаточно данных для расчёта риска.{{end}}
+      </p>
+      <div class="actions-row mt-sm">
+        {{if eq .Tab "work"}}
+        <a class="btn"
+           href="/queue?tab=low_risk"
+           hx-get="/queue?tab=low_risk"
+           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Спокойные (&lt; 70)</a>
+        <a class="btn" href="/report">Открыть отчёт</a>
+        {{else if eq .Tab "control"}}
+        <a class="btn"
+           href="/queue?tab=work"
+           hx-get="/queue?tab=work"
+           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Рабочая очередь</a>
+        <a class="btn" href="/report">Открыть отчёт</a>
+        {{else}}
+        <a class="btn"
+           href="/queue?tab=work"
+           hx-get="/queue?tab=work"
+           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true">Перейти в рабочую очередь</a>
+        {{end}}
+      </div>
       {{end}}
     </div>
     {{else}}

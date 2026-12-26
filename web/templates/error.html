@@ -9,8 +9,14 @@
     <h1>{{.Heading}}</h1>
     <p class="muted">{{.Error}}</p>
     <div class="actions-row mt-sm">
+      {{if and (not .Authenticated) .PublicLanding}}
+      <a class="btn btn-primary" href="/">На главную</a>
+      {{else if .Authenticated}}
       <a class="btn btn-primary" href="/queue">Вернуться в очередь</a>
       <a class="btn" href="/import">Перейти к импорту</a>
+      {{else}}
+      <a class="btn btn-primary" href="/login">Войти в панель</a>
+      {{end}}
     </div>
   </section>
 </div>

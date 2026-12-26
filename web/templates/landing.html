@@ -16,6 +16,8 @@
 
       <nav class="landing-nav" aria-label="Навигация по странице">
         <a class="landing-nav-link" href="#how-it-works">Как работает</a>
+        <a class="landing-nav-link" href="#calculator">Калькулятор</a>
+        <a class="landing-nav-link" href="/tools/csv-check">Проверка CSV</a>
         <a class="landing-nav-link" href="#deployment">Подключение</a>
         <a class="landing-nav-link" href="#faq">Вопросы</a>
         <a class="landing-nav-link" href="#feedback">Пилот и связь</a>
@@ -38,14 +40,12 @@
   <section class="landing-hero-band" aria-labelledby="landing-hero-title">
     <div class="landing-container landing-hero">
       <div class="landing-hero-copy">
-        <p class="landing-audience">Для хостинг-провайдеров (152-ФЗ)</p>
-
         <h1 id="landing-hero-title" class="landing-hero-title">
           Находите клиентов, которые не&nbsp;продлят услуги в&nbsp;следующем месяце
         </h1>
 
         <p class="landing-hero-lead">
-          <strong>NoRisk</strong> — сервис контроля оттока для хостинг-провайдеров на BILLmanager и других биллингах с CSV-выгрузкой (формат колонок проверяем на вашем обезличенном файле до старта). За 5 минут строит очередь приоритетов в рублях по оценке потерь выручки в месяц с учётом риска непродления, показывает причину и выделяет контрольную группу для замера эффекта.
+          <strong>NoRisk</strong> за 5 минут строит очередь клиентов под риском непродления по CSV из BILLmanager: показывает потери выручки в рублях, причину риска и контрольную группу.
         </p>
 
         {{if .DemoMode}}
@@ -72,7 +72,7 @@
                 <path d="m11 5 5 5-5 5"/>
               </svg>
             </button>
-            <a href="#feedback" class="btn btn-lg landing-secondary-btn">Запросить расчёт / пилот</a>
+            <a href="#feedback" class="landing-hero-text-link">Запросить расчёт / пилот</a>
           </div>
           <p class="field-hint" data-testid="landing-demo-shared-note">
             Для вашей сессии создаётся изолированная песочница: изменения не видны другим посетителям.
@@ -103,7 +103,7 @@
         <div class="landing-hero-actions">
           {{if .Authenticated}}
           <a href="/queue" class="btn btn-primary btn-lg landing-cta-btn">Перейти в рабочую очередь</a>
-          <a href="#feedback" class="btn btn-lg landing-secondary-btn">Запросить расчёт / пилот</a>
+          <a href="#feedback" class="landing-hero-text-link">Запросить расчёт / пилот</a>
           {{else}}
           <a href="#feedback" class="btn btn-primary btn-lg landing-cta-btn">
             <span>Запросить расчёт / пилот</span>
@@ -112,7 +112,7 @@
               <path d="m11 5 5 5-5 5"/>
             </svg>
           </a>
-          <a href="#how-it-works" class="btn btn-lg landing-secondary-btn">Как работает</a>
+          <a href="#how-it-works" class="landing-hero-text-link">Как работает</a>
           {{end}}
         </div>
 
@@ -226,28 +226,78 @@
         </p>
       </div>
 
-      <ol class="landing-timeline">
-        <li class="landing-timeline-step">
-          <span class="landing-timeline-marker" aria-hidden="true">1</span>
-          <div class="landing-timeline-content">
-            <h3>Очередь приоритетов</h3>
-            <p>Список клиентов с высоким риском непродления, оценкой ожидаемых потерь выручки в месяц, понятной причиной риска и разделением на рабочую и контрольную группы.</p>
+      <ol class="landing-flow" aria-label="Схема потока данных NoRisk">
+        <li class="landing-flow-node">
+          <div class="landing-flow-rail" aria-hidden="true">
+            <svg class="landing-flow-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 3h8l4 4v14H6V3Z"/>
+              <path d="M14 3v4h4"/>
+              <path d="M9 12h6"/>
+              <path d="M9 16h4"/>
+            </svg>
+            <span class="landing-flow-connector">
+              <span class="landing-flow-connector-line"></span>
+              <svg class="landing-flow-connector-head" width="8" height="12" viewBox="0 0 8 12" fill="none" aria-hidden="true">
+                <path d="M1.5 2.5 6.5 6 1.5 9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <div class="landing-flow-copy">
+            <h3>CSV / BILLmanager</h3>
+            <p>Выгрузка услуг в UTF-8 или Windows-1251 импортируется локально. При нехватке обязательных полей клиент помечается «без оценки».</p>
           </div>
         </li>
 
-        <li class="landing-timeline-step">
-          <span class="landing-timeline-marker" aria-hidden="true">2</span>
-          <div class="landing-timeline-content">
-            <h3>Карточка клиента и черновик</h3>
-            <p>Разбор услуг под риском, история событий и готовый черновик письма для оператора — вы контролируете каждое обращение, без автоматической спам-рассылки.</p>
+        <li class="landing-flow-node">
+          <div class="landing-flow-rail" aria-hidden="true">
+            <svg class="landing-flow-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 12h4l2-5 4 10 2-5h4"/>
+            </svg>
+            <span class="landing-flow-connector">
+              <span class="landing-flow-connector-line"></span>
+              <svg class="landing-flow-connector-head" width="8" height="12" viewBox="0 0 8 12" fill="none" aria-hidden="true">
+                <path d="M1.5 2.5 6.5 6 1.5 9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <div class="landing-flow-copy">
+            <h3>Локальный скоринг 0–100 + сплит 70/30</h3>
+            <p>Расчёт риска по правилам без передачи данных наружу и замороженное деление на рабочую и контрольную группы (или 100/0).</p>
           </div>
         </li>
 
-        <li class="landing-timeline-step">
-          <span class="landing-timeline-marker" aria-hidden="true">3</span>
-          <div class="landing-timeline-content">
-            <h3>Отчёт по продлениям</h3>
-            <p>Фактические продления и удержанная выручка по уникальным клиентам: сравнение рабочей группы с контрольной и явное предупреждение при малой выборке.</p>
+        <li class="landing-flow-node landing-flow-node-accent">
+          <div class="landing-flow-rail" aria-hidden="true">
+            <svg class="landing-flow-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16"/>
+              <path d="M4 12h12"/>
+              <path d="M4 17h8"/>
+            </svg>
+            <span class="landing-flow-connector">
+              <span class="landing-flow-connector-line"></span>
+              <svg class="landing-flow-connector-head" width="8" height="12" viewBox="0 0 8 12" fill="none" aria-hidden="true">
+                <path d="M1.5 2.5 6.5 6 1.5 9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </div>
+          <div class="landing-flow-copy">
+            <h3>Очередь потерь (₽)</h3>
+            <p>Приоритетный список клиентов с причиной риска, разбором услуг и черновиком письма для оператора без автоматического спама.</p>
+          </div>
+        </li>
+
+        <li class="landing-flow-node">
+          <div class="landing-flow-rail" aria-hidden="true">
+            <svg class="landing-flow-node-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19h16"/>
+              <path d="M7 19v-6"/>
+              <path d="M12 19V8"/>
+              <path d="M17 19v-9"/>
+            </svg>
+          </div>
+          <div class="landing-flow-copy">
+            <h3>Отчёт продлений</h3>
+            <p>Фактические продления и удержанная выручка по уникальным клиентам в сравнении с контролем и проверкой объёма выборки.</p>
           </div>
         </li>
       </ol>
@@ -277,9 +327,9 @@
       </div>
 
       <div class="card card-table comparison-card">
-        <div class="table-scroll-hint" aria-hidden="true">← Прокрутите таблицу по горизонтали →</div>
         <div tabindex="0" role="region" aria-labelledby="landing-comparison-title" class="table-wrapper">
           <table class="comparison-table" data-testid="billmanager-comparison">
+            <caption class="visually-hidden">Сравнение встроенного BI BILLmanager 6 и NoRisk</caption>
             <thead>
               <tr>
                 <th scope="col">Критерий</th>
@@ -360,41 +410,38 @@
 
         <div class="stack calc-results" aria-live="polite">
           <div class="calc-kpi-grid">
-            <div class="ant-stat-card">
-              <span class="ant-stat-title">Общие потери в месяц</span>
-              <strong class="ant-stat-value tabular-nums" data-testid="calc-monthly-loss">38 400 ₽/мес</strong>
-              <span class="ant-stat-footer">клиенты × средний чек × отток</span>
+            <div class="calc-kpi-cell">
+              <span class="calc-kpi-title">Общие потери в месяц</span>
+              <strong class="calc-kpi-value tabular-nums" data-testid="calc-monthly-loss">38 400 ₽/мес</strong>
+              <span class="calc-kpi-footer">клиенты × средний чек × отток</span>
             </div>
 
-            <div class="ant-stat-card">
-              <span class="ant-stat-title">Общие потери в год</span>
-              <strong class="ant-stat-value tabular-nums" data-testid="calc-annual-loss">460 800 ₽/год</strong>
-              <span class="ant-stat-footer">годовая потеря выручки (12 мес.)</span>
+            <div class="calc-kpi-cell">
+              <span class="calc-kpi-title">Общие потери в год</span>
+              <strong class="calc-kpi-value tabular-nums" data-testid="calc-annual-loss">460 800 ₽/год</strong>
+              <span class="calc-kpi-footer">годовая потеря выручки (12 мес.)</span>
             </div>
 
-            <div class="ant-stat-card">
-              <span class="ant-stat-title">Адресуемый «тихий» риск</span>
-              <strong class="ant-stat-value tabular-nums" data-testid="calc-addressable-risk">19 200 ₽/мес</strong>
-              <span class="ant-stat-footer" data-testid="calc-addressable-annual">230 400 ₽/год при текущей доле «тихого» оттока</span>
+            <div class="calc-kpi-cell">
+              <span class="calc-kpi-title">Адресуемый «тихий» риск</span>
+              <strong class="calc-kpi-value tabular-nums" data-testid="calc-addressable-risk">19 200 ₽/мес</strong>
+              <span class="calc-kpi-footer" data-testid="calc-addressable-annual">230 400 ₽/год при текущей доле «тихого» оттока</span>
             </div>
 
-            <div class="ant-stat-card">
-              <span class="ant-stat-title">Осторожный ориентир удержания</span>
-              <strong class="ant-stat-value ant-stat-value-positive tabular-nums" data-testid="calc-retention-range">1 920 – 4 800 ₽/мес</strong>
-              <span class="ant-stat-footer" data-testid="calc-retention-annual-range">23 040 – 57 600 ₽/год (10–25% от адресуемого риска)</span>
+            <div class="calc-kpi-cell">
+              <span class="calc-kpi-title">Осторожный ориентир удержания</span>
+              <strong class="calc-kpi-value calc-kpi-value-positive tabular-nums" data-testid="calc-retention-range">1 920 – 4 800 ₽/мес</strong>
+              <span class="calc-kpi-footer" data-testid="calc-retention-annual-range">23 040 – 57 600 ₽/год (10–25% от адресуемого риска)</span>
             </div>
           </div>
 
-          <div class="alert-info" role="note" data-testid="calc-disclaimer">
-            <div class="alert-title">Оценка ориентировочная — не гарантия результата</div>
-            <p>
-              Фактический эффект зависит от структуры тарифов, причин непродления и регулярности работы команды; расчёт выполняется локально в браузере и никуда не отправляется.
-            </p>
-          </div>
+          <p class="calc-disclaimer" role="note" data-testid="calc-disclaimer">
+            <strong>Оценка ориентировочная — не гарантия результата.</strong> Фактический эффект зависит от структуры тарифов, причин непродления и регулярности работы команды; расчёт выполняется локально в браузере и никуда не отправляется.
+          </p>
 
           <div class="actions-row calc-actions">
             <a href="#feedback" class="btn btn-primary" data-testid="calc-cta-feedback">Запросить расчёт на истории</a>
-            <a href="/tools/csv-check" class="btn" data-testid="landing-csv-check-link">Проверить свой CSV локально</a>
+            <a href="/tools/csv-check" class="landing-hero-text-link" data-testid="landing-csv-check-link">Проверить свой CSV локально</a>
           </div>
         </div>
       </div>
@@ -498,11 +545,8 @@
       </div>
 
       <div class="landing-fit-grid">
-        <article class="landing-fit-card landing-fit-card-yes">
-          <div class="landing-fit-head">
-            <h3>Подойдёт</h3>
-            <span class="card-head-meta">Целевой сценарий</span>
-          </div>
+        <div class="landing-fit-col landing-fit-col-yes">
+          <h3>Подойдёт</h3>
           <ul class="landing-fit-list">
             <li>
               <svg class="icon icon-sm landing-fit-icon-yes" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -523,13 +567,10 @@
               <span>Провайдерам с жёсткими требованиями 152-ФЗ, которым нужна установка в свой контур или на выделенный изолированный сервер в РФ.</span>
             </li>
           </ul>
-        </article>
+        </div>
 
-        <article class="landing-fit-card landing-fit-card-no">
-          <div class="landing-fit-head">
-            <h3>Не подойдёт</h3>
-            <span class="card-head-meta">Вне рамок</span>
-          </div>
+        <div class="landing-fit-col landing-fit-col-no">
+          <h3>Не подойдёт</h3>
           <ul class="landing-fit-list">
             <li>
               <svg class="icon icon-sm landing-fit-icon-no" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -550,7 +591,7 @@
               <span>Тем, кто ждёт публичный облачный сервис для загрузки реальных клиентских баз через браузер без договора.</span>
             </li>
           </ul>
-        </article>
+        </div>
       </div>
     </div>
   </section>
@@ -621,14 +662,16 @@
 
             <div class="field">
               <label for="message">Сообщение</label>
-              <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required placeholder="Например: используем BILLmanager, хотим прогнать обезличенные CSV за 4 месяца или обсудить пилот">{{.MessageInput}}</textarea>
+              <textarea id="message" name="message" rows="4" minlength="3" maxlength="2000" required data-error="feedback-message-error" placeholder="Например: используем BILLmanager, хотим прогнать обезличенные CSV за 4 месяца или обсудить пилот">{{.MessageInput}}</textarea>
+              <span id="feedback-message-error" class="field-error-msg">Введите сообщение длиной от 3 до 2000 символов.</span>
             </div>
 
             <div class="field landing-consent-field">
               <label class="checkbox-label" for="privacy_consent">
-                <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox"{{if .ConsentChecked}} checked{{end}}>
+                <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox" data-error="feedback-consent-error"{{if .ConsentChecked}} checked{{end}}>
                 <span>Даю согласие на обработку персональных данных в соответствии с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных<span class="visually-hidden"> (откроется в новой вкладке)</span></a></span>
               </label>
+              <span id="feedback-consent-error" class="field-error-msg">Подтвердите согласие на обработку персональных данных.</span>
             </div>
 
             <div class="landing-feedback-submit">
@@ -651,7 +694,7 @@
 
   {{template "landing_footer" .}}
 </div>
-<script src="/static/churn-calc.js" defer></script>
+<script src="{{assetURL "churn-calc.js"}}" defer></script>
 {{end}}
 
 {{define "feedback_result"}}

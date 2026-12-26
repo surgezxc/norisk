@@ -38,7 +38,8 @@
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <div class="field">
         <label for="operator_name">Имя оператора</label>
-        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{if .OperatorInput}}{{.OperatorInput}}{{else}}Демо-оператор{{end}}" required autocomplete="username" enterkeyhint="done">
+        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{if .OperatorInput}}{{.OperatorInput}}{{else}}Демо-оператор{{end}}" required autocomplete="username" enterkeyhint="done" data-error="operator-name-error">
+        <span id="operator-name-error" class="field-error-msg">Укажите имя оператора.</span>
       </div>
       <button type="submit" class="btn btn-primary btn-lg btn-block">Войти в демо</button>
     </form>
@@ -47,14 +48,16 @@
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <div class="field">
         <label for="operator_name">Имя оператора</label>
-        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{.OperatorInput}}" placeholder="Например: Анна Смирнова" required autocomplete="username" enterkeyhint="next">
+        <input id="operator_name" name="operator_name" type="text" maxlength="64" value="{{.OperatorInput}}" placeholder="Например: Анна Смирнова" required autocomplete="username" enterkeyhint="next" data-error="operator-name-error">
+        <span id="operator-name-error" class="field-error-msg">Укажите имя оператора.</span>
       </div>
       <div class="field">
         <label for="password">Пароль</label>
         <div class="input-with-action">
-          <input id="password" name="password" type="password" required autocomplete="current-password" enterkeyhint="done">
+          <input id="password" name="password" type="password" required autocomplete="current-password" enterkeyhint="done" data-error="password-error">
           <button type="button" class="input-action-btn" data-toggle-password="password" aria-pressed="false" aria-label="Показать пароль">Показать</button>
         </div>
+        <span id="password-error" class="field-error-msg">Введите пароль.</span>
       </div>
       <button type="submit" class="btn btn-primary btn-lg btn-block">Войти в панель</button>
     </form>

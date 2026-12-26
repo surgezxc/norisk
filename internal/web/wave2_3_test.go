@@ -928,7 +928,6 @@ func TestCalculatorCSVCheckLLMsAndStaticTools(t *testing.T) {
 		for _, want := range []string{
 			`<link rel="canonical" href="https://noriskapp.ru/tools/csv-check">`,
 			`<meta name="description" content="`,
-			`<script src="/static/csv-validator.js" defer></script>`,
 			`data-testid="csv-file-input"`,
 			`data-testid="csv-validation-status"`,
 			`data-testid="csv-summary"`,
@@ -939,6 +938,10 @@ func TestCalculatorCSVCheckLLMsAndStaticTools(t *testing.T) {
 			if !strings.Contains(toolBody, want) {
 				t.Errorf("GET /tools/csv-check missing %q", want)
 			}
+		}
+		csvValidatorScriptRe := regexp.MustCompile(`<script src="/static/csv-validator\.js\?v=[0-9a-f]{8}" defer></script>`)
+		if !csvValidatorScriptRe.MatchString(toolBody) {
+			t.Errorf("GET /tools/csv-check missing versioned csv-validator.js script tag with defer")
 		}
 		if strings.Contains(toolBody, "<form ") || strings.Contains(toolBody, "style=") {
 			t.Errorf("GET /tools/csv-check must not contain <form or inline style=")
@@ -998,11 +1001,14 @@ func TestCalculatorCSVCheckLLMsAndStaticTools(t *testing.T) {
 			`data-testid="calc-disclaimer"`,
 			`data-testid="calc-cta-feedback"`,
 			`href="/tools/csv-check"`,
-			`<script src="/static/churn-calc.js" defer></script>`,
 		} {
 			if !strings.Contains(landBody, want) {
 				t.Errorf("GET / missing %q", want)
 			}
+		}
+		churnCalcScriptRe := regexp.MustCompile(`<script src="/static/churn-calc\.js\?v=[0-9a-f]{8}" defer></script>`)
+		if !churnCalcScriptRe.MatchString(landBody) {
+			t.Errorf("GET / missing versioned churn-calc.js script tag with defer")
 		}
 		if strings.Contains(landBody, "style=") {
 			t.Errorf("GET / must not contain inline style=")

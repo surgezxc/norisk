@@ -1313,6 +1313,26 @@
     }
   }
 
+  function renderLoadingState(elements) {
+    elements.resultsWrap.hidden = false;
+    elements.errorsWrap.hidden = true;
+    clearChildren(elements.errorsTableBody);
+    clearChildren(elements.summaryEl);
+    clearChildren(elements.statusEl);
+    elements.statusEl.className = 'csv-status-loading';
+
+    var row = document.createElement('div');
+    row.className = 'csv-loading-row';
+    var spinner = document.createElement('span');
+    spinner.className = 'csv-loading-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    var label = document.createElement('span');
+    label.textContent = 'Проверяем CSV…';
+    row.appendChild(spinner);
+    row.appendChild(label);
+    elements.statusEl.appendChild(row);
+  }
+
   function initCSVValidator() {
     var root = document.getElementById('csv-validator-app');
     if (!root) return;
@@ -1320,6 +1340,7 @@
     var fileInput = document.getElementById('csv-check-file');
     var clientsInput = document.getElementById('clients-csv-check-file');
     var unitSelect = document.getElementById('csv-check-unit');
+    var clearBtn = document.getElementById('csv-clear-btn');
     var dropzone = root.querySelector('[data-dropzone]');
     var fileMetaEl = document.getElementById('csv-check-file-meta');
     var clientsMetaEl = document.getElementById('clients-csv-check-meta');
@@ -1336,7 +1357,42 @@
       return;
     }
 
+    var validationSeq = 0;
+
+    function syncClearButton() {
+      if (!clearBtn) return;
+      var hasServicesFile = Boolean(fileInput.files && fileInput.files.length > 0);
+      var hasClientsFile = Boolean(clientsInput && clientsInput.files && clientsInput.files.length > 0);
+      clearBtn.hidden = !hasServicesFile && !hasClientsFile;
+    }
+
+    function clearSelectedFiles() {
+      validationSeq++;
+      fileInput.value = '';
+      if (clientsInput) {
+        clientsInput.value = '';
+      }
+      if (dropzone) {
+        dropzone.classList.remove('has-file');
+      }
+      if (fileMetaEl) {
+        fileMetaEl.textContent = '';
+      }
+      if (clientsMetaEl) {
+        clientsMetaEl.textContent = '';
+      }
+      clearChildren(elements.statusEl);
+      elements.statusEl.className = '';
+      clearChildren(elements.summaryEl);
+      clearChildren(elements.errorsTableBody);
+      elements.errorsWrap.hidden = true;
+      elements.resultsWrap.hidden = true;
+      syncClearButton();
+      fileInput.focus({ preventScroll: true });
+    }
+
     async function runValidation() {
+      var seq = ++validationSeq;
       var hasServicesFile = Boolean(fileInput.files && fileInput.files.length > 0);
       if (dropzone) {
         dropzone.classList.toggle('has-file', hasServicesFile);
@@ -1357,21 +1413,27 @@
           clientsMetaEl.textContent = '';
         }
       }
+      syncClearButton();
 
       if (!hasServicesFile) {
         elements.resultsWrap.hidden = true;
         return;
       }
 
+      renderLoadingState(elements);
+
       var unit = unitSelect && unitSelect.value === 'minor' ? 'minor' : 'rub';
       try {
         var servicesRes = await validateServicesCSV(fileInput.files[0], unit);
+        if (seq !== validationSeq) return;
         var clientsRes = null;
         if (clientsInput && clientsInput.files && clientsInput.files.length > 0) {
           clientsRes = await validateClientsCSV(clientsInput.files[0], unit);
+          if (seq !== validationSeq) return;
         }
         renderValidationResult(elements, servicesRes, clientsRes);
       } catch (_) {
+        if (seq !== validationSeq) return;
         renderValidationResult(elements, {
           valid: false,
           errors: [{ row: 0, field: 'file', code: 'read_error', message: 'не удалось прочитать файл в браузере' }],
@@ -1393,6 +1455,10 @@
     if (unitSelect) {
       unitSelect.addEventListener('change', runValidation);
     }
+    if (clearBtn) {
+      clearBtn.addEventListener('click', clearSelectedFiles);
+    }
+    syncClearButton();
   }
 
   if (document.readyState === 'loading') {

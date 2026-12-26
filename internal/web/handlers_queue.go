@@ -81,6 +81,7 @@ type queuePageData struct {
 	SortOptions      []QueueSortOption
 	OOB              bool
 	HasRuns          bool
+	HasActiveFilters bool
 	LimitedDataMode  bool
 	ErasedFlash      bool
 	CooldownFlash    bool
@@ -421,6 +422,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		SortOptions:      sortOptions,
 		OOB:              isQueueHTMX,
 		HasRuns:          hasRuns,
+		HasActiveFilters: computeHasActiveFilters(res.Tab, minLossRub, status, search, signal),
 		LimitedDataMode:  limitedDataMode,
 		ErasedFlash:      q.Get("erased") == "1",
 		CooldownFlash:    q.Get("cooldown") == "1",
@@ -894,6 +896,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				SortOptions:      buildQueueSortOptions(qRes.Tab, effectiveSort),
 				OOB:              true,
 				HasRuns:          true,
+				HasActiveFilters: computeHasActiveFilters(qRes.Tab, minLossRub, filterStatus, search, signal),
 				NoControlMode:    noControlMode,
 				ControlPercent:   activeControlPercent,
 				ConfigMinLossRub: s.cfg.MinLossRub,
@@ -928,8 +931,8 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			}
 		}
 		drafts := buildCustomerDraftVariants(detail)
-		s.renderBlock(w, http.StatusOK, "customer.html", "action_panel", customerPageData{
-			basePageData: s.baseData(sess, "Карточка клиента", "queue"),
+		s.renderBlock(w, http.StatusOK, "customer.html", "customer_action_htmx", customerPageData{
+			basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
@@ -1198,7 +1201,7 @@ func (s *Server) renderActionErrorDB(
 				ActionError:  msg,
 			}
 			if isHTMX(r) {
-				s.renderBlock(w, status, "customer.html", "action_panel", data)
+				s.renderBlock(w, status, "customer.html", "customer_action_htmx", data)
 				return
 			}
 			s.renderPage(w, status, "customer.html", data)
@@ -1223,6 +1226,22 @@ func (s *Server) renderActionErrorDB(
 		heading = "Ошибка запроса"
 	}
 	s.renderErrorPage(w, r, status, heading, msg)
+}
+
+func computeHasActiveFilters(tab string, minLossRub int64, status, search, signal string) bool {
+	if strings.TrimSpace(search) != "" {
+		return true
+	}
+	if sig := cohort.NormalizeQueueSignal(signal); sig != cohort.SignalAll {
+		return true
+	}
+	if tab == cohort.TabWork && status != "" && status != cohort.StatusFilterAll {
+		return true
+	}
+	if (tab == cohort.TabWork || tab == cohort.TabControl) && minLossRub > 0 {
+		return true
+	}
+	return false
 }
 
 func queueItemFromDetail(d *cohort.CustomerDetail) cohort.QueueItem {

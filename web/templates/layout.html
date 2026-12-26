@@ -45,14 +45,14 @@
       <div class="demo-banner-inner">
         <div class="demo-banner-main">
           <div class="demo-banner-text">
-            <span>Включён демо-режим: используются тестовые данные, загрузка произвольных CSV отключена.</span>
+            <span>Включён демо-режим<span class="demo-banner-detail">: используются тестовые данные, загрузка произвольных CSV отключена.</span></span>
           </div>
           <ol class="demo-banner-steps" aria-label="Сценарий демо за 60 секунд">
-            <li>1. Откройте клиента</li>
-            <li aria-hidden="true" class="demo-step-sep">→</li>
-            <li>2. Отметьте контакт</li>
-            <li aria-hidden="true" class="demo-step-sep">→</li>
-            <li>3. <a href="/report">Отчёт → Прокрутить 7 дней</a></li>
+            <li class="demo-step-intro">1. Откройте клиента</li>
+            <li aria-hidden="true" class="demo-step-sep demo-step-intro">→</li>
+            <li class="demo-step-intro">2. Отметьте контакт</li>
+            <li aria-hidden="true" class="demo-step-sep demo-step-intro">→</li>
+            <li><span class="demo-step-num">3. </span><a href="/report">Отчёт → Прокрутить 7 дней</a></li>
           </ol>
         </div>
         {{if .PublicLanding}}
@@ -243,7 +243,7 @@
 {{end}}
 
 {{define "legal_topbar"}}
-<header class="landing-topbar">
+<header class="landing-topbar legal-topbar">
   <div class="landing-container landing-topbar-inner">
     <a class="landing-brand" href="{{if .Authenticated}}/landing{{else}}/{{end}}">
       <span class="brand-mark" aria-hidden="true">
@@ -257,24 +257,25 @@
       <span class="landing-brand-name">NoRisk</span>
     </a>
 
-    <nav class="landing-nav" aria-label="Навигация по документам">
+    <nav class="landing-nav legal-nav" aria-label="Навигация по документам">
       {{if .PublicLanding}}
       <a class="landing-nav-link" href="{{if .Authenticated}}/landing{{else}}/{{end}}">На главную</a>
       {{end}}
       <a class="landing-nav-link" href="/privacy"{{if eq .ActiveNav "privacy"}} aria-current="page"{{end}}>Политика ПДн</a>
       <a class="landing-nav-link" href="/terms"{{if eq .ActiveNav "terms"}} aria-current="page"{{end}}>Соглашение</a>
       <a class="landing-nav-link" href="/contacts-requisites"{{if eq .ActiveNav "contacts-requisites"}} aria-current="page"{{end}}>Реквизиты</a>
-      <div class="landing-nav-actions">
-        {{if .Authenticated}}
-        <a href="/queue" class="btn btn-sm">В очередь</a>
-        {{else}}
-        <a href="/login" rel="nofollow" class="btn btn-sm btn-text landing-login-link">Войти</a>
-        {{end}}
-        {{if .PublicLanding}}
-        <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}" class="btn btn-primary btn-sm">Обратная связь</a>
-        {{end}}
-      </div>
     </nav>
+
+    <div class="landing-nav-actions">
+      {{if .Authenticated}}
+      <a href="/queue" class="btn btn-sm">В очередь</a>
+      {{else}}
+      <a href="/login" rel="nofollow" class="btn btn-sm btn-text landing-login-link">Войти</a>
+      {{end}}
+      {{if .PublicLanding}}
+      <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}" class="btn btn-primary btn-sm">Обратная связь</a>
+      {{end}}
+    </div>
   </div>
 </header>
 {{end}}
