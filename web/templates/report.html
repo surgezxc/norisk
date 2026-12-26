@@ -169,6 +169,108 @@
     {{end}}
   {{end}}
 
+  {{if .Report.PortfolioRisk.HasData}}
+  <section class="card portfolio-risk-card" data-testid="portfolio-risk-map" aria-labelledby="portfolio-risk-title">
+    <div class="portfolio-risk-head">
+      <div class="portfolio-risk-head-copy">
+        <h2 id="portfolio-risk-title">Карта риска портфеля по тарифам</h2>
+        <p class="portfolio-risk-subtitle">Площадь — месячная выручка тарифа, цвет — доля выручки под высоким риском (≥ 70)</p>
+      </div>
+      <div class="portfolio-risk-legend" aria-label="Легенда уровней риска тарифов">
+        <span class="portfolio-legend-item"><span class="portfolio-swatch portfolio-swatch-low" aria-hidden="true"></span>&lt; 10 %</span>
+        <span class="portfolio-legend-item"><span class="portfolio-swatch portfolio-swatch-medium" aria-hidden="true"></span>10–29 %</span>
+        <span class="portfolio-legend-item"><span class="portfolio-swatch portfolio-swatch-high" aria-hidden="true"></span>30–59 %</span>
+        <span class="portfolio-legend-item"><span class="portfolio-swatch portfolio-swatch-critical" aria-hidden="true"></span>≥ 60 %</span>
+      </div>
+    </div>
+
+    <div class="portfolio-treemap-wrap" data-testid="portfolio-treemap">
+      <svg class="portfolio-treemap-svg" viewBox="0 0 {{.Report.PortfolioRisk.TreemapWidth}} {{.Report.PortfolioRisk.TreemapHeight}}" role="img" aria-label="Карта риска портфеля по тарифам">
+        <defs>
+          <pattern id="portfolio-hatch-dark" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line class="portfolio-hatch-line-dark" x1="0" y1="0" x2="0" y2="8"/>
+          </pattern>
+          <pattern id="portfolio-hatch-light" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line class="portfolio-hatch-line-light" x1="0" y1="0" x2="0" y2="8"/>
+          </pattern>
+        </defs>
+        {{range .Report.PortfolioRisk.Tiles}}
+          {{if .Clickable}}
+          <a class="portfolio-tile-link" href="{{.QueueURL}}" aria-label="{{.TooltipText}}" data-testid="portfolio-tile" data-plan="{{.PlanName}}" data-risk-level="{{.RiskLevel}}">
+            <title>{{.TooltipText}}</title>
+            <rect class="portfolio-tile-rect portfolio-tile-{{.RiskLevel}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="2"/>
+            {{if .ShowLabel}}
+            <text class="portfolio-tile-label portfolio-tile-text-{{.RiskLevel}}" x="{{.LabelX}}" y="{{.LabelY}}">{{.ShortName}}</text>
+            {{end}}
+            {{if .ShowMetric}}
+            <text class="portfolio-tile-metric portfolio-tile-text-{{.RiskLevel}}" x="{{.LabelX}}" y="{{.MetricY}}">{{.MetricText}}</text>
+            {{end}}
+          </a>
+          {{else}}
+          <g class="portfolio-tile-static" data-testid="portfolio-tile" data-plan="{{.PlanName}}" data-risk-level="{{.RiskLevel}}">
+            <title>{{.TooltipText}}</title>
+            <rect class="portfolio-tile-rect portfolio-tile-{{.RiskLevel}} portfolio-tile-rect-static" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="2"/>
+            <rect class="portfolio-tile-hatch" fill="{{if eq .RiskLevel "critical"}}url(#portfolio-hatch-light){{else}}url(#portfolio-hatch-dark){{end}}" x="{{.X}}" y="{{.Y}}" width="{{.Width}}" height="{{.Height}}" rx="2" aria-hidden="true"/>
+            {{if .ShowLabel}}
+            <text class="portfolio-tile-label portfolio-tile-label-static portfolio-tile-text-{{.RiskLevel}}" x="{{.LabelX}}" y="{{.LabelY}}">{{.ShortName}}</text>
+            {{end}}
+            {{if .ShowMetric}}
+            <text class="portfolio-tile-metric portfolio-tile-text-{{.RiskLevel}}" x="{{.LabelX}}" y="{{.MetricY}}">{{.MetricText}}</text>
+            {{end}}
+          </g>
+          {{end}}
+        {{end}}
+      </svg>
+    </div>
+
+    <ul class="portfolio-mobile-list" data-testid="portfolio-mobile-list" role="list">
+      {{range .Report.PortfolioRisk.Items}}
+      <li class="portfolio-mobile-item">
+        {{if .Clickable}}
+        <a class="portfolio-mobile-card portfolio-mobile-link" href="{{.QueueURL}}">
+          <span class="portfolio-mobile-row">
+            <span class="portfolio-mobile-name">{{.PlanName}}</span>
+            <span class="portfolio-mobile-meta tabular">
+              <span class="portfolio-mobile-mrr">{{.MRRLabel}}</span>
+              <span class="portfolio-mobile-pct portfolio-mobile-pct-{{.RiskLevel}}">{{.HighRiskSharePct}}%</span>
+              <svg class="portfolio-mobile-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 4 4 4-4 4"/>
+              </svg>
+            </span>
+          </span>
+          <svg class="portfolio-mobile-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
+            <rect class="portfolio-mobile-bar-bg" x="0" y="0" width="100" height="6" rx="2"/>
+            {{if gt .HighRiskSharePct 0}}
+            <rect class="portfolio-mobile-bar-fill portfolio-bar-fill-{{.RiskLevel}}" x="0" y="0" width="{{.HighRiskSharePct}}" height="6" rx="2"/>
+            {{end}}
+          </svg>
+        </a>
+        {{else}}
+        <div class="portfolio-mobile-card portfolio-mobile-card-static">
+          <span class="portfolio-mobile-row">
+            <span class="portfolio-mobile-name portfolio-mobile-static">{{.PlanName}}{{if and .IsOther (gt .PlansCount 0)}} ({{.PlansCount}}){{end}}</span>
+            <span class="portfolio-mobile-meta tabular">
+              <span class="portfolio-mobile-mrr">{{.MRRLabel}}</span>
+              <span class="portfolio-mobile-pct portfolio-mobile-pct-{{.RiskLevel}}">{{.HighRiskSharePct}}%</span>
+              <span class="portfolio-mobile-chevron-spacer" aria-hidden="true"></span>
+            </span>
+          </span>
+          <svg class="portfolio-mobile-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
+            <rect class="portfolio-mobile-bar-bg" x="0" y="0" width="100" height="6" rx="2"/>
+            {{if gt .HighRiskSharePct 0}}
+            <rect class="portfolio-mobile-bar-fill portfolio-bar-fill-{{.RiskLevel}}" x="0" y="0" width="{{.HighRiskSharePct}}" height="6" rx="2"/>
+            {{end}}
+          </svg>
+        </div>
+        {{end}}
+      </li>
+      {{end}}
+    </ul>
+
+    <p class="portfolio-risk-footnote">Нажмите на тариф, чтобы открыть очередь клиентов по нему. Сводные группы («Прочие тарифы», «Без тарифа») показаны для справки.</p>
+  </section>
+  {{end}}
+
   {{if .NoControlMode}}
   <section class="report-takeaway" aria-label="Итоги периода">
     <div class="report-takeaway-label">Итоги периода</div>

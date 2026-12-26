@@ -94,7 +94,7 @@
 <div id="queue-header-cta" class="queue-page-cta"{{if .OOB}} hx-swap-oob="outerHTML"{{end}}>
   {{if and .HasRuns (eq .Tab "work") .Queue.Summary.FirstPendingAccountID}}
   <a class="btn btn-primary queue-cta-btn"
-     href="/customers/{{derefInt64 .Queue.Summary.FirstPendingAccountID}}?min_loss={{.MinLossRub}}{{if .Sort}}&amp;sort={{.Sort}}{{end}}"
+     href="{{.StartWorkURL}}"
      data-testid="start-work-btn">Начать отработку →</a>
   {{end}}
 </div>
@@ -188,6 +188,9 @@
           {{if and .Signal (ne .Signal "all")}}
           <input type="hidden" name="signal" value="{{.Signal}}">
           {{end}}
+          {{if .Plan}}
+          <input type="hidden" name="plan" value="{{.Plan}}">
+          {{end}}
           {{if .Sort}}
           <input type="hidden" name="sort" value="{{.Sort}}">
           {{end}}
@@ -256,6 +259,9 @@
           {{end}}
           {{if and .Signal (ne .Signal "all")}}
           <input type="hidden" name="signal" value="{{.Signal}}">
+          {{end}}
+          {{if .Plan}}
+          <input type="hidden" name="plan" value="{{.Plan}}">
           {{end}}
           {{if .Sort}}
           <input type="hidden" name="sort" value="{{.Sort}}">
@@ -343,6 +349,9 @@
             {{if and .Signal (ne .Signal "all")}}
             <input type="hidden" name="signal" value="{{.Signal}}">
             {{end}}
+            {{if .Plan}}
+            <input type="hidden" name="plan" value="{{.Plan}}">
+            {{end}}
             {{if .Sort}}
             <input type="hidden" name="sort" value="{{.Sort}}">
             {{end}}
@@ -356,7 +365,7 @@
               </button>
             </div>
           </form>
-          {{if or (ne .MinLossRub .ConfigMinLossRub) (and (eq .Tab "work") (ne .Status "all")) (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
+          {{if or (ne .MinLossRub .ConfigMinLossRub) (and (eq .Tab "work") (ne .Status "all")) (ne .Search "") (and (ne .Signal "") (ne .Signal "all")) (ne .Plan "")}}
           <a class="btn btn-text queue-reset-link"
              href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
              hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
@@ -365,7 +374,7 @@
           {{end}}
           {{else if eq .Tab "low_risk"}}
           <p class="queue-toolbar-note" data-testid="low-risk-tab-notice">Клиенты со средним (40–69) и низким (0–39) риском, вне срочной очереди.</p>
-          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
+          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all")) (ne .Plan "")}}
           <a class="btn btn-text queue-reset-link"
              href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
              hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
@@ -374,7 +383,7 @@
           {{end}}
           {{else if eq .Tab "no_score"}}
           <p class="queue-toolbar-note" data-testid="no-score-tab-notice">Клиенты без оценки риска из-за нехватки обязательных данных в снимке.</p>
-          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all"))}}
+          {{if or (ne .Search "") (and (ne .Signal "") (ne .Signal "all")) (ne .Plan "")}}
           <a class="btn btn-text queue-reset-link"
              href="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
              hx-get="/queue?tab={{.Tab}}&min_loss={{.ConfigMinLossRub}}{{if .Sort}}&sort={{.Sort}}{{end}}"
@@ -396,6 +405,9 @@
           {{if and .Signal (ne .Signal "all")}}
           <input type="hidden" name="signal" value="{{.Signal}}">
           {{end}}
+          {{if .Plan}}
+          <input type="hidden" name="plan" value="{{.Plan}}">
+          {{end}}
           <label class="queue-control-label" for="queue-sort">Сортировка</label>
           <select id="queue-sort" class="queue-sort-select" name="sort" aria-label="Сортировка"
                   hx-get="/queue" hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
@@ -407,6 +419,21 @@
           </select>
         </form>
       </div>
+      {{if .Plan}}
+      <div class="queue-plan-filter-bar" data-testid="queue-plan-filter">
+        <span class="queue-control-label">Активный фильтр</span>
+        <a class="queue-plan-chip"
+           href="{{.QueueURLWithoutPlan}}"
+           hx-get="{{.QueueURLWithoutPlan}}"
+           hx-target="#queue-table" hx-swap="outerHTML" hx-push-url="true"
+           title="Сбросить фильтр по тарифу"
+           data-testid="queue-plan-reset">
+          <span class="queue-plan-chip-text">Тариф: <strong>{{.Plan}}</strong></span>
+          <span class="visually-hidden"> — сбросить фильтр</span>
+          <span class="queue-plan-chip-close" aria-hidden="true">×</span>
+        </a>
+      </div>
+      {{end}}
     </search>
     {{end}}
 
@@ -548,7 +575,7 @@
       {{if .HasActiveFilters}}
       <div class="empty-state-title">Нет клиентов по текущему фильтру</div>
       <p class="empty-state-desc">
-        {{if eq .Tab "work"}}По выбранным условиям поиска, сигнала, статуса или порога потерь клиенты не найдены.{{else if eq .Tab "control"}}В контрольной группе нет клиентов по выбранным фильтрам.{{else if eq .Tab "low_risk"}}Среди клиентов с низким риском нет совпадений по выбранному фильтру.{{else}}Среди клиентов без оценки нет совпадений по выбранному фильтру.{{end}}
+        {{if eq .Tab "work"}}По выбранным условиям поиска, тарифа, сигнала, статуса или порога потерь клиенты не найдены.{{else if eq .Tab "control"}}В контрольной группе нет клиентов по выбранным фильтрам.{{else if eq .Tab "low_risk"}}Среди клиентов с низким риском нет совпадений по выбранному фильтру.{{else}}Среди клиентов без оценки нет совпадений по выбранному фильтру.{{end}}
       </p>
       <a class="btn"
          href="/queue?tab={{.Tab}}&min_loss=0{{if eq .Tab "work"}}&status=all{{end}}{{if .Sort}}&sort={{.Sort}}{{end}}"
@@ -686,6 +713,9 @@
         {{end}}
         {{if and .Signal (ne .Signal "all")}}
         <input type="hidden" name="signal" value="{{.Signal}}">
+        {{end}}
+        {{if .Plan}}
+        <input type="hidden" name="plan" value="{{.Plan}}">
         {{end}}
         <input type="hidden" name="sort" value="{{.Sort}}">
         {{if or (eq .Item.ActionStatus "contacted") (eq .Item.ActionStatus "skipped")}}

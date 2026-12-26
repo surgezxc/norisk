@@ -328,10 +328,14 @@ func TestScale10kQueryPlans(t *testing.T) {
 	queueWorkSQL, queueWorkArgs := cohort.BuildAssignedQueueQuery(
 		cohort.TabWork, 0, cohort.StatusFilterAll, "", cohort.SignalAll, "", cohort.SortLossDesc, 1, cohort.DefaultPageSize,
 	)
+	queueWorkPlanSQL, queueWorkPlanArgs := cohort.BuildAssignedQueueQueryWithPlan(
+		cohort.TabWork, 0, cohort.StatusFilterAll, "", cohort.SignalAll, "", "VPS-Synth", cohort.SortLossDesc, 1, cohort.DefaultPageSize,
+	)
 	sidebarSQL, sidebarArgs := cohort.BuildSidebarSummaryQuery(0)
 	reportAsgnSQL, reportAsgnArgs := report.BuildWorkAssignmentsQuery(0, startStr, latestStr)
 	reportEventsSQL, reportEventsArgs := report.BuildServiceEventsQuery(0, startStr, latestStr)
 	reportActionLogsSQL, reportActionLogsArgs := report.BuildActionLogsQuery(0, startStr, latestStr)
+	reportPortfolioSQL := report.BuildPortfolioRiskQuery()
 
 	plans := []struct {
 		name  string
@@ -342,6 +346,11 @@ func TestScale10kQueryPlans(t *testing.T) {
 			name:  "queue_work_page",
 			query: queueWorkSQL,
 			args:  queueWorkArgs,
+		},
+		{
+			name:  "queue_work_page_with_plan",
+			query: queueWorkPlanSQL,
+			args:  queueWorkPlanArgs,
 		},
 		{
 			name:  "sidebar_summary",
@@ -363,6 +372,11 @@ func TestScale10kQueryPlans(t *testing.T) {
 			query: reportActionLogsSQL,
 			args:  reportActionLogsArgs,
 		},
+		{
+			name:  "report_portfolio_risk",
+			query: reportPortfolioSQL,
+			args:  nil,
+		},
 	}
 
 	for _, tc := range plans {
@@ -376,6 +390,9 @@ func TestScale10kQueryPlans(t *testing.T) {
 			}
 			if hasUnindexedScan(line, "work_assignments", "wa") {
 				t.Fatalf("%s triggered unindexed full table scan on work_assignments: %s", tc.name, line)
+			}
+			if hasUnindexedScan(line, "services", "s") {
+				t.Fatalf("%s triggered unindexed full table scan on services: %s", tc.name, line)
 			}
 		}
 	}

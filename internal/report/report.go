@@ -66,6 +66,7 @@ type Report struct {
 	VIPWork          CohortMetrics
 	WorkBreakdown    WorkBreakdown
 	ReasonBreakdown  []ReasonStat
+	PortfolioRisk    PortfolioRiskMap
 	InfoNotice       string
 	LowSampleWarning bool
 	LowSampleReason  string
@@ -284,6 +285,13 @@ func (s *Service) BuildReport(ctx context.Context, filter Filter) (Report, error
 		return Report{}, err
 	}
 	rep.ReasonBreakdown = reasonStats
+
+	// 4.6. Build current portfolio risk treemap by plan (read-only snapshot across active/suspended services).
+	portfolioRisk, err := buildPortfolioRiskTx(ctx, tx)
+	if err != nil {
+		return Report{}, err
+	}
+	rep.PortfolioRisk = portfolioRisk
 
 	// 5. Aggregate cohort metrics (customer-level ITT).
 	aggregateCohort := func(cohort string, m *CohortMetrics, trackWorkBreakdown bool) {

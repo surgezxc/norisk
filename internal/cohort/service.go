@@ -68,6 +68,7 @@ type QueueFilter struct {
 	MinLossMinor int64
 	Status       string
 	Signal       string
+	Plan         string
 	Search       string
 	Sort         string
 	Page         int
@@ -331,6 +332,7 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	tab := normalizeQueueTab(filter.Tab)
 	status := normalizeQueueStatus(filter.Status)
 	signal := NormalizeQueueSignal(filter.Signal)
+	plan := strings.TrimSpace(filter.Plan)
 	search := strings.TrimSpace(filter.Search)
 	minLoss := filter.MinLossMinor
 	if minLoss < 0 {
@@ -359,12 +361,12 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 		return QueueResult{}, err
 	}
 
-	tabCounts, err := countTabsTx(ctx, tx, minLoss, search, signal, expiringCutoffStr)
+	tabCounts, err := countTabsTx(ctx, tx, minLoss, search, signal, expiringCutoffStr, plan)
 	if err != nil {
 		return QueueResult{}, err
 	}
 
-	summary, err := queryQueueSummaryTx(ctx, tx, minLoss)
+	summary, err := queryQueueSummaryTx(ctx, tx, minLoss, plan)
 	if err != nil {
 		return QueueResult{}, err
 	}
@@ -378,7 +380,7 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 	case TabControl:
 		totalCount = tabCounts.Control
 	default:
-		totalCount, err = countWorkQueueTx(ctx, tx, minLoss, status, search, signal, expiringCutoffStr)
+		totalCount, err = countWorkQueueTx(ctx, tx, minLoss, status, search, signal, expiringCutoffStr, plan)
 		if err != nil {
 			return QueueResult{}, err
 		}
@@ -397,13 +399,13 @@ func (s *Service) ListQueue(ctx context.Context, filter QueueFilter) (QueueResul
 
 	switch tab {
 	case TabNoScore:
-		items, err = queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+		items, err = queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 	case TabLowRisk:
-		items, err = queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+		items, err = queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 	case TabControl:
-		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+		items, err = queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 	default:
-		items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+		items, err = queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 	}
 	if err != nil {
 		return QueueResult{}, err
@@ -426,6 +428,7 @@ func (s *Service) ListQueueAllForExport(ctx context.Context, filter QueueFilter)
 	tab := normalizeQueueTab(filter.Tab)
 	status := normalizeQueueStatus(filter.Status)
 	signal := NormalizeQueueSignal(filter.Signal)
+	plan := strings.TrimSpace(filter.Plan)
 	search := strings.TrimSpace(filter.Search)
 	minLoss := filter.MinLossMinor
 	if minLoss < 0 {
@@ -446,13 +449,13 @@ func (s *Service) ListQueueAllForExport(ctx context.Context, filter QueueFilter)
 	effectiveSort := EffectiveQueueSort(tab, filter.Sort)
 	switch tab {
 	case TabNoScore:
-		return queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+		return queryNoScoreQueueTx(ctx, tx, search, signal, expiringCutoffStr, plan, effectiveSort, 1, MaxExportRows)
 	case TabLowRisk:
-		return queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+		return queryLowRiskQueueTx(ctx, tx, search, signal, expiringCutoffStr, plan, effectiveSort, 1, MaxExportRows)
 	case TabControl:
-		return queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+		return queryAssignedQueueTx(ctx, tx, TabControl, minLoss, StatusFilterAll, search, signal, expiringCutoffStr, plan, effectiveSort, 1, MaxExportRows)
 	default:
-		return queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, effectiveSort, 1, MaxExportRows)
+		return queryAssignedQueueTx(ctx, tx, TabWork, minLoss, status, search, signal, expiringCutoffStr, plan, effectiveSort, 1, MaxExportRows)
 	}
 }
 
@@ -536,15 +539,20 @@ func (s *Service) FindNextPendingAccountID(ctx context.Context, excludeAccountID
 
 // FindNextPendingAccountIDWithSort returns the next unprocessed account in work/vip_work respecting sortKey.
 func (s *Service) FindNextPendingAccountIDWithSort(ctx context.Context, excludeAccountID int64, minLossMinor int64, sortKey string) (*int64, error) {
+	return s.FindNextPendingAccountIDWithPlan(ctx, excludeAccountID, minLossMinor, sortKey, "")
+}
+
+// FindNextPendingAccountIDWithPlan returns the next unprocessed account in work/vip_work respecting sortKey and plan filter.
+func (s *Service) FindNextPendingAccountIDWithPlan(ctx context.Context, excludeAccountID int64, minLossMinor int64, sortKey string, plan string) (*int64, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("begin next pending read tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	return findNextPendingAccountIDTx(ctx, tx, excludeAccountID, minLossMinor, sortKey)
+	return findNextPendingAccountIDTx(ctx, tx, excludeAccountID, minLossMinor, sortKey, plan)
 }
 
-func findNextPendingAccountIDTx(ctx context.Context, tx *sql.Tx, excludeAccountID int64, minLossMinor int64, sortKey string) (*int64, error) {
+func findNextPendingAccountIDTx(ctx context.Context, tx *sql.Tx, excludeAccountID int64, minLossMinor int64, sortKey string, plan string) (*int64, error) {
 	if minLossMinor < 0 {
 		minLossMinor = 0
 	}
@@ -562,8 +570,9 @@ func findNextPendingAccountIDTx(ctx context.Context, tx *sql.Tx, excludeAccountI
 		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
 	}
 
-	var nextID int64
-	err := tx.QueryRowContext(ctx, `
+	var q strings.Builder
+	args := []any{excludeAccountID, minLossMinor}
+	q.WriteString(`
 		SELECT a.id
 		FROM accounts a
 		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -590,9 +599,15 @@ func findNextPendingAccountIDTx(ctx context.Context, tx *sql.Tx, excludeAccountI
 		          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
 		      )
 		  )
-		ORDER BY `+orderBy+`
+	`)
+	appendPlanFilter(&q, &args, plan)
+	q.WriteString(`
+		ORDER BY ` + orderBy + `
 		LIMIT 1
-	`, excludeAccountID, minLossMinor).Scan(&nextID)
+	`)
+
+	var nextID int64
+	err := tx.QueryRowContext(ctx, q.String(), args...).Scan(&nextID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -945,7 +960,7 @@ func (s *Service) GetCustomerDetail(ctx context.Context, accountID int64, minLos
 		}
 	}
 
-	nextID, err := findNextPendingAccountIDTx(ctx, tx, accountID, minLossMinor, SortDefault)
+	nextID, err := findNextPendingAccountIDTx(ctx, tx, accountID, minLossMinor, SortDefault, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1305,7 +1320,20 @@ func appendSearchAndSignalFilters(
 	}
 }
 
-func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, search, signal, expiringCutoffStr string) (QueueTabCounts, error) {
+func appendPlanFilter(whereSQL *strings.Builder, args *[]any, plan string) {
+	if trimmed := strings.TrimSpace(plan); trimmed != "" {
+		whereSQL.WriteString(`
+		  AND EXISTS (
+		      SELECT 1 FROM services s
+		      WHERE s.account_id = a.id
+		        AND s.status IN ('active', 'suspended')
+		        AND TRIM(s.plan_name) = ?
+		  )`)
+		*args = append(*args, trimmed)
+	}
+}
+
+func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, search, signal, expiringCutoffStr, plan string) (QueueTabCounts, error) {
 	var counts QueueTabCounts
 
 	var wcWhere strings.Builder
@@ -1321,12 +1349,13 @@ func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, search, si
 		  AND wa.expected_loss_minor >= ?
 	`)
 	appendSearchAndSignalFilters(&wcWhere, &wcArgs, search, signal, expiringCutoffStr, true)
+	appendPlanFilter(&wcWhere, &wcArgs, plan)
 	if err := tx.QueryRowContext(ctx, wcWhere.String(), wcArgs...).Scan(&counts.Work, &counts.Control); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count work/control tabs: %w", err)
 	}
 
 	var lrWhere strings.Builder
-	lrArgs := make([]any, 0, 5)
+	lrArgs := make([]any, 0, 6)
 	lrWhere.WriteString(`
 		SELECT COUNT(1)
 		FROM accounts a
@@ -1338,27 +1367,31 @@ func countTabsTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, search, si
 		  )
 	`)
 	appendSearchAndSignalFilters(&lrWhere, &lrArgs, search, signal, expiringCutoffStr, false)
+	appendPlanFilter(&lrWhere, &lrArgs, plan)
 	if err := tx.QueryRowContext(ctx, lrWhere.String(), lrArgs...).Scan(&counts.LowRisk); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count low_risk tab: %w", err)
 	}
 
 	var nsWhere strings.Builder
-	nsArgs := make([]any, 0, 5)
+	nsArgs := make([]any, 0, 6)
 	nsWhere.WriteString(`
 		SELECT COUNT(1)
 		FROM accounts a
 		WHERE a.erased_at IS NULL AND a.score_status = 'no_score'
 	`)
 	appendSearchAndSignalFilters(&nsWhere, &nsArgs, search, signal, expiringCutoffStr, false)
+	appendPlanFilter(&nsWhere, &nsArgs, plan)
 	if err := tx.QueryRowContext(ctx, nsWhere.String(), nsArgs...).Scan(&counts.NoScore); err != nil {
 		return QueueTabCounts{}, fmt.Errorf("count no_score tab: %w", err)
 	}
 	return counts, nil
 }
 
-func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (QueueSummary, error) {
+func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, plan string) (QueueSummary, error) {
 	var s QueueSummary
-	if err := tx.QueryRowContext(ctx, `
+	var sumQ strings.Builder
+	sumArgs := []any{minLossMinor}
+	sumQ.WriteString(`
 		WITH work_base AS MATERIALIZED (
 			SELECT a.id,
 			       COALESCE(a.expected_loss_minor, wa.expected_loss_minor, 0) AS loss_minor,
@@ -1384,6 +1417,9 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 			  AND a.score_status = 'scored'
 			  AND wa.cohort IN ('work', 'vip_work')
 			  AND wa.expected_loss_minor >= ?
+	`)
+	appendPlanFilter(&sumQ, &sumArgs, plan)
+	sumQ.WriteString(`
 		)
 		SELECT
 			COUNT(1),
@@ -1391,12 +1427,14 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 			COALESCE(SUM(CASE WHEN action_status IN ('contacted', 'skipped') OR resolved_renewed = 1 THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(loss_minor), 0)
 		FROM work_base
-	`, minLossMinor).Scan(&s.WorkTotal, &s.WorkPending, &s.WorkHandled, &s.WorkExpectedLossMinor); err != nil {
+	`)
+	if err := tx.QueryRowContext(ctx, sumQ.String(), sumArgs...).Scan(&s.WorkTotal, &s.WorkPending, &s.WorkHandled, &s.WorkExpectedLossMinor); err != nil {
 		return QueueSummary{}, fmt.Errorf("query queue summary: %w", err)
 	}
 
-	var firstID int64
-	err := tx.QueryRowContext(ctx, `
+	var firstQ strings.Builder
+	firstArgs := []any{minLossMinor}
+	firstQ.WriteString(`
 		SELECT a.id
 		FROM accounts a
 		JOIN work_assignments wa ON wa.account_id = a.id AND wa.is_active = 1
@@ -1422,11 +1460,17 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 		          WHERE se.assignment_id = wa.id AND se.event_type = 'renewed'
 		      )
 		  )
+	`)
+	appendPlanFilter(&firstQ, &firstArgs, plan)
+	firstQ.WriteString(`
 		ORDER BY a.expected_loss_minor DESC,
 		         a.risk_score DESC,
 		         a.external_id ASC
 		LIMIT 1
-	`, minLossMinor).Scan(&firstID)
+	`)
+
+	var firstID int64
+	err := tx.QueryRowContext(ctx, firstQ.String(), firstArgs...).Scan(&firstID)
 	if err == nil {
 		s.FirstPendingAccountID = &firstID
 	} else if !errors.Is(err, sql.ErrNoRows) {
@@ -1436,7 +1480,45 @@ func queryQueueSummaryTx(ctx context.Context, tx *sql.Tx, minLossMinor int64) (Q
 	return s, nil
 }
 
-func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+// BuildUnassignedQueueQuery builds the SQL query and bound arguments for unassigned queue tabs (low_risk / no_score).
+func BuildUnassignedQueueQuery(tab, search, signal, expiringCutoffStr, plan, effectiveSort string, page, pageSize int) (string, []any) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = DefaultPageSize
+	}
+
+	var q strings.Builder
+	args := make([]any, 0, 8)
+	if tab == TabNoScore {
+		var orderBy string
+		switch effectiveSort {
+		case SortClientAsc:
+			orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, a.external_id ASC`
+		case SortClientDesc:
+			orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
+		default:
+			orderBy = `a.external_id ASC`
+		}
+		q.WriteString(`
+			SELECT a.id, a.external_id, a.display_name, a.email, a.currency, a.score_status, a.risk_reason,
+			       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
+			       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
+			       a.updated_at
+			FROM accounts a
+			WHERE a.erased_at IS NULL AND a.score_status = 'no_score'
+		`)
+		appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, false)
+		appendPlanFilter(&q, &args, plan)
+		q.WriteString(`
+			ORDER BY ` + orderBy + `
+			LIMIT ? OFFSET ?
+		`)
+		args = append(args, pageSize, (page-1)*pageSize)
+		return q.String(), args
+	}
+
 	var orderBy string
 	switch effectiveSort {
 	case SortRiskAsc:
@@ -1453,8 +1535,6 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiri
 		orderBy = `COALESCE(a.risk_score, -1) DESC, COALESCE(a.expected_loss_minor, 0) DESC, a.external_id ASC`
 	}
 
-	var q strings.Builder
-	args := make([]any, 0, 7)
 	q.WriteString(`
 		SELECT a.id, a.external_id, a.display_name, a.email, a.currency,
 		       a.score_status, a.risk_score, a.expected_loss_minor, a.nearest_payment_minor, a.risk_reason,
@@ -1470,13 +1550,19 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiri
 		  )
 	`)
 	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, false)
+	appendPlanFilter(&q, &args, plan)
 	q.WriteString(`
 		ORDER BY ` + orderBy + `
 		LIMIT ? OFFSET ?
 	`)
 	args = append(args, pageSize, (page-1)*pageSize)
+	return q.String(), args
+}
 
-	rows, err := tx.QueryContext(ctx, q.String(), args...)
+func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, plan, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	query, args := BuildUnassignedQueueQuery(TabLowRisk, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
+
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query low_risk queue: %w", err)
 	}
@@ -1524,7 +1610,7 @@ func queryLowRiskQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiri
 	return items, rows.Err()
 }
 
-func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr string) (int, error) {
+func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, plan string) (int, error) {
 	var base strings.Builder
 	args := []any{minLossMinor}
 	base.WriteString(`
@@ -1537,6 +1623,7 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 		  AND wa.expected_loss_minor >= ?
 	`)
 	appendSearchAndSignalFilters(&base, &args, search, signal, expiringCutoffStr, true)
+	appendPlanFilter(&base, &args, plan)
 	if statusFilter != StatusFilterAll {
 		targetStatus := domain.ContactStatusNone
 		if statusFilter == StatusFilterContacted {
@@ -1580,6 +1667,11 @@ func countWorkQueueTx(ctx context.Context, tx *sql.Tx, minLossMinor int64, statu
 
 // BuildAssignedQueueQuery builds the SQL query and bound arguments for paginated assigned queue tabs (work / control).
 func BuildAssignedQueueQuery(tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) (string, []any) {
+	return BuildAssignedQueueQueryWithPlan(tab, minLossMinor, statusFilter, search, signal, expiringCutoffStr, "", effectiveSort, page, pageSize)
+}
+
+// BuildAssignedQueueQueryWithPlan builds the SQL query and bound arguments for paginated assigned queue tabs (work / control) with optional plan filter.
+func BuildAssignedQueueQueryWithPlan(tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, plan, effectiveSort string, page, pageSize int) (string, []any) {
 	if minLossMinor < 0 {
 		minLossMinor = 0
 	}
@@ -1633,6 +1725,7 @@ func BuildAssignedQueueQuery(tab string, minLossMinor int64, statusFilter, searc
 			  AND wa.expected_loss_minor >= ?
 	`)
 	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, true)
+	appendPlanFilter(&q, &args, plan)
 	q.WriteString(`
 		)
 		SELECT id, external_id, display_name, email, currency,
@@ -1693,8 +1786,8 @@ func BuildAssignedQueueQuery(tab string, minLossMinor int64, statusFilter, searc
 	return q.String(), args
 }
 
-func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
-	query, args := BuildAssignedQueueQuery(tab, minLossMinor, statusFilter, search, signal, expiringCutoffStr, effectiveSort, page, pageSize)
+func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMinor int64, statusFilter, search, signal, expiringCutoffStr, plan, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	query, args := BuildAssignedQueueQueryWithPlan(tab, minLossMinor, statusFilter, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1754,35 +1847,10 @@ func queryAssignedQueueTx(ctx context.Context, tx *sql.Tx, tab string, minLossMi
 	return items, rows.Err()
 }
 
-func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
-	var orderBy string
-	switch effectiveSort {
-	case SortClientAsc:
-		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` ASC, a.external_id ASC`
-	case SortClientDesc:
-		orderBy = `COALESCE(NULLIF(TRIM(a.display_name), ''), a.external_id) COLLATE ` + storage.CollationRuNocase + ` DESC, a.external_id DESC`
-	default:
-		orderBy = `a.external_id ASC`
-	}
+func queryNoScoreQueueTx(ctx context.Context, tx *sql.Tx, search, signal, expiringCutoffStr, plan, effectiveSort string, page, pageSize int) ([]QueueItem, error) {
+	query, args := BuildUnassignedQueueQuery(TabNoScore, search, signal, expiringCutoffStr, plan, effectiveSort, page, pageSize)
 
-	var q strings.Builder
-	args := make([]any, 0, 7)
-	q.WriteString(`
-		SELECT a.id, a.external_id, a.display_name, a.email, a.currency, a.score_status, a.risk_reason,
-		       (SELECT MIN(s.expires_at) FROM services s WHERE s.account_id = a.id AND s.status IN ('active', 'suspended')) AS nearest_expires_at,
-		       EXISTS (SELECT 1 FROM services s WHERE s.account_id = a.id AND s.status = 'suspended') AS has_suspended,
-		       a.updated_at
-		FROM accounts a
-		WHERE a.erased_at IS NULL AND a.score_status = 'no_score'
-	`)
-	appendSearchAndSignalFilters(&q, &args, search, signal, expiringCutoffStr, false)
-	q.WriteString(`
-		ORDER BY ` + orderBy + `
-		LIMIT ? OFFSET ?
-	`)
-	args = append(args, pageSize, (page-1)*pageSize)
-
-	rows, err := tx.QueryContext(ctx, q.String(), args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query no_score queue: %w", err)
 	}

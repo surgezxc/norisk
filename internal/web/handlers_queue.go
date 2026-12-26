@@ -39,15 +39,16 @@ type queueRowView struct {
 	Status     string
 	Search     string
 	Signal     string
+	Plan       string
 	Sort       string
 	ReturnURL  string
 	AsOf       time.Time
 	CSRFToken  string
 }
 
-// CustomerURL returns the customer card URL preserving queue context (min_loss, sort, return_to).
+// CustomerURL returns the customer card URL preserving queue context (min_loss, sort, plan, return_to).
 func (r queueRowView) CustomerURL() string {
-	return buildCustomerCardURL(r.Item.AccountID, r.MinLossRub, r.Sort, r.ReturnURL)
+	return buildCustomerCardURL(r.Item.AccountID, r.MinLossRub, r.Sort, r.Plan, r.ReturnURL)
 }
 
 // DaysLeftLabel formats a concise Russian relative expiry label relative to the snapshot as_of date.
@@ -75,6 +76,7 @@ type queuePageData struct {
 	Status           string
 	Search           string
 	Signal           string
+	Plan             string
 	Sort             string
 	EffectiveSort    string
 	ViewOptions      []QueueViewOption
@@ -108,6 +110,23 @@ func (d queuePageData) QueueURL(tab, status, sort string, page int) string {
 
 // QueueURLWithSignal builds a canonical /queue URL with an explicit signal filter.
 func (d queuePageData) QueueURLWithSignal(tab, status, signal, sort string, page int) string {
+	return d.buildQueueURL(tab, status, signal, d.Plan, sort, page)
+}
+
+// QueueURLWithoutPlan builds a canonical /queue URL resetting the plan filter while keeping other active filters.
+func (d queuePageData) QueueURLWithoutPlan() string {
+	return d.buildQueueURL(d.Tab, d.Status, d.Signal, "", d.Sort, 1)
+}
+
+// StartWorkURL builds the customer card URL for the primary queue CTA button.
+func (d queuePageData) StartWorkURL() string {
+	if d.Queue.Summary.FirstPendingAccountID == nil {
+		return ""
+	}
+	return buildCustomerCardURL(*d.Queue.Summary.FirstPendingAccountID, d.MinLossRub, d.Sort, d.Plan, d.ReturnURL())
+}
+
+func (d queuePageData) buildQueueURL(tab, status, signal, plan, sort string, page int) string {
 	targetTab := strings.TrimSpace(tab)
 	if targetTab != cohort.TabWork && targetTab != cohort.TabControl && targetTab != cohort.TabLowRisk && targetTab != cohort.TabNoScore {
 		targetTab = d.Tab
@@ -130,6 +149,9 @@ func (d queuePageData) QueueURLWithSignal(tab, status, signal, sort string, page
 	}
 	if sig := cohort.NormalizeQueueSignal(signal); sig != cohort.SignalAll {
 		params.Set("signal", sig)
+	}
+	if p := strings.TrimSpace(plan); p != "" {
+		params.Set("plan", p)
 	}
 	if validSort := normalizeSortForTab(targetTab, sort); validSort != "" {
 		params.Set("sort", validSort)
@@ -171,6 +193,9 @@ func (d queuePageData) ExportCSVURL() string {
 	}
 	if sig := cohort.NormalizeQueueSignal(d.Signal); sig != cohort.SignalAll {
 		params.Set("signal", sig)
+	}
+	if p := strings.TrimSpace(d.Plan); p != "" {
+		params.Set("plan", p)
 	}
 	if validSort := normalizeSortForTab(targetTab, d.Sort); validSort != "" {
 		params.Set("sort", validSort)
@@ -275,6 +300,7 @@ type customerPageData struct {
 	Detail      *cohort.CustomerDetail
 	MinLossRub  int64
 	Sort        string
+	Plan        string
 	ReturnURL   string
 	BillingURL  string
 	DraftShort  string
@@ -284,12 +310,12 @@ type customerPageData struct {
 	EraseError  string
 }
 
-// NextCustomerURL returns the URL for the next pending customer preserving min_loss, sort, and return_to.
+// NextCustomerURL returns the URL for the next pending customer preserving min_loss, sort, plan, and return_to.
 func (d customerPageData) NextCustomerURL() string {
 	if d.Detail == nil || d.Detail.NextAccountID == nil {
 		return ""
 	}
-	return buildCustomerCardURL(*d.Detail.NextAccountID, d.MinLossRub, d.Sort, d.ReturnURL)
+	return buildCustomerCardURL(*d.Detail.NextAccountID, d.MinLossRub, d.Sort, d.Plan, d.ReturnURL)
 }
 
 func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
@@ -312,6 +338,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 
 	search := strings.TrimSpace(q.Get("q"))
 	signal := cohort.NormalizeQueueSignal(q.Get("signal"))
+	plan := strings.TrimSpace(q.Get("plan"))
 
 	page := 1
 	if p, err := strconv.Atoi(strings.TrimSpace(q.Get("page"))); err == nil && p >= 1 {
@@ -328,11 +355,20 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	cohortSvc := s.cohortForDB(db)
+	activeControlPercent := s.activeControlPercentDB(r.Context(), db)
+	sidebar := s.loadSidebarStatusDB(r.Context(), db)
+	noControlMode := activeControlPercent == 0 && sidebar.ControlCount == 0
+	if noControlMode && tab == cohort.TabControl {
+		tab = cohort.TabWork
+		sortParam = normalizeSortForTab(tab, sortParam)
+	}
+
 	res, err := cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
 		Tab:          tab,
 		MinLossMinor: minLossRub * 100,
 		Status:       status,
 		Signal:       signal,
+		Plan:         plan,
 		Search:       search,
 		Sort:         sortParam,
 		Page:         page,
@@ -344,69 +380,31 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	activeControlPercent := s.activeControlPercentDB(r.Context(), db)
-	noControlMode := activeControlPercent == 0 && res.TabCounts.Control == 0
-	if noControlMode && tab == cohort.TabControl {
-		tab = cohort.TabWork
-		sortParam = normalizeSortForTab(tab, sortParam)
-		res, err = cohortSvc.ListQueue(r.Context(), cohort.QueueFilter{
-			Tab:          tab,
-			MinLossMinor: minLossRub * 100,
-			Status:       status,
-			Signal:       signal,
-			Search:       search,
-			Sort:         sortParam,
-			Page:         page,
-			PageSize:     cohort.DefaultPageSize,
-		})
-		if err != nil {
-			s.logger.Error("list queue fallback failed", "err", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
-	}
-
 	sortParam = normalizeSortForTab(res.Tab, sortParam)
 	effectiveSort := cohort.EffectiveQueueSort(res.Tab, sortParam)
 	sortOptions := buildQueueSortOptions(res.Tab, effectiveSort)
 	viewOptions := buildQueueViewOptions(res.Tab, res.TabCounts, noControlMode)
 
-	hasRuns := false
+	hasRuns := sidebar.HasRuns
+	latestAsOf := sidebar.LatestAsOf
 	limitedDataMode := false
-	var latestAsOf time.Time
-	var accountsTotal int
-	if db != nil {
-		var asOfStr string
+	if db != nil && hasRuns {
 		var lm int
 		if err := db.QueryRowContext(r.Context(), `
-			SELECT as_of, accounts_total, limited_data_mode
+			SELECT limited_data_mode
 			FROM score_runs
 			WHERE status = 'completed'
 			ORDER BY as_of DESC, id DESC
 			LIMIT 1
-		`).Scan(&asOfStr, &accountsTotal, &lm); err == nil {
-			hasRuns = true
+		`).Scan(&lm); err == nil {
 			limitedDataMode = lm == 1
-			if t, pErr := domain.ParseUTC(asOfStr); pErr == nil {
-				latestAsOf = t
-			}
 		}
 	}
 
 	isQueueHTMX := isHTMX(r) && strings.TrimSpace(r.Header.Get("HX-Target")) == "queue-table"
 	base := s.baseData(sess, "Очередь", "queue")
 	if !isQueueHTMX {
-		base.Sidebar = sidebarStatus{
-			HasRuns:        hasRuns,
-			LatestAsOf:     latestAsOf,
-			AccountsTotal:  accountsTotal,
-			ControlPercent: activeControlPercent,
-			NoControlMode:  noControlMode,
-			WorkTotal:      res.Summary.WorkTotal,
-			WorkHandled:    res.Summary.WorkHandled,
-			WorkPending:    res.Summary.WorkPending,
-			ControlCount:   res.TabCounts.Control,
-		}
+		base.Sidebar = sidebar
 	}
 
 	data := queuePageData{
@@ -416,13 +414,14 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 		Status:           status,
 		Search:           search,
 		Signal:           signal,
+		Plan:             plan,
 		Sort:             sortParam,
 		EffectiveSort:    effectiveSort,
 		ViewOptions:      viewOptions,
 		SortOptions:      sortOptions,
 		OOB:              isQueueHTMX,
 		HasRuns:          hasRuns,
-		HasActiveFilters: computeHasActiveFilters(res.Tab, minLossRub, status, search, signal),
+		HasActiveFilters: computeHasActiveFiltersWithPlan(res.Tab, minLossRub, status, search, signal, plan),
 		LimitedDataMode:  limitedDataMode,
 		ErasedFlash:      q.Get("erased") == "1",
 		CooldownFlash:    q.Get("cooldown") == "1",
@@ -444,6 +443,7 @@ func (s *Server) handleQueueGet(w http.ResponseWriter, r *http.Request) {
 			Status:     status,
 			Search:     search,
 			Signal:     signal,
+			Plan:       plan,
 			Sort:       sortParam,
 			ReturnURL:  returnURL,
 			AsOf:       latestAsOf,
@@ -481,6 +481,7 @@ func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
 	}
 	search := strings.TrimSpace(q.Get("q"))
 	signal := cohort.NormalizeQueueSignal(q.Get("signal"))
+	plan := strings.TrimSpace(q.Get("plan"))
 	sortParam := normalizeSortForTab(tab, q.Get("sort"))
 
 	db, release, err := s.requestDB(r.Context(), sess)
@@ -508,6 +509,7 @@ func (s *Server) handleQueueExportCSV(w http.ResponseWriter, r *http.Request) {
 		MinLossMinor: minLossRub * 100,
 		Status:       status,
 		Signal:       signal,
+		Plan:         plan,
 		Search:       search,
 		Sort:         sortParam,
 	})
@@ -647,6 +649,10 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 	minLossRub := parseMinLossRub(r.URL.Query().Get("min_loss"), s.cfg.MinLossRub)
 	sortParam := cohort.NormalizeQueueSort(r.URL.Query().Get("sort"))
 	returnURL := sanitizeReturnQueueURL(r.URL.Query().Get("return_to"), minLossRub)
+	plan := strings.TrimSpace(r.URL.Query().Get("plan"))
+	if plan == "" {
+		plan = extractPlanFromReturnURL(returnURL)
+	}
 
 	db, release, err := s.requestDB(r.Context(), sess)
 	if err != nil {
@@ -666,8 +672,8 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	if detail.CanAct && sortParam != "" {
-		if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+	if detail.CanAct && (sortParam != "" || plan != "") {
+		if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan); nextErr == nil {
 			detail.NextAccountID = nextID
 		}
 	}
@@ -681,6 +687,7 @@ func (s *Server) handleCustomerGet(w http.ResponseWriter, r *http.Request) {
 		Detail:       detail,
 		MinLossRub:   minLossRub,
 		Sort:         sortParam,
+		Plan:         plan,
 		ReturnURL:    returnURL,
 		BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
 		DraftShort:   drafts.Short,
@@ -726,6 +733,10 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	signal := cohort.NormalizeQueueSignal(r.FormValue("signal"))
 	nextPipeline := strings.TrimSpace(r.FormValue("next")) == "1"
 	returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
+	plan := strings.TrimSpace(r.FormValue("plan"))
+	if plan == "" {
+		plan = extractPlanFromReturnURL(returnURL)
+	}
 
 	if sess.SandboxReadOnly {
 		w.Header().Set("Retry-After", "60")
@@ -815,13 +826,13 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 	s.recordProductEvent(r, "action_logged")
 
 	if nextPipeline {
-		nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam)
+		nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan)
 		if nextErr != nil {
 			s.logger.Warn("find next pending after action failed", "account_id", accountID, "err", nextErr)
 		}
 		target := returnURL
 		if nextID != nil {
-			target = buildCustomerCardURL(*nextID, minLossRub, sortParam, returnURL)
+			target = buildCustomerCardURL(*nextID, minLossRub, sortParam, plan, returnURL)
 		}
 		if isHTMX(r) {
 			w.Header().Set("HX-Redirect", target)
@@ -847,6 +858,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				MinLossMinor: minLossRub * 100,
 				Status:       filterStatus,
 				Signal:       signal,
+				Plan:         plan,
 				Search:       search,
 				Sort:         sortParam,
 				Page:         1,
@@ -859,16 +871,12 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			}
 
 			activeControlPercent := s.activeControlPercentDB(r.Context(), db)
-			noControlMode := activeControlPercent == 0 && qRes.TabCounts.Control == 0
 			base := s.baseData(sess, "Очередь", "queue")
 			base.Sidebar = s.loadSidebarStatusDB(r.Context(), db)
 			if !base.Sidebar.HasRuns {
 				base.Sidebar.HasRuns = true
 			}
-			base.Sidebar.WorkTotal = qRes.Summary.WorkTotal
-			base.Sidebar.WorkHandled = qRes.Summary.WorkHandled
-			base.Sidebar.WorkPending = qRes.Summary.WorkPending
-			base.Sidebar.ControlCount = qRes.TabCounts.Control
+			noControlMode := activeControlPercent == 0 && base.Sidebar.ControlCount == 0
 			base.Sidebar.ControlPercent = activeControlPercent
 			base.Sidebar.NoControlMode = noControlMode
 
@@ -890,13 +898,14 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				Status:           filterStatus,
 				Search:           search,
 				Signal:           signal,
+				Plan:             plan,
 				Sort:             sortParam,
 				EffectiveSort:    effectiveSort,
 				ViewOptions:      buildQueueViewOptions(qRes.Tab, qRes.TabCounts, noControlMode),
 				SortOptions:      buildQueueSortOptions(qRes.Tab, effectiveSort),
 				OOB:              true,
 				HasRuns:          true,
-				HasActiveFilters: computeHasActiveFilters(qRes.Tab, minLossRub, filterStatus, search, signal),
+				HasActiveFilters: computeHasActiveFiltersWithPlan(qRes.Tab, minLossRub, filterStatus, search, signal, plan),
 				NoControlMode:    noControlMode,
 				ControlPercent:   activeControlPercent,
 				ConfigMinLossRub: s.cfg.MinLossRub,
@@ -911,6 +920,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 				Status:     filterStatus,
 				Search:     search,
 				Signal:     signal,
+				Plan:       plan,
 				Sort:       sortParam,
 				ReturnURL:  pageData.ReturnURL(),
 				AsOf:       base.Sidebar.LatestAsOf,
@@ -925,8 +935,8 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			return
 		}
 
-		if detail.CanAct && sortParam != "" {
-			if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+		if detail.CanAct && (sortParam != "" || plan != "") {
+			if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan); nextErr == nil {
 				detail.NextAccountID = nextID
 			}
 		}
@@ -936,6 +946,7 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
+			Plan:         plan,
 			ReturnURL:    returnURL,
 			BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
 			DraftShort:   drafts.Short,
@@ -956,13 +967,16 @@ func (s *Server) handleCustomerActionPost(w http.ResponseWriter, r *http.Request
 		if signal != "" && signal != cohort.SignalAll {
 			params.Set("signal", signal)
 		}
+		if plan != "" {
+			params.Set("plan", plan)
+		}
 		if sortParam != "" {
 			params.Set("sort", sortParam)
 		}
 		http.Redirect(w, r, "/queue?"+params.Encode(), http.StatusSeeOther)
 		return
 	}
-	http.Redirect(w, r, buildCustomerCardURL(accountID, minLossRub, sortParam, returnURL), http.StatusSeeOther)
+	http.Redirect(w, r, buildCustomerCardURL(accountID, minLossRub, sortParam, plan, returnURL), http.StatusSeeOther)
 }
 
 func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request) {
@@ -1020,6 +1034,10 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
 		sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 		returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
+		plan := strings.TrimSpace(r.FormValue("plan"))
+		if plan == "" {
+			plan = extractPlanFromReturnURL(returnURL)
+		}
 		detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err != nil {
 			if errors.Is(err, cohort.ErrAccountNotFound) {
@@ -1030,12 +1048,18 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
+		if detail.CanAct && (sortParam != "" || plan != "") {
+			if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan); nextErr == nil {
+				detail.NextAccountID = nextID
+			}
+		}
 		drafts := buildCustomerDraftVariants(detail)
 		s.renderPage(w, http.StatusBadRequest, "customer.html", customerPageData{
 			basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
+			Plan:         plan,
 			ReturnURL:    returnURL,
 			BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
 			DraftShort:   drafts.Short,
@@ -1080,6 +1104,10 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 		minLossRub := parseMinLossRub(r.FormValue("min_loss"), s.cfg.MinLossRub)
 		sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 		returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
+		plan := strings.TrimSpace(r.FormValue("plan"))
+		if plan == "" {
+			plan = extractPlanFromReturnURL(returnURL)
+		}
 		detail, err := cohortSvc.GetCustomerDetail(r.Context(), accountID, minLossRub*100)
 		if err != nil {
 			if errors.Is(err, cohort.ErrAccountNotFound) {
@@ -1090,12 +1118,18 @@ func (s *Server) handleCustomerErasePost(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
+		if detail.CanAct && (sortParam != "" || plan != "") {
+			if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan); nextErr == nil {
+				detail.NextAccountID = nextID
+			}
+		}
 		drafts := buildCustomerDraftVariants(detail)
 		s.renderPage(w, http.StatusTooManyRequests, "customer.html", customerPageData{
 			basePageData: s.baseDataWithSidebarDB(r.Context(), db, sess, "Карточка клиента", "queue"),
 			Detail:       detail,
 			MinLossRub:   minLossRub,
 			Sort:         sortParam,
+			Plan:         plan,
 			ReturnURL:    returnURL,
 			BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
 			DraftShort:   drafts.Short,
@@ -1182,8 +1216,12 @@ func (s *Server) renderActionErrorDB(
 		if err == nil {
 			sortParam := cohort.NormalizeQueueSort(r.FormValue("sort"))
 			returnURL := sanitizeReturnQueueURL(r.FormValue("return_to"), minLossRub)
-			if detail.CanAct && sortParam != "" {
-				if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithSort(r.Context(), accountID, minLossRub*100, sortParam); nextErr == nil {
+			plan := strings.TrimSpace(r.FormValue("plan"))
+			if plan == "" {
+				plan = extractPlanFromReturnURL(returnURL)
+			}
+			if detail.CanAct && (sortParam != "" || plan != "") {
+				if nextID, nextErr := cohortSvc.FindNextPendingAccountIDWithPlan(r.Context(), accountID, minLossRub*100, sortParam, plan); nextErr == nil {
 					detail.NextAccountID = nextID
 				}
 			}
@@ -1193,6 +1231,7 @@ func (s *Server) renderActionErrorDB(
 				Detail:       detail,
 				MinLossRub:   minLossRub,
 				Sort:         sortParam,
+				Plan:         plan,
 				ReturnURL:    returnURL,
 				BillingURL:   s.buildBillingAccountURL(detail.ExternalID),
 				DraftShort:   drafts.Short,
@@ -1226,6 +1265,13 @@ func (s *Server) renderActionErrorDB(
 		heading = "Ошибка запроса"
 	}
 	s.renderErrorPage(w, r, status, heading, msg)
+}
+
+func computeHasActiveFiltersWithPlan(tab string, minLossRub int64, status, search, signal, plan string) bool {
+	if strings.TrimSpace(plan) != "" {
+		return true
+	}
+	return computeHasActiveFilters(tab, minLossRub, status, search, signal)
 }
 
 func computeHasActiveFilters(tab string, minLossRub int64, status, search, signal string) bool {
@@ -1317,11 +1363,22 @@ func sanitizeReturnQueueURL(raw string, minLossRub int64) string {
 	return u.RequestURI()
 }
 
-func buildCustomerCardURL(accountID int64, minLossRub int64, sortParam, returnURL string) string {
+func extractPlanFromReturnURL(returnURL string) string {
+	u, err := url.Parse(returnURL)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(u.Query().Get("plan"))
+}
+
+func buildCustomerCardURL(accountID int64, minLossRub int64, sortParam, planParam, returnURL string) string {
 	params := url.Values{}
 	params.Set("min_loss", strconv.FormatInt(minLossRub, 10))
 	if s := cohort.NormalizeQueueSort(sortParam); s != "" {
 		params.Set("sort", s)
+	}
+	if p := strings.TrimSpace(planParam); p != "" {
+		params.Set("plan", p)
 	}
 	defaultReturn := fmt.Sprintf("/queue?min_loss=%d", minLossRub)
 	if returnURL != "" && returnURL != defaultReturn {

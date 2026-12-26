@@ -297,6 +297,7 @@
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
         {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
+        {{if .Plan}}<input type="hidden" name="plan" value="{{.Plan}}">{{end}}
         {{if .ReturnURL}}<input type="hidden" name="return_to" value="{{.ReturnURL}}">{{end}}
         <div class="field field-inline-md">
           <label for="erase-confirm">Введите <code>УДАЛИТЬ</code> для подтверждения</label>
@@ -370,6 +371,7 @@
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
       <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
       {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
+      {{if .Plan}}<input type="hidden" name="plan" value="{{.Plan}}">{{end}}
       {{if .ReturnURL}}<input type="hidden" name="return_to" value="{{.ReturnURL}}">{{end}}
 
       <div class="field">
@@ -444,6 +446,7 @@
       <input type="hidden" name="status" value="undone">
       <input type="hidden" name="min_loss" value="{{.MinLossRub}}">
       {{if .Sort}}<input type="hidden" name="sort" value="{{.Sort}}">{{end}}
+      {{if .Plan}}<input type="hidden" name="plan" value="{{.Plan}}">{{end}}
       {{if .ReturnURL}}<input type="hidden" name="return_to" value="{{.ReturnURL}}">{{end}}
       <button type="submit" class="btn btn-sm btn-ghost-muted btn-block" data-testid="mark-undone-btn">Отменить отметку</button>
     </form>
