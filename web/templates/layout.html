@@ -238,6 +238,7 @@
 <nav class="legal-links-nav" aria-label="Правовая информация и реквизиты">
   <a href="/privacy">Политика обработки ПДн</a>
   <a href="/terms">Пользовательское соглашение</a>
+  <a href="/consent">Согласие на ПДн</a>
   <a href="/contacts-requisites">Контакты и реквизиты</a>
 </nav>
 {{end}}
@@ -263,6 +264,7 @@
       {{end}}
       <a class="landing-nav-link" href="/privacy"{{if eq .ActiveNav "privacy"}} aria-current="page"{{end}}>Политика ПДн</a>
       <a class="landing-nav-link" href="/terms"{{if eq .ActiveNav "terms"}} aria-current="page"{{end}}>Соглашение</a>
+      <a class="landing-nav-link" href="/consent"{{if eq .ActiveNav "consent"}} aria-current="page"{{end}}>Согласие на ПДн</a>
       <a class="landing-nav-link" href="/contacts-requisites"{{if eq .ActiveNav "contacts-requisites"}} aria-current="page"{{end}}>Реквизиты</a>
     </nav>
 
@@ -285,6 +287,11 @@
   <div class="landing-container landing-footer-inner">
     <span>NoRisk — контроль рисков оттока для хостинг-провайдеров (152-ФЗ)</span>
     {{template "legal_links" .}}
+  </div>
+  <div class="landing-container">
+    <p class="landing-footer-disclaimer">
+      Продукт NoRisk предназначен для юридических лиц и индивидуальных предпринимателей. Информация на сайте носит справочный характер и не является публичной офертой (ст. 437 ГК РФ). Названия сторонних продуктов (включая BILLmanager, ISPsystem) являются товарными знаками их правообладателей и упоминаются исключительно для указания технической совместимости; NoRisk — независимая разработка.
+    </p>
   </div>
 </footer>
 {{end}}

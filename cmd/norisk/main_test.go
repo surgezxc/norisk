@@ -221,8 +221,9 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 			('landing_view', '/', 'habr.com', 'habr', strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
 			('landing_view', '/', '', '', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-14 days')),
 			('demo_start', '/demo/start', '', 'habr', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'));
-		INSERT INTO feedback_entries (role_or_contact, message, source_page) VALUES
-			('CTO @host', 'Нужен отчёт по просрочкам', 'landing');
+		INSERT INTO feedback_entries (role_or_contact, message, source_page, consent_accepted_at, consent_version, created_at) VALUES
+			('CTO @host', 'Нужен отчёт по просрочкам', 'landing', '2026-12-30T10:00:00Z', '2026-12-v1', '2026-12-30T10:00:00Z'),
+			('Legacy @host', 'Старое обращение без метаданных согласия', 'landing', '', '', '2026-12-20T10:00:00Z');
 	`)
 	if err != nil {
 		_ = db.Close()
@@ -236,9 +237,14 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 		t.Fatalf("runStats text failed: %v (stderr=%s)", err, stderr.String())
 	}
 	textOut := stdout.String()
-	for _, needle := range []string{"landing_view: всего=2, за 7 дней=1", "demo_start: всего=1, за 7 дней=1", "habr.com: 1", "habr: 2", "CTO @host: Нужен отчёт по просрочкам"} {
+	for _, needle := range []string{"landing_view: всего=2, за 7 дней=1", "demo_start: всего=1, за 7 дней=1", "habr.com: 1", "habr: 2", "[consent=2026-12-v1 @ 2026-12-30T10:00:00Z]", "CTO @host: Нужен отчёт по просрочкам", "Legacy @host: Старое обращение без метаданных согласия"} {
 		if !strings.Contains(textOut, needle) {
 			t.Fatalf("expected text output to contain %q, got:\n%s", needle, textOut)
+		}
+	}
+	for _, line := range strings.Split(textOut, "\n") {
+		if strings.Contains(line, "Legacy @host:") && strings.Contains(line, "[consent=") {
+			t.Fatalf("legacy feedback line must not contain [consent=, got: %q", line)
 		}
 	}
 
@@ -261,7 +267,9 @@ func TestRunStatsTextAndJSON(t *testing.T) {
 	if len(rep.UTMSources) != 1 || rep.UTMSources[0].Value != "habr" || rep.UTMSources[0].Count != 2 {
 		t.Fatalf("unexpected utm_sources in json: %+v", rep.UTMSources)
 	}
-	if len(rep.Feedback) != 1 || rep.Feedback[0].RoleOrContact != "CTO @host" || rep.Feedback[0].Message != "Нужен отчёт по просрочкам" {
+	if len(rep.Feedback) != 2 || rep.Feedback[0].RoleOrContact != "CTO @host" || rep.Feedback[0].Message != "Нужен отчёт по просрочкам" ||
+		rep.Feedback[0].ConsentAcceptedAt != "2026-12-30T10:00:00Z" || rep.Feedback[0].ConsentVersion != "2026-12-v1" ||
+		rep.Feedback[1].RoleOrContact != "Legacy @host" || rep.Feedback[1].ConsentAcceptedAt != "" || rep.Feedback[1].ConsentVersion != "" {
 		t.Fatalf("unexpected feedback in json: %+v", rep.Feedback)
 	}
 }

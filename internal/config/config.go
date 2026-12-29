@@ -57,6 +57,8 @@ type Config struct {
 	OperatorName            string
 	OperatorStatus          string
 	OperatorINN             string
+	OperatorOGRN            string
+	OperatorAddress         string
 	OperatorEmail           string
 }
 
@@ -274,6 +276,12 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if v, ok := lookup("NORISK_OPERATOR_INN"); ok {
 		cfg.OperatorINN = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("NORISK_OPERATOR_OGRN"); ok {
+		cfg.OperatorOGRN = strings.TrimSpace(v)
+	}
+	if v, ok := lookup("NORISK_OPERATOR_ADDRESS"); ok {
+		cfg.OperatorAddress = strings.TrimSpace(v)
 	}
 	if v, ok := lookup("NORISK_OPERATOR_EMAIL"); ok {
 		cfg.OperatorEmail = strings.TrimSpace(v)

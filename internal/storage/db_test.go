@@ -55,13 +55,13 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("PRAGMA secure_delete = %d, want 1", secureDelete)
 	}
 
-	// Verify user_version=4 per docs/schema.sql.
+	// Verify user_version=5 per docs/schema.sql.
 	var userVersion int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version;").Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 4 {
-		t.Fatalf("PRAGMA user_version = %d, want 4", userVersion)
+	if userVersion != 5 {
+		t.Fatalf("PRAGMA user_version = %d, want 5", userVersion)
 	}
 
 	// Verify all domain/meta tables + schema_migrations exist.
@@ -132,11 +132,11 @@ func TestOpenFileDBPragmasSchemaAndIdempotency(t *testing.T) {
 		t.Fatalf("second Migrate() call failed: %v", err)
 	}
 	var migCount int
-	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 4").Scan(&migCount); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM schema_migrations WHERE version = 5").Scan(&migCount); err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
 	if migCount != 1 {
-		t.Fatalf("schema_migrations count for version 4 = %d, want 1", migCount)
+		t.Fatalf("schema_migrations count for version 5 = %d, want 1", migCount)
 	}
 
 	// Close and re-open existing file DB to confirm persistence and idempotency.
@@ -520,8 +520,8 @@ func TestMigrateV1ToV2PreservesDataAndBackfillsStickyCohorts(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&userVersion); err != nil {
 		t.Fatalf("query user_version: %v", err)
 	}
-	if userVersion != 4 {
-		t.Fatalf("user_version = %d, want 4", userVersion)
+	if userVersion != 5 {
+		t.Fatalf("user_version = %d, want 5", userVersion)
 	}
 
 	// Verify v3 columns & indexes were created during v1 -> v2 -> v3 upgrade.
@@ -702,8 +702,8 @@ func TestMigrateV2ToV3IdempotentWithPreexistingColumns(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	var uv int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 4 {
-		t.Fatalf("user_version = %d (err=%v), want 4", uv, err)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 5 {
+		t.Fatalf("user_version = %d (err=%v), want 5", uv, err)
 	}
 	// Repeat Migrate idempotently.
 	if err := Migrate(ctx, db); err != nil {
@@ -741,5 +741,83 @@ func TestMigrateV2ToV3IdempotentWithPreexistingColumns(t *testing.T) {
 		if err != nil || !exists {
 			t.Fatalf("expected %s.%s after v2->v3 migration (exists=%v, err=%v)", colCheck.table, colCheck.column, exists, err)
 		}
+	}
+}
+
+func TestMigrateV4ToV5IdempotentAndPreservesFeedback(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v4.db")
+
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open raw v4 db: %v", err)
+	}
+	v4DDL := `
+		CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+		CREATE TABLE feedback_entries (
+			id              INTEGER PRIMARY KEY AUTOINCREMENT,
+			role_or_contact TEXT    NOT NULL DEFAULT '',
+			message         TEXT    NOT NULL CHECK (length(trim(message)) > 0 AND length(message) <= 2000),
+			source_page     TEXT    NOT NULL DEFAULT '',
+			created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+		);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (4, '2026-12-20T00:00:00Z');
+		INSERT INTO feedback_entries (role_or_contact, message, source_page, created_at)
+			VALUES ('CTO legacy', 'Сохранённое обращение из v4', 'landing', '2026-12-20T10:00:00Z');
+		PRAGMA user_version = 4;
+	`
+	if _, err := rawDB.ExecContext(ctx, v4DDL); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v4 db: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw v4 db: %v", err)
+	}
+
+	db, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(v4 db): %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	var uv int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 5 {
+		t.Fatalf("user_version = %d (err=%v), want 5", uv, err)
+	}
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("begin read tx: %v", err)
+	}
+	for _, col := range []string{"consent_accepted_at", "consent_version"} {
+		exists, colErr := columnExistsTx(ctx, tx, "feedback_entries", col)
+		if colErr != nil || !exists {
+			_ = tx.Rollback()
+			t.Fatalf("expected feedback_entries.%s after v4->v5 migration (exists=%v, err=%v)", col, exists, colErr)
+		}
+	}
+	_ = tx.Rollback()
+
+	var role, msg, src, consentAt, consentVer string
+	if err := db.QueryRowContext(ctx, `
+		SELECT role_or_contact, message, source_page, consent_accepted_at, consent_version
+		FROM feedback_entries WHERE id = 1
+	`).Scan(&role, &msg, &src, &consentAt, &consentVer); err != nil {
+		t.Fatalf("query migrated feedback_entries row: %v", err)
+	}
+	if role != "CTO legacy" || msg != "Сохранённое обращение из v4" || src != "landing" || consentAt != "" || consentVer != "" {
+		t.Fatalf("unexpected migrated feedback row: role=%q msg=%q src=%q consentAt=%q consentVer=%q", role, msg, src, consentAt, consentVer)
+	}
+
+	// Idempotent repeat Migrate must succeed and keep version 5 recorded once.
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatalf("repeat Migrate failed: %v", err)
+	}
+	var migCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = 5`).Scan(&migCount); err != nil {
+		t.Fatalf("count schema_migrations v5: %v", err)
+	}
+	if migCount != 1 {
+		t.Fatalf("schema_migrations count for version 5 = %d, want 1", migCount)
 	}
 }

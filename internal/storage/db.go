@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	currentSchemaVersion     = 4
+	currentSchemaVersion     = 5
 	MetaKeyPIIHashSalt       = "pii_hash_salt"
 	MetaKeyPIIHashExtraSalts = "pii_hash_extra_salts"
 	MetaKeySplitSalt         = "split_salt"
@@ -390,6 +390,11 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 				return fmt.Errorf("migrate v3 to v4: %w", err)
 			}
 		}
+		if maxVersion < 5 {
+			if err := migrateV4ToV5Tx(ctx, tx, now); err != nil {
+				return fmt.Errorf("migrate v4 to v5: %w", err)
+			}
+		}
 	}
 
 	if _, err := GetPIIHashSaltTx(ctx, tx); err != nil {
@@ -590,6 +595,42 @@ func migrateV3ToV4Tx(ctx context.Context, tx *sql.Tx, now string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 4;`); err != nil {
 		return fmt.Errorf("set user_version=4: %w", err)
+	}
+	return nil
+}
+
+// migrateV4ToV5Tx upgrades an existing v4 SQLite database idempotently to schema v5 (feedback consent metadata).
+func migrateV4ToV5Tx(ctx context.Context, tx *sql.Tx, now string) error {
+	tExists, err := tableExistsTx(ctx, tx, "feedback_entries")
+	if err != nil {
+		return fmt.Errorf("check table feedback_entries: %w", err)
+	}
+	if tExists {
+		alterColumns := []struct {
+			column string
+			ddl    string
+		}{
+			{"consent_accepted_at", `ALTER TABLE feedback_entries ADD COLUMN consent_accepted_at TEXT NOT NULL DEFAULT ''`},
+			{"consent_version", `ALTER TABLE feedback_entries ADD COLUMN consent_version TEXT NOT NULL DEFAULT ''`},
+		}
+		for _, col := range alterColumns {
+			exists, colErr := columnExistsTx(ctx, tx, "feedback_entries", col.column)
+			if colErr != nil {
+				return fmt.Errorf("check column feedback_entries.%s: %w", col.column, colErr)
+			}
+			if !exists {
+				if _, execErr := tx.ExecContext(ctx, col.ddl); execErr != nil {
+					return fmt.Errorf("add column feedback_entries.%s: %w", col.column, execErr)
+				}
+			}
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (5, ?)`, now); err != nil {
+		return fmt.Errorf("record schema migration v5: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA user_version = 5;`); err != nil {
+		return fmt.Errorf("set user_version=5: %w", err)
 	}
 	return nil
 }

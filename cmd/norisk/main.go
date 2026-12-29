@@ -947,11 +947,13 @@ type sourceCountStat struct {
 }
 
 type feedbackEntryStat struct {
-	ID            int64  `json:"id"`
-	CreatedAt     string `json:"created_at"`
-	SourcePage    string `json:"source_page"`
-	RoleOrContact string `json:"role_or_contact"`
-	Message       string `json:"message"`
+	ID                int64  `json:"id"`
+	CreatedAt         string `json:"created_at"`
+	SourcePage        string `json:"source_page"`
+	RoleOrContact     string `json:"role_or_contact"`
+	Message           string `json:"message"`
+	ConsentAcceptedAt string `json:"consent_accepted_at"`
+	ConsentVersion    string `json:"consent_version"`
 }
 
 func runStats(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -1080,7 +1082,7 @@ func collectStats(ctx context.Context, db *sql.DB, since time.Time, windowDays i
 	}
 
 	fbRows, err := db.QueryContext(ctx, `
-		SELECT id, created_at, source_page, role_or_contact, message
+		SELECT id, created_at, source_page, role_or_contact, message, consent_accepted_at, consent_version
 		FROM feedback_entries
 		ORDER BY created_at DESC, id DESC
 	`)
@@ -1090,7 +1092,7 @@ func collectStats(ctx context.Context, db *sql.DB, since time.Time, windowDays i
 	defer func() { _ = fbRows.Close() }()
 	for fbRows.Next() {
 		var row feedbackEntryStat
-		if err := fbRows.Scan(&row.ID, &row.CreatedAt, &row.SourcePage, &row.RoleOrContact, &row.Message); err != nil {
+		if err := fbRows.Scan(&row.ID, &row.CreatedAt, &row.SourcePage, &row.RoleOrContact, &row.Message, &row.ConsentAcceptedAt, &row.ConsentVersion); err != nil {
 			return rep, fmt.Errorf("scan feedback_entries: %w", err)
 		}
 		rep.Feedback = append(rep.Feedback, row)
@@ -1251,7 +1253,16 @@ func formatStatsText(w io.Writer, rep statsReport) error {
 			if contact == "" {
 				contact = "—"
 			}
-			if _, err := fmt.Fprintf(w, "#%d [%s] (%s) %s: %s\n", fb.ID, fb.CreatedAt, fb.SourcePage, contact, fb.Message); err != nil {
+			consentInfo := ""
+			switch {
+			case fb.ConsentVersion != "" && fb.ConsentAcceptedAt != "":
+				consentInfo = fmt.Sprintf(" [consent=%s @ %s]", fb.ConsentVersion, fb.ConsentAcceptedAt)
+			case fb.ConsentVersion != "":
+				consentInfo = fmt.Sprintf(" [consent=%s]", fb.ConsentVersion)
+			case fb.ConsentAcceptedAt != "":
+				consentInfo = fmt.Sprintf(" [consent=@ %s]", fb.ConsentAcceptedAt)
+			}
+			if _, err := fmt.Fprintf(w, "#%d [%s] (%s)%s %s: %s\n", fb.ID, fb.CreatedAt, fb.SourcePage, consentInfo, contact, fb.Message); err != nil {
 				return err
 			}
 		}

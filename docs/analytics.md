@@ -32,7 +32,7 @@
 Что **не сохраняется**:
 - IP-адреса (используются только в RAM для rate-limit);
 - user-agent, идентификаторы браузера и сессионные cookie `norisk_session`;
-- любые введённые пользователем поля (они живут только в таблице `feedback_entries` с явным согласием по `/privacy`).
+- любые введённые пользователем поля (они живут только в таблице `feedback_entries` с явным согласием по `/consent` и фиксацией `consent_accepted_at` / `consent_version`, а также ознакомлением с `/privacy`).
 
 **Срок хранения (retention):**
 - `cleanupRetention` (`internal/web/handlers_public.go`) при старте сервера и далее раз в 24 часа автоматически удаляет:
@@ -57,7 +57,7 @@ norisk stats --db ./data/norisk.db --json
 1. `events` — количество по каждому `event_name` (всего и за последние 7 дней);
 2. `referrers` — топ-20 внешних доменов (`referrer_host`);
 3. `utm_sources` — топ-20 меток (`utm_source`);
-4. `feedback` — список записей из `feedback_entries` (от новых к старым).
+4. `feedback` — список записей из `feedback_entries` (от новых к старым, включая `consent_accepted_at` и `consent_version`).
 
 ---
 

@@ -103,8 +103,8 @@ func TestMigrateV3ToV4PreservesDataAndEnforcesAppendOnlyAudit(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	var uv int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 4 {
-		t.Fatalf("user_version = %d (err=%v), want 4", uv, err)
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version;`).Scan(&uv); err != nil || uv != 5 {
+		t.Fatalf("user_version = %d (err=%v), want 5", uv, err)
 	}
 
 	var note string

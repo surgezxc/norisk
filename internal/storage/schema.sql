@@ -1,4 +1,4 @@
--- NoRisk SQLite Schema (v4, PRAGMA user_version = 4)
+-- NoRisk SQLite Schema (v5, PRAGMA user_version = 5)
 -- Драйвер: modernc.org/sqlite (без CGO), режим WAL, foreign_keys = ON, busy_timeout = 5000.
 -- Контракт для всех пакетов (db, ingest, cohort, web) и команды ИИ-агентов.
 --
@@ -184,11 +184,13 @@ CREATE INDEX IF NOT EXISTS idx_product_events_name_time ON product_events (event
 
 -- 10. Встроенная форма обратной связи с лендинга/демо
 CREATE TABLE IF NOT EXISTS feedback_entries (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    role_or_contact TEXT    NOT NULL DEFAULT '',
-    message         TEXT    NOT NULL CHECK (length(trim(message)) > 0 AND length(message) <= 2000),
-    source_page     TEXT    NOT NULL DEFAULT '',
-    created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    role_or_contact     TEXT    NOT NULL DEFAULT '',
+    message             TEXT    NOT NULL CHECK (length(trim(message)) > 0 AND length(message) <= 2000),
+    source_page         TEXT    NOT NULL DEFAULT '',
+    consent_accepted_at TEXT    NOT NULL DEFAULT '',
+    consent_version     TEXT    NOT NULL DEFAULT '',
+    created_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_entries_created ON feedback_entries (created_at);
 

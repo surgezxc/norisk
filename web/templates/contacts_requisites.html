@@ -20,13 +20,25 @@
               <dd>{{if .OperatorStatus}}{{.OperatorStatus}}{{else}}Не указан в конфигурации окружения{{end}}</dd>
             </div>
             <div class="legal-requisites-row">
-              <dt>ФИО</dt>
+              <dt>Наименование / ФИО</dt>
               <dd>{{if .OperatorName}}{{.OperatorName}}{{else}}Не указано в конфигурации окружения{{end}}</dd>
             </div>
             <div class="legal-requisites-row">
               <dt>ИНН</dt>
               <dd>{{if .OperatorINN}}<code>{{.OperatorINN}}</code>{{else}}Не указан в конфигурации окружения{{end}}</dd>
             </div>
+            {{if .OperatorOGRN}}
+            <div class="legal-requisites-row">
+              <dt>ОГРН / ОГРНИП</dt>
+              <dd><code>{{.OperatorOGRN}}</code></dd>
+            </div>
+            {{end}}
+            {{if .OperatorAddress}}
+            <div class="legal-requisites-row">
+              <dt>Адрес</dt>
+              <dd>{{.OperatorAddress}}</dd>
+            </div>
+            {{end}}
             <div class="legal-requisites-row">
               <dt>Электронная почта</dt>
               <dd>{{if .OperatorEmailValid}}<a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else if .OperatorEmail}}<code>{{.OperatorEmail}}</code>{{else}}Не указана в конфигурации окружения{{end}}</dd>
@@ -39,7 +51,7 @@
           <ul>
             <li>По вопросам пилотного запуска, расчёта на обезличенных CSV-выгрузках и коммерческого подключения {{if .OperatorEmailValid}}пишите на <a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{if .PublicLanding}} или оставьте запрос в <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}">форме обратной связи</a>{{end}}{{else if .OperatorEmail}}обращайтесь по адресу <code>{{.OperatorEmail}}</code>{{if .PublicLanding}} или через <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}">форму обратной связи</a>{{end}}{{else}}{{if .PublicLanding}}оставьте запрос в <a href="{{if .Authenticated}}/landing#feedback{{else}}/#feedback{{end}}">форме обратной связи</a>{{else}}обращайтесь к администратору стенда (контактный email не задан в конфигурации){{end}}{{end}}.</li>
             <li>Запросы на отзыв согласия и удаление сведений, отправленных через форму обратной связи, {{if .OperatorEmailValid}}принимаются на <a href="mailto:{{.OperatorEmail}}">{{.OperatorEmail}}</a>{{else if .OperatorEmail}}принимаются на адрес <code>{{.OperatorEmail}}</code>{{else}}направляются оператору стенда по контактам из конфигурации окружения (email не задан){{end}}.</li>
-            <li>Ознакомиться с условиями можно в <a href="/privacy">Политике обработки персональных данных</a> и <a href="/terms">Пользовательском соглашении</a>.</li>
+            <li>Ознакомиться с условиями можно в <a href="/privacy">Политике обработки персональных данных</a>, <a href="/consent">Согласии на обработку персональных данных</a> и <a href="/terms">Пользовательском соглашении</a>.</li>
           </ul>
         </section>
       </article>

@@ -127,7 +127,7 @@
             <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 10.5 8.5 14 15 6.5"/>
             </svg>
-            <span>Выделенный сервер в РФ или установка в ваш контур (152-ФЗ)</span>
+            <span>Установка на ваш сервер в РФ или на отдельный VPS вашей компании (152-ФЗ)</span>
           </li>
         </ul>
         {{end}}
@@ -210,7 +210,7 @@
         <article class="landing-proof-item">
           <h3>Совместимость и 152-ФЗ</h3>
           <p>
-            Работает с CSV-выгрузками из BILLmanager и других биллингов; формат колонок проверяем на вашем обезличенном файле до старта. Боевой стенд разворачивается изолированно в РФ или полностью в вашем контуре.
+            Работает с CSV-выгрузками из BILLmanager и других биллингов; формат колонок проверяем на вашем обезличенном файле до старта. Устанавливается на ваш сервер в РФ или на отдельный VPS, арендованный вашей компанией в РФ.
           </p>
         </article>
       </div>
@@ -351,7 +351,7 @@
               <tr>
                 <th scope="row">Приоритет в деньгах</th>
                 <td>Агрегированные срезы по тарифам и услугам без ранжирования каждого клиента.</td>
-                <td>Ранжирование по оценке потерь выручки в месяц (MRR × оценочный коэффициент риска 1–70%, некалиброванный); ближайший платёж показывается отдельно.</td>
+                <td>Ранжирование по оценке потерь ежемесячной регулярной выручки (MRR × оценочный коэффициент риска 1–70%, некалиброванный); ближайший платёж показывается отдельно.</td>
               </tr>
               <tr>
                 <th scope="row">Работа менеджера</th>
@@ -366,7 +366,7 @@
               <tr>
                 <th scope="row">152-ФЗ и данные</th>
                 <td>Работает внутри вашего контура BILLmanager.</td>
-                <td>Локальный импорт CSV (UTF-8 / Windows-1251), установка в ваш контур или выделенный сервер в РФ, обезличивание ПДн по запросу.</td>
+                <td>Локальный импорт CSV (UTF-8 / Windows-1251), установка на ваш сервер или на отдельный VPS, арендованный вашей компанией в РФ, обезличивание ПДн по запросу.</td>
               </tr>
             </tbody>
           </table>
@@ -480,32 +480,8 @@
         <div class="landing-deploy-formats">
           <article class="landing-deploy-card">
             <div class="landing-deploy-card-head">
-              <h3>Выделенный сервер под вас (РФ)</h3>
-              <span class="card-head-meta">Наше сопровождение</span>
-            </div>
-            <p>
-              Изолированный инстанс и отдельная база только для вашей компании. Разворачиваем, обновляем и обслуживаем мы.
-            </p>
-            <ul class="landing-deploy-list">
-              <li>
-                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 10.5 8.5 14 15 6.5"/>
-                </svg>
-                <span>Отдельный контур без смешивания данных с другими провайдерами</span>
-              </li>
-              <li>
-                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M5 10.5 8.5 14 15 6.5"/>
-                </svg>
-                <span>Быстрый запуск без нагрузки на ваших администраторов</span>
-              </li>
-            </ul>
-          </article>
-
-          <article class="landing-deploy-card">
-            <div class="landing-deploy-card-head">
-              <h3>Локально в вашем контуре (152-ФЗ)</h3>
-              <span class="card-head-meta">Внутри периметра</span>
+              <h3>На вашем сервере рядом с биллингом</h3>
+              <span class="card-head-meta">Основной формат</span>
             </div>
             <p>
               Установка на ваш Linux-сервер рядом с биллингом. Персональные данные клиентов вообще не покидают ваш периметр.
@@ -525,11 +501,35 @@
               </li>
             </ul>
           </article>
+
+          <article class="landing-deploy-card">
+            <div class="landing-deploy-card-head">
+              <h3>На отдельном VPS вашей компании в РФ</h3>
+              <span class="card-head-meta">Изолированный контур</span>
+            </div>
+            <p>
+              Вы арендуете отдельный Linux-сервер у российского хостинг-провайдера из реестра РКН на своё юрлицо или ИП, а мы помогаем с установкой и настройкой по договору.
+            </p>
+            <ul class="landing-deploy-list">
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Отдельный контур на вашей инфраструктуре без смешивания данных</span>
+              </li>
+              <li>
+                <svg class="icon icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 10.5 8.5 14 15 6.5"/>
+                </svg>
+                <span>Быстрый запуск с нашей поддержкой при развёртывании</span>
+              </li>
+            </ul>
+          </article>
         </div>
       </div>
 
       <div class="landing-deploy-foot">
-        <p>Условия договора и формат запуска обсуждаем по итогам расчёта на вашей обезличенной выгрузке.</p>
+        <p>Условия договора и формат запуска обсуждаем по итогам расчёта на вашей обезличенной выгрузке. Информация на сайте носит справочный характер и не является публичной офертой (ст. 437 ГК РФ).</p>
         <a href="#feedback" class="btn btn-primary">Запросить расчёт на истории</a>
       </div>
     </div>
@@ -564,7 +564,7 @@
               <svg class="icon icon-sm landing-fit-icon-yes" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M5 10.5 8.5 14 15 6.5"/>
               </svg>
-              <span>Провайдерам с жёсткими требованиями 152-ФЗ, которым нужна установка в свой контур или на выделенный изолированный сервер в РФ.</span>
+              <span>Провайдерам с жёсткими требованиями 152-ФЗ, которым нужна установка на свой сервер или на отдельный VPS, арендованный вашей компанией в РФ.</span>
             </li>
           </ul>
         </div>
@@ -633,7 +633,7 @@
           </p>
           <ul class="landing-feedback-prompts">
             <li>Хочу сделать бесплатный расчёт на обезличенных CSV за 3–6 месяцев</li>
-            <li>Хочу обсудить 30-дневный пилот (выделенный сервер в РФ или в вашем контуре)</li>
+            <li>Хочу обсудить 30-дневный пилот (на вашем сервере или на отдельном VPS вашей компании в РФ)</li>
             <li>Нашёл замечание в песочнице или не хватает поля из нашего биллинга</li>
           </ul>
           {{if .FeedbackURL}}
@@ -657,7 +657,7 @@
 
             <div class="field">
               <label for="role_or_contact">Роль или контакт (необязательно)</label>
-              <input id="role_or_contact" name="role_or_contact" type="text" maxlength="160" value="{{.RoleInput}}" placeholder="Техдиректор, @telegram или рабочий email">
+              <input id="role_or_contact" name="role_or_contact" type="text" maxlength="160" value="{{.RoleInput}}" placeholder="Техдиректор или рабочий email (например, name@company.ru)">
             </div>
 
             <div class="field">
@@ -669,7 +669,7 @@
             <div class="field landing-consent-field">
               <label class="checkbox-label" for="privacy_consent">
                 <input id="privacy_consent" name="privacy_consent" type="checkbox" value="1" required data-testid="feedback-consent-checkbox" data-error="feedback-consent-error"{{if .ConsentChecked}} checked{{end}}>
-                <span>Даю согласие на обработку персональных данных в соответствии с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных<span class="visually-hidden"> (откроется в новой вкладке)</span></a></span>
+                <span>Даю <a href="/consent" target="_blank" rel="noopener noreferrer">согласие на обработку персональных данных<span class="visually-hidden"> (откроется в новой вкладке)</span></a> и подтверждаю ознакомление с <a href="/privacy" target="_blank" rel="noopener noreferrer">Политикой обработки персональных данных<span class="visually-hidden"> (откроется в новой вкладке)</span></a></span>
               </label>
               <span id="feedback-consent-error" class="field-error-msg">Подтвердите согласие на обработку персональных данных.</span>
             </div>

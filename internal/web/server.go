@@ -237,10 +237,10 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 		if trimmedEmail == "" {
 			missing = append(missing, "NORISK_OPERATOR_EMAIL")
 		} else if !isValidOperatorEmail(trimmedEmail) {
-			logger.Warn("NORISK_OPERATOR_EMAIL is invalid for public demo: mailto link will be disabled on /privacy, /terms, and /contacts-requisites until a valid email is set")
+			logger.Warn("NORISK_OPERATOR_EMAIL is invalid for public demo: mailto link will be disabled on /privacy, /terms, /consent, and /contacts-requisites until a valid email is set")
 		}
 		if len(missing) > 0 {
-			logger.Warn("legal operator details are incomplete for public demo: set missing env vars for /privacy, /terms, and /contacts-requisites",
+			logger.Warn("legal operator details are incomplete for public demo: set missing env vars for /privacy, /terms, /consent, and /contacts-requisites",
 				"missing", strings.Join(missing, ", "))
 		}
 	}
@@ -280,6 +280,7 @@ func NewServer(cfg config.Config, db *sql.DB, logger *slog.Logger) (*Server, err
 	mux.HandleFunc("GET /landing", s.handleLandingGet)
 	mux.HandleFunc("GET /privacy", s.handlePrivacyGet)
 	mux.HandleFunc("GET /terms", s.handleTermsGet)
+	mux.HandleFunc("GET /consent", s.handleConsentGet)
 	mux.HandleFunc("GET /contacts-requisites", s.handleContactsRequisitesGet)
 	mux.HandleFunc("GET /tools/csv-check", s.handleToolsCSVCheckGet)
 	mux.HandleFunc("POST /demo/start", s.handleDemoStartPost)
@@ -1158,6 +1159,7 @@ func parseTemplates(assets fs.FS, loc *time.Location) (map[string]*template.Temp
 		"landing.html",
 		"privacy.html",
 		"terms.html",
+		"consent.html",
 		"contacts_requisites.html",
 		"tools_csv_check.html",
 		"import.html",

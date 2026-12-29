@@ -748,7 +748,7 @@ func TestPublicLegalPagesUpdatedPrivacyAndRequisites(t *testing.T) {
 		"90 дней",
 		"кроме хостинг-провайдера, обеспечивающего работу сервера",
 		"исключительно в оперативной памяти сервера для ограничения частоты запросов",
-		"планируется на серверах на территории РФ",
+		"территории Российской Федерации (российская облачная площадка Amvera Cloud)",
 		"Самозанятый (плательщик НПД)",
 		"Иванов Иван Иванович",
 		"123456789012",
@@ -1899,6 +1899,227 @@ func TestPublicLandingFaviconOGTagsFitFAQAndSeparateConsent(t *testing.T) {
 		}
 		if !strings.Contains(body, `Отправляя сообщение, вы принимаете <a href="/terms"`) {
 			t.Errorf("expected separate /terms acceptance note under submit button")
+		}
+	})
+}
+
+func TestLegalComplianceAuditFixes(t *testing.T) {
+	t.Run("GET /consent renders 200 with version, date, requisites, BreadcrumbList, unique meta description, and discovery links", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		cfg.OperatorName = "ООО «ТестХост»"
+		cfg.OperatorStatus = "Общество с ограниченной ответственностью"
+		cfg.OperatorINN = "7701234567"
+		cfg.OperatorOGRN = "1027700132195"
+		cfg.OperatorAddress = "г. Москва, ул. Тестовая, д. 1"
+		cfg.OperatorEmail = "legal@example.test"
+		srv := newTestServer(t, cfg)
+
+		consentRec := getPage(t, srv, nil, "/consent", false, "")
+		if consentRec.Code != http.StatusOK {
+			t.Fatalf("GET /consent = %d, want 200", consentRec.Code)
+		}
+		body := consentRec.Body.String()
+		for _, want := range []string{
+			"Согласие на обработку персональных данных",
+			consentDocumentVersion,
+			consentDocumentDateRU,
+			"ООО «ТестХост»",
+			"7701234567",
+			"1027700132195",
+			"г. Москва, ул. Тестовая, д. 1",
+			`href="mailto:legal@example.test"`,
+			`"BreadcrumbList"`,
+			"Amvera Cloud",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("GET /consent missing %q", want)
+			}
+		}
+
+		// Unique meta descriptions across all 4 legal pages.
+		descs := make(map[string]string)
+		for _, p := range []string{"/privacy", "/terms", "/consent", "/contacts-requisites"} {
+			rec := getPage(t, srv, nil, p, false, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", p, rec.Code)
+			}
+			mDesc := regexp.MustCompile(`<meta name="description" content="([^"]+)"`).FindStringSubmatch(rec.Body.String())
+			if len(mDesc) < 2 {
+				t.Fatalf("GET %s missing meta description", p)
+			}
+			if prev, dup := descs[mDesc[1]]; dup {
+				t.Errorf("duplicate meta description on %s and %s: %q", prev, p, mDesc[1])
+			}
+			descs[mDesc[1]] = p
+		}
+
+		robotsRec := getPage(t, srv, nil, "/robots.txt", false, "")
+		if !strings.Contains(robotsRec.Body.String(), "Allow: /consent\n") {
+			t.Errorf("robots.txt missing Allow: /consent:\n%s", robotsRec.Body.String())
+		}
+		sitemapRec := getPage(t, srv, nil, "/sitemap.xml", false, "")
+		if !strings.Contains(sitemapRec.Body.String(), "<loc>https://noriskapp.ru/consent</loc>") {
+			t.Errorf("sitemap.xml missing /consent:\n%s", sitemapRec.Body.String())
+		}
+		llmsRec := getPage(t, srv, nil, "/llms.txt", false, "")
+		if !strings.Contains(llmsRec.Body.String(), "(https://noriskapp.ru/consent)") {
+			t.Errorf("llms.txt missing /consent link:\n%s", llmsRec.Body.String())
+		}
+	})
+
+	t.Run("legal pages return 404 when PublicLanding=false and DemoMode=false", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = false
+		cfg.DemoMode = false
+		cfg.AdminPassword = "strong-test-password-123"
+		srv := newTestServer(t, cfg)
+
+		for _, p := range []string{"/privacy", "/terms", "/contacts-requisites", "/consent"} {
+			rec := getPage(t, srv, nil, p, false, "")
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("private GET %s = %d, want 404", p, rec.Code)
+			}
+		}
+	})
+
+	t.Run("POST /feedback persists valid RFC3339 consent_accepted_at and consent_version", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		srv := newTestServer(t, cfg)
+
+		landRec := getPage(t, srv, nil, "/landing", false, "")
+		if landRec.Code != http.StatusOK {
+			t.Fatalf("GET /landing = %d, want 200", landRec.Code)
+		}
+		preCookie := extractCookie(t, landRec.Result(), SessionCookieName)
+		preCSRF := extractCSRFFromHTML(t, landRec.Body.String())
+
+		rec := postForm(t, srv, preCookie, preCSRF, "/feedback", url.Values{
+			"role_or_contact": {"Директор, director@example.test"},
+			"message":         {"Прошу подготовить расчёт на обезличенных данных."},
+			"source_page":     {"landing"},
+			"privacy_consent": {"1"},
+		}, true, "feedback-result")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /feedback = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+
+		var acceptedAt, version string
+		if err := srv.db.QueryRow(`SELECT consent_accepted_at, consent_version FROM feedback_entries ORDER BY id DESC LIMIT 1`).Scan(&acceptedAt, &version); err != nil {
+			t.Fatalf("query feedback_entries consent: %v", err)
+		}
+		if acceptedAt == "" {
+			t.Fatal("expected non-empty consent_accepted_at")
+		}
+		if _, err := time.Parse(time.RFC3339, acceptedAt); err != nil {
+			t.Fatalf("consent_accepted_at %q is not valid RFC3339: %v", acceptedAt, err)
+		}
+		if version != consentDocumentVersion {
+			t.Fatalf("consent_version = %q, want %q", version, consentDocumentVersion)
+		}
+	})
+
+	t.Run("privacy, terms, and landing forbid legal-template-note and Telegram/@telegram", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		srv := newTestServer(t, cfg)
+
+		for _, p := range []string{"/privacy", "/terms"} {
+			rec := getPage(t, srv, nil, p, false, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200", p, rec.Code)
+			}
+			body := rec.Body.String()
+			for _, forbid := range []string{"legal-template-note", "Telegram", "@telegram"} {
+				if strings.Contains(body, forbid) {
+					t.Errorf("GET %s must not contain %q", p, forbid)
+				}
+			}
+		}
+
+		landRec := getPage(t, srv, nil, "/landing", false, "")
+		if landRec.Code != http.StatusOK {
+			t.Fatalf("GET /landing = %d, want 200", landRec.Code)
+		}
+		if strings.Contains(landRec.Body.String(), "@telegram") {
+			t.Error("GET /landing must not contain @telegram")
+		}
+	})
+
+	t.Run("landing JSON-LD omits price 0 on SoftwareApplication while /tools/csv-check keeps it", func(t *testing.T) {
+		cfg := defaultTestConfig()
+		cfg.PublicLanding = true
+		cfg.DemoMode = true
+		cfg.TrustedOrigins = []string{"https://noriskapp.ru"}
+		srv := newTestServer(t, cfg)
+
+		re := regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
+
+		landRec := getPage(t, srv, nil, "/", false, "")
+		if landRec.Code != http.StatusOK {
+			t.Fatalf("GET / = %d, want 200", landRec.Code)
+		}
+		mLand := re.FindStringSubmatch(landRec.Body.String())
+		if len(mLand) < 2 {
+			t.Fatal("GET / missing JSON-LD")
+		}
+		if strings.Contains(mLand[1], `"price":"0"`) || strings.Contains(mLand[1], `"offers"`) {
+			t.Errorf("GET / JSON-LD SoftwareApplication must not contain offers/price 0: %s", mLand[1])
+		}
+
+		toolRec := getPage(t, srv, nil, "/tools/csv-check", false, "")
+		if toolRec.Code != http.StatusOK {
+			t.Fatalf("GET /tools/csv-check = %d, want 200", toolRec.Code)
+		}
+		mTool := re.FindStringSubmatch(toolRec.Body.String())
+		if len(mTool) < 2 {
+			t.Fatal("GET /tools/csv-check missing JSON-LD")
+		}
+		if !strings.Contains(mTool[1], `"price":"0"`) {
+			t.Errorf("GET /tools/csv-check JSON-LD must keep price 0: %s", mTool[1])
+		}
+	})
+
+	t.Run("contacts-requisites hides optional OGRN and Address when unset and shows when set", func(t *testing.T) {
+		cfgEmpty := defaultTestConfig()
+		cfgEmpty.PublicLanding = true
+		cfgEmpty.DemoMode = true
+		cfgEmpty.OperatorName = "Иванов Иван Иванович"
+		cfgEmpty.OperatorINN = "123456789012"
+		srvEmpty := newTestServer(t, cfgEmpty)
+
+		recEmpty := getPage(t, srvEmpty, nil, "/contacts-requisites", false, "")
+		if recEmpty.Code != http.StatusOK {
+			t.Fatalf("GET /contacts-requisites (unset) = %d, want 200", recEmpty.Code)
+		}
+		bodyEmpty := recEmpty.Body.String()
+		if strings.Contains(bodyEmpty, "ОГРН / ОГРНИП") || strings.Contains(bodyEmpty, "<dt>Адрес</dt>") {
+			t.Errorf("/contacts-requisites must hide optional OGRN/Address when empty")
+		}
+
+		cfgSet := defaultTestConfig()
+		cfgSet.PublicLanding = true
+		cfgSet.DemoMode = true
+		cfgSet.OperatorName = "ООО «ТестХост»"
+		cfgSet.OperatorINN = "7701234567"
+		cfgSet.OperatorOGRN = "1027700132195"
+		cfgSet.OperatorAddress = "г. Москва, ул. Тестовая, д. 1"
+		srvSet := newTestServer(t, cfgSet)
+
+		recSet := getPage(t, srvSet, nil, "/contacts-requisites", false, "")
+		if recSet.Code != http.StatusOK {
+			t.Fatalf("GET /contacts-requisites (set) = %d, want 200", recSet.Code)
+		}
+		bodySet := recSet.Body.String()
+		for _, want := range []string{"ОГРН / ОГРНИП", "1027700132195", "<dt>Адрес</dt>", "г. Москва, ул. Тестовая, д. 1"} {
+			if !strings.Contains(bodySet, want) {
+				t.Errorf("/contacts-requisites missing %q when set", want)
+			}
 		}
 	})
 }

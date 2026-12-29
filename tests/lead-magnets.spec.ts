@@ -184,7 +184,7 @@ test.describe('1. Калькулятор потерь #calculator на /', () =>
     await page.getByTestId('landing-csv-check-link').click();
     await expect(page).toHaveURL(/\/tools\/csv-check$/);
     await expect(
-      page.getByRole('heading', { name: 'Локальный валидатор CSV BILLmanager 6' }),
+      page.getByRole('heading', { name: 'Локальный валидатор CSV-выгрузок (совместимость с BILLmanager 6)' }),
     ).toBeVisible();
   });
 

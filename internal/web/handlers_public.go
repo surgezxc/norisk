@@ -30,11 +30,14 @@ import (
 const (
 	landingPageTitle        = "Анализ рисков оттока для хостинг-провайдеров"
 	landingOGTitle          = "NoRisk — контроль оттока клиентов для хостинг-провайдеров (152-ФЗ)"
-	landingMetaDescription  = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и соответствие 152-ФЗ."
+	landingMetaDescription  = "Контроль рисков оттока клиентов для хостинг-провайдеров на BILLmanager и CSV: очередь потерь в рублях, причина риска, контрольная группа 70/30 и архитектура с учётом требований 152-ФЗ."
 	landingOGImageAlt       = "NoRisk — приоритетная очередь удержания клиентов для хостинг-провайдеров"
 	legalMetaDescription    = "Правовая информация и реквизиты демонстрационного стенда NoRisk для хостинг-провайдеров (152-ФЗ)."
 	privacyMetaDescription  = "Политика обработки персональных данных демонстрационного стенда NoRisk: состав сведений, цели, сроки хранения, права субъектов и требования 152-ФЗ."
 	termsMetaDescription    = "Пользовательское соглашение публичной песочницы NoRisk: условия тестирования на синтетических данных, ограничения стенда и порядок пилота."
+	consentDocumentVersion  = "2026-12-v1"
+	consentDocumentDateRU   = "30.12.2026"
+	consentMetaDescription  = "Согласие на обработку персональных данных при отправке обращения через форму обратной связи сайта NoRisk (152-ФЗ)."
 	contactsMetaDescription = "Контакты и реквизиты оператора публичного стенда NoRisk для запросов на расчёт по обезличенным CSV, пилот и обращений по 152-ФЗ."
 	feedbackSuccessMessage  = "Спасибо! Отзыв сохранён."
 	maxEventPathRunes       = 128
@@ -54,7 +57,7 @@ type landingFAQItem struct {
 var landingFAQItems = []landingFAQItem{
 	{
 		Question: "Как соблюдается 152-ФЗ и что происходит с данными клиентов?",
-		Answer:   "В открытой песочнице используются только вымышленные синтетические профили. В боевом контуре система устанавливается на ваш сервер в РФ или на выделенный изолированный сервер под вашу компанию, не делает внешних сетевых запросов и поддерживает обезличивание ПДн клиента по запросу.",
+		Answer:   "В открытой песочнице используются только вымышленные синтетические профили. В боевом контуре система устанавливается на ваш сервер в РФ или на отдельный VPS, арендованный вашей компанией в РФ, не делает внешних сетевых запросов и поддерживает обезличивание ПДн клиента по запросу.",
 	},
 	{
 		Question: "Можно ли загрузить свой CSV-файл в онлайн-демо?",
@@ -317,6 +320,10 @@ func (s *Server) handleTermsGet(w http.ResponseWriter, r *http.Request) {
 	s.renderLegalPage(w, r, "terms.html", "Пользовательское соглашение", "terms")
 }
 
+func (s *Server) handleConsentGet(w http.ResponseWriter, r *http.Request) {
+	s.renderLegalPage(w, r, "consent.html", "Согласие на обработку персональных данных", "consent")
+}
+
 func (s *Server) handleContactsRequisitesGet(w http.ResponseWriter, r *http.Request) {
 	s.renderLegalPage(w, r, "contacts_requisites.html", "Контакты и реквизиты", "contacts-requisites")
 }
@@ -326,8 +333,12 @@ type legalPageData struct {
 	OperatorName       string
 	OperatorStatus     string
 	OperatorINN        string
+	OperatorOGRN       string
+	OperatorAddress    string
 	OperatorEmail      string
 	OperatorEmailValid bool
+	ConsentVersion     string
+	ConsentDateRU      string
 }
 
 func isValidOperatorEmail(email string) bool {
@@ -395,6 +406,7 @@ func (s *Server) handleRobotsTxtGet(w http.ResponseWriter, _ *http.Request) {
 		"Allow: /llms.txt\n" +
 		"Allow: /privacy\n" +
 		"Allow: /terms\n" +
+		"Allow: /consent\n" +
 		"Allow: /contacts-requisites\n" +
 		"Allow: /tools/\n" +
 		"Allow: /static/\n" +
@@ -446,6 +458,7 @@ func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
 			{Loc: origin + "/tools/csv-check"},
 			{Loc: origin + "/privacy"},
 			{Loc: origin + "/terms"},
+			{Loc: origin + "/consent"},
 			{Loc: origin + "/contacts-requisites"},
 		},
 	}
@@ -465,6 +478,10 @@ func (s *Server) handleSitemapXMLGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageName, title, activeNav string) {
+	if !s.cfg.PublicLanding && !s.cfg.DemoMode {
+		http.NotFound(w, r)
+		return
+	}
 	sess, _ := s.sessionFromRequest(r)
 	base := s.baseData(sess, title, activeNav)
 	base.IsLanding = true
@@ -476,6 +493,8 @@ func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageNam
 		desc = privacyMetaDescription
 	case "terms":
 		desc = termsMetaDescription
+	case "consent":
+		desc = consentMetaDescription
 	case "contacts-requisites":
 		desc = contactsMetaDescription
 	}
@@ -491,8 +510,12 @@ func (s *Server) renderLegalPage(w http.ResponseWriter, r *http.Request, pageNam
 		OperatorName:       strings.TrimSpace(s.cfg.OperatorName),
 		OperatorStatus:     strings.TrimSpace(s.cfg.OperatorStatus),
 		OperatorINN:        strings.TrimSpace(s.cfg.OperatorINN),
+		OperatorOGRN:       strings.TrimSpace(s.cfg.OperatorOGRN),
+		OperatorAddress:    strings.TrimSpace(s.cfg.OperatorAddress),
 		OperatorEmail:      email,
 		OperatorEmailValid: isValidOperatorEmail(email),
+		ConsentVersion:     consentDocumentVersion,
+		ConsentDateRU:      consentDocumentDateRU,
 	}
 	s.renderPage(w, http.StatusOK, pageName, data)
 }
@@ -515,7 +538,7 @@ func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("- Скоринг и приоритет: оценка 0–100 по 5 факторам риска, сортировка очереди по оценке потерь MRR в рублях и явный статус «без оценки» при нехватке данных.\n")
 	b.WriteString("- Формат данных: единый CSV или раздельный импорт услуг и клиентов из BILLmanager 6 (UTF-8 и Windows-1251, разделитель `,` или `;`), включая 5-колоночный режим «Только сроки и статусы».\n")
 	b.WriteString("- Контроль эффекта: замороженная контрольная группа 70/30 (или режим 100/0 без контроля), отчёт по уникальным клиентам (ITT) и предохранитель при пропаже более 20% активных услуг.\n")
-	b.WriteString("- Безопасность и 152-ФЗ: один бинарник на Go + SQLite WAL, установка в контур провайдера или на выделенный сервер в РФ, отсутствие внешних сетевых запросов и автоотправки писем, обезличивание ПДн по запросу.\n")
+	b.WriteString("- Безопасность и 152-ФЗ: один бинарник на Go + SQLite WAL, установка на ваш сервер в РФ или на отдельный VPS, арендованный вашей компанией в РФ, отсутствие внешних сетевых запросов и автоотправки писем, обезличивание ПДн по запросу.\n")
 	b.WriteString("- Песочница и проверка до старта: изолированная интерактивная песочница для каждой сессии на синтетических данных, бесплатная проверка формата CSV в браузере и офлайн-бэктест на обезличенной истории (`norisk backtest`), далее 30-дневный пилот по договору.\n\n")
 	b.WriteString("## Для кого\n")
 	b.WriteString("- Малые и средние хостинг-провайдеры РФ и СНГ на BILLmanager 6 и других биллингах с помесячной и регулярной подпиской.\n")
@@ -525,16 +548,17 @@ func (s *Server) handleLLMsTxtGet(w http.ResponseWriter, r *http.Request) {
 	b.WriteString("- Прозрачный скоринг 0–100 с объяснением причин и честным статусом «без оценки» при нехватке данных.\n")
 	b.WriteString("- Раздельный импорт двух CSV из BILLmanager 6 (услуги + клиенты в UTF-8 и Windows-1251) и режим «Только сроки и статусы».\n")
 	b.WriteString("- Замороженная контрольная группа 70/30 или режим 100/0 без контроля, сравнительный отчёт по уникальным клиентам.\n")
-	b.WriteString("- Соответствие 152-ФЗ: установка в контур провайдера или на выделенный сервер в РФ, обезличивание ПДн клиента, отсутствие внешних запросов.\n\n")
+	b.WriteString("- Работа с учётом требований 152-ФЗ: установка на ваш сервер в РФ или на отдельный VPS, арендованный вашей компанией в РФ, обезличивание ПДн клиента, отсутствие внешних запросов.\n\n")
 	b.WriteString("## Отличие от встроенного BI BILLmanager 6\n")
 	b.WriteString("- Встроенный BI показывает исторические дашборды и отчёты, но не строит ежедневную очередь удержания с причинами риска, черновиками контакта и A/B-замером продлений 70/30.\n")
 	b.WriteString("- NoRisk превращает выгрузки BILLmanager 6 в рабочий процесс оператора: кого звонить сегодня, почему есть риск, что написать и сколько рублей удержано.\n\n")
 	b.WriteString("## Страницы\n")
 	fmt.Fprintf(&b, "- [Главная и интерактивное демо](%s/)\n", origin)
 	fmt.Fprintf(&b, "- [Калькулятор потерь от тихого оттока](%s/#calculator)\n", origin)
-	fmt.Fprintf(&b, "- [Локальный валидатор CSV BILLmanager 6](%s/tools/csv-check)\n", origin)
+	fmt.Fprintf(&b, "- [Локальный валидатор CSV-выгрузок (совместимость с BILLmanager 6)](%s/tools/csv-check)\n", origin)
 	fmt.Fprintf(&b, "- [Политика обработки ПДн](%s/privacy)\n", origin)
 	fmt.Fprintf(&b, "- [Пользовательское соглашение](%s/terms)\n", origin)
+	fmt.Fprintf(&b, "- [Согласие на обработку ПДн](%s/consent)\n", origin)
 	fmt.Fprintf(&b, "- [Контакты и реквизиты](%s/contacts-requisites)\n", origin)
 
 	email := strings.TrimSpace(s.cfg.OperatorEmail)
@@ -604,11 +628,6 @@ func buildLandingJSONLD(origin, description string, faq []landingFAQItem) templa
 				"inLanguage":          "ru-RU",
 				"description":         description,
 				"url":                 origin + "/",
-				"offers": map[string]any{
-					"@type":         "Offer",
-					"price":         "0",
-					"priceCurrency": "RUB",
-				},
 			},
 			{
 				"@type":      "FAQPage",
@@ -683,7 +702,7 @@ func (s *Server) handleToolsCSVCheckGet(w http.ResponseWriter, r *http.Request) 
 	}
 
 	sess, _ := s.sessionFromRequest(r)
-	const title = "Локальный валидатор CSV BILLmanager 6"
+	const title = "Локальный валидатор CSV-выгрузок (совместимость с BILLmanager 6)"
 	const desc = "Бесплатная проверка CSV-выгрузок BILLmanager 6 и других биллингов в браузере без отправки данных на сервер (152-ФЗ): кодировка UTF-8 и Windows-1251, разделитель, обязательные колонки, даты, цены и режим «Только сроки и статусы»."
 
 	base := s.baseData(sess, title, "tools-csv-check")
@@ -1437,7 +1456,7 @@ func (s *Server) handleFeedbackPost(w http.ResponseWriter, r *http.Request) {
 
 	if !consentAccepted {
 		s.renderFeedbackError(w, r, sess, http.StatusUnprocessableEntity,
-			"Подтвердите согласие с политикой обработки персональных данных.", roleOrContact, message, false)
+			"Подтвердите согласие на обработку персональных данных.", roleOrContact, message, false)
 		return
 	}
 
@@ -1446,10 +1465,11 @@ func (s *Server) handleFeedbackPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	consentAcceptedAt := s.now().UTC().Format(time.RFC3339)
 	if _, err := s.db.ExecContext(r.Context(), `
-		INSERT INTO feedback_entries (role_or_contact, message, source_page)
-		VALUES (?, ?, ?)
-	`, roleOrContact, message, sourcePage); err != nil {
+		INSERT INTO feedback_entries (role_or_contact, message, source_page, consent_accepted_at, consent_version)
+		VALUES (?, ?, ?, ?, ?)
+	`, roleOrContact, message, sourcePage, consentAcceptedAt, consentDocumentVersion); err != nil {
 		s.logger.Error("insert feedback entry failed", "err", err)
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return

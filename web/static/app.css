@@ -4876,6 +4876,17 @@ td.num {
   line-height: var(--ant-line-height);
 }
 
+.landing-footer-disclaimer {
+  margin: var(--ant-space-3) 0 0;
+  padding-top: var(--ant-space-3);
+  border-top: 1px solid var(--ant-color-border-secondary);
+  color: var(--ant-color-text-tertiary);
+  font-size: var(--ant-font-size-sm);
+  line-height: var(--ant-line-height-sm);
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
 .legal-links-nav {
   display: inline-flex;
   align-items: center;
@@ -6047,8 +6058,46 @@ td.num {
     display: none;
   }
 
+  .legal-topbar .landing-topbar-inner {
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-bottom: 0;
+  }
+
+  .legal-topbar .landing-brand {
+    order: 1;
+    padding-block: 6px;
+  }
+
+  .legal-topbar .landing-nav-actions {
+    order: 2;
+    padding-block: 6px;
+  }
+
+  .legal-topbar .legal-nav {
+    order: 3;
+    flex: 1 0 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-left: 0;
+    margin-inline: calc(var(--ant-space-6) * -1);
+    padding: 0 var(--ant-space-6);
+    border-top: 1px solid var(--ant-color-border-secondary);
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .legal-topbar .legal-nav::-webkit-scrollbar {
+    display: none;
+  }
+
   .legal-topbar .landing-nav-link {
     display: inline-flex;
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding-block: 8px;
   }
 
   .landing-hero-band {
@@ -6147,55 +6196,6 @@ td.num {
     grid-template-columns: minmax(0, 1fr);
     gap: 28px;
     padding: 24px;
-  }
-}
-
-/* Narrow tablet / large phone: avoid topbar nav crowding, keep legal docs nav accessible */
-@media (max-width: 767px) {
-  .landing-nav-link {
-    display: none;
-  }
-
-  .legal-topbar .landing-topbar-inner {
-    flex-wrap: wrap;
-    row-gap: 0;
-    padding-bottom: 0;
-  }
-
-  .legal-topbar .landing-brand {
-    order: 1;
-    padding-block: 6px;
-  }
-
-  .legal-topbar .landing-nav-actions {
-    order: 2;
-    padding-block: 6px;
-  }
-
-  .legal-topbar .legal-nav {
-    order: 3;
-    flex: 1 0 100%;
-    display: flex;
-    align-items: center;
-    gap: var(--ant-space-4);
-    margin-left: 0;
-    margin-inline: calc(var(--ant-space-6) * -1);
-    padding: 0 var(--ant-space-6);
-    border-top: 1px solid var(--ant-color-border-secondary);
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  .legal-topbar .legal-nav::-webkit-scrollbar {
-    display: none;
-  }
-
-  .legal-topbar .landing-nav-link {
-    display: inline-flex;
-    flex: 0 0 auto;
-    min-height: 44px;
-    padding-block: 8px;
   }
 }
 
