@@ -49,5 +49,5 @@ On-prem анализатор рисков оттока для РФ/СНГ СМБ
 - После поправки Влада, найденных неочевидных граблей, решения с альтернативами или повторяемой процедуры фиксируй урок через `brain-curator` в режиме `capture`:
   - общее правило (потолок 30) → `~/brain/me/agent-rules.md`;
   - разбор по проекту NoRisk → `~/brain/projects/risk-analyzer/` (или `~/brain/patterns/` / `~/brain/decisions/` для межпроектного).
-- Учебный `~/brain/projects/vibe-coding/vibe-coder-journal.md` (КМ5) автоматически не редактировать (только по явному запросу Влада). После правки базы обязательно обновить `INDEX.md`/`log.md` и прогнать `python3 ~/brain/tools/check-brain.py`.
+- После правки базы обязательно обновить `INDEX.md`/`log.md` и прогнать `python3 ~/brain/tools/check-brain.py`.
 <!-- brain:end -->
